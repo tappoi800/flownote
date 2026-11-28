@@ -1,3 +1,4 @@
+import MetalKit
 import PDFKit
 import UIKit
 
@@ -9,10 +10,13 @@ import UIKit
 /// - Pen: one constant-width black pen; pressure and tilt are ignored. Width is in page units
 ///   (1000 = width of the widest page), independent of the zoom at which it is written: zooming
 ///   in makes ink look thicker, zooming out thinner, like ink on paper.
-/// - Ink is drawn by `InkCanvasView` inside the zooming content, above the PDF, so it always moves
-///   with the PDF (also during zoom animations and the bounce back). When a zoom ends or the
-///   visible area moves out of the drawn region, it is redrawn at the screen's resolution for the
-///   current zoom. The stroke being written and committed strokes use the same drawing code.
+/// - Rendering: PDF and ink are both drawn with Metal by `NoteRenderer`, in one pass with one
+///   transform per frame, so they never drift apart. The UIScrollView is kept only for its finger
+///   gestures and physics (pan, pinch, deceleration, rubber-band bounce): its content view is empty
+///   and transparent, and every display-link tick reads where the content actually is on screen
+///   (its presentation layer, so animations such as the zoom bounce are followed frame by frame).
+///   Ink is rendered every frame at the current zoom and screen resolution; the stroke being
+///   written and committed strokes use the same shader.
 /// - Apple Pencil draws; fingers scroll and pinch-zoom only.
 /// - Erasing (prototype UI): a scribble erases every stroke it touches or that lies mostly inside
 ///   the scribbled area; the eraser
@@ -30,8 +34,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let document = PDFLayout.bundledDocument()
     private let scrollView = UIScrollView()
     private let contentView = UIView()
-    private let inkView = InkCanvasView()
-    private var pagesView: PDFPagesView?
+    private let metalView = MTKView()
+    private lazy var renderer: NoteRenderer = {
+        guard let renderer = NoteRenderer(view: metalView) else { fatalError("Metal is not available") }
+        return renderer
+    }()
+    /// The ink model (strokes, live stroke, prediction) drawn by the renderer.
+    private var inkView: InkScene { renderer.scene }
+    private var displayLink: CADisplayLink?
     private var layout: PDFLayout?
     private var layoutWidth: CGFloat = 0
 
@@ -66,6 +76,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         super.viewDidLoad()
         view.backgroundColor = .systemGray5
 
+        metalView.frame = view.bounds
+        metalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        metalView.isPaused = true
+        metalView.enableSetNeedsDisplay = false
+        metalView.isUserInteractionEnabled = false
+        metalView.delegate = renderer
+        renderer.transformProvider = { [weak self] in
+            self?.canvasTransform() ?? CanvasTransform(origin: .zero, scale: 1)
+        }
+        view.addSubview(metalView)
+
         scrollView.frame = view.bounds
         scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrollView.delegate = self
@@ -75,7 +96,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.backgroundColor = .clear
         view.addSubview(scrollView)
         scrollView.addSubview(contentView)
-        contentView.addSubview(inkView)
         eraserCursor.fillColor = UIColor.systemGray.withAlphaComponent(0.12).cgColor
         eraserCursor.strokeColor = UIColor.systemGray.cgColor
         eraserCursor.zPosition = 2
@@ -98,6 +118,50 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         view.addInteraction(pencil)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startDisplayLink()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    // MARK: - Frames
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    /// Draw a frame when something changed: ink, tiles, or where the content is on screen.
+    @objc private func tick() {
+        guard renderer.layout != nil else { return }
+        if renderer.needsRender || renderer.lastTransform != canvasTransform() {
+            metalView.draw()
+        }
+    }
+
+    /// Where canvas (0, 0) is in the Metal view and the points per canvas unit, as currently shown
+    /// on screen. Uses presentation layers, so zoom and scroll animations (including the bounce
+    /// back after pinching past the minimum zoom) are followed frame by frame.
+    private func canvasTransform() -> CanvasTransform {
+        let content = contentView.layer.presentation() ?? contentView.layer
+        let scroller = scrollView.layer.presentation() ?? scrollView.layer
+        let scale = content.affineTransform().a
+        // Top-left of the content in the scroll view's bounds coordinates.
+        let topLeft = CGPoint(x: content.position.x - content.bounds.width * content.anchorPoint.x * scale,
+                              y: content.position.y - content.bounds.height * content.anchorPoint.y * scale)
+        let origin = CGPoint(x: topLeft.x - scroller.bounds.minX + scrollView.frame.minX - metalView.frame.minX,
+                             y: topLeft.y - scroller.bounds.minY + scrollView.frame.minY - metalView.frame.minY)
+        return CanvasTransform(origin: origin, scale: scale)
     }
 
     override func viewDidLayoutSubviews() {
@@ -200,11 +264,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         contentView.frame = CGRect(origin: .zero, size: newLayout.contentSize)
         scrollView.contentSize = newLayout.contentSize
 
-        pagesView?.removeFromSuperview()
-        let pages = PDFPagesView(layout: newLayout)
-        pages.frame = contentView.bounds
-        contentView.insertSubview(pages, at: 0)
-        pagesView = pages
+        renderer.layout = newLayout
+        renderer.tiles.reset(layout: newLayout)
 
         if abs(factor - 1) > 0.0001 {
             // Window width changed (rotation, Split View): keep the ink on the same spot of the page.
@@ -214,6 +275,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             for stroke in all where seen.insert(ObjectIdentifier(stroke)).inserted {
                 stroke.scale(by: factor)
             }
+            inkView.strokesEditedInPlace()
         }
 
         scrollView.minimumZoomScale = 1
@@ -222,58 +284,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.zoomScale = snappedZoom(min(max(zoom, 1), Self.maxZoomFactor))
         let z = scrollView.zoomScale
         scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
-        contentView.bringSubviewToFront(inkView)
-        redrawInkSharp()
+        renderer.setNeedsRender()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
-
-    // MARK: - Ink region
-
-    /// The visible area in canvas units.
-    private var visibleRegion: CGRect {
-        contentView.convert(scrollView.bounds, from: scrollView)
-    }
-
-    /// Redraw the ink at the screen's resolution for the current zoom, covering the visible area
-    /// plus a margin for scrolling.
-    private func redrawInkSharp() {
-        let visible = visibleRegion
-        let region = visible.insetBy(dx: -visible.width * 0.25, dy: -visible.height * 0.25)
-        configureInk(region: region, scale: screenScale * scrollView.zoomScale)
-    }
-
-    /// While a pinch is in progress the ink is scaled with the content; cover enough area for
-    /// zooming out (and the bounce back), at fit-width resolution. Sharpened when the zoom ends.
-    private func redrawInkForZooming() {
-        let visible = visibleRegion
-        let size = CGSize(width: scrollView.bounds.width / 0.6, height: scrollView.bounds.height / 0.6)
-        let region = CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
-                            width: size.width, height: size.height)
-        configureInk(region: region.union(visible), scale: screenScale)
-    }
-
-    private func configureInk(region: CGRect, scale: CGFloat) {
-        // Clip to the document and align the region to the bitmap's pixels.
-        let clipped = region.intersection(contentView.bounds)
-        guard !clipped.isNull, clipped.width > 0, clipped.height > 0 else { return }
-        let x0 = (clipped.minX * scale).rounded(.down) / scale
-        let y0 = (clipped.minY * scale).rounded(.down) / scale
-        let x1 = (clipped.maxX * scale).rounded(.up) / scale
-        let y1 = (clipped.maxY * scale).rounded(.up) / scale
-        inkView.configure(region: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), scale: scale)
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !scrollView.isZooming, !scrollView.isZoomBouncing, layout != nil else { return }
-        if !inkView.frame.contains(visibleRegion.insetBy(dx: 1, dy: 1)) {
-            redrawInkSharp()
-        }
-    }
-
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        redrawInkForZooming()
-    }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         let zoom = snappedZoom(scale)
@@ -281,16 +295,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             scrollView.zoomScale = zoom
         }
         snapContentOffset()
-        redrawInkWhenSettled()
-    }
-
-    /// Sharpen once any bounce animation has finished (the ink keeps moving with the PDF meanwhile).
-    private func redrawInkWhenSettled() {
-        if scrollView.isZoomBouncing || scrollView.isZooming {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.redrawInkWhenSettled() }
-        } else {
-            redrawInkSharp()
-        }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -493,7 +497,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             scrollView.zoomScale = snappedZoom(min(CGFloat(factor), Self.maxZoomFactor))
             let z = scrollView.zoomScale
             scrollView.contentOffset = snapped(CGPoint(x: (page.minX + 180) * z, y: (page.minY + 110) * z))
-            redrawInkSharp()
+            renderer.setNeedsRender()
         }
     }
 }
