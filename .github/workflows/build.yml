@@ -104,6 +104,12 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 2.37
+          sleep 14
+          assert_running "zoom 2.37"
+          xcrun simctl io "$UDID" screenshot shots/3b-zoom-2.37.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
           open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
           sleep 8
@@ -150,30 +156,38 @@ jobs:
           PY
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet pillow==11.0.0
-          # Bounce: keep the last run of frames that differ from the final (settled) frame —
-          # that is the pinch and the bounce back.
+          # Bounce: the video also shows the home screen before and after the test. Keep only
+          # frames where FlowNote is on screen (gray desk at the left edge), then the last run of
+          # those that differ from the settled state - that is the pinch and the bounce back.
           build/venv/bin/python - <<'PY'
           import pathlib, shutil
           from PIL import Image, ImageChops
           frames = sorted(pathlib.Path("build/frames").glob("frame-*.png"))
           if not frames:
               raise SystemExit("::error::no video frames")
-          def body(p):
+          def load(p):
               im = Image.open(p).convert("RGB")
               return im.crop((0, 40, im.width, im.height))
-          final = body(frames[-1])
-          moving = [ImageChops.difference(body(f), final).getbbox() is not None for f in frames]
+          def is_app(im):
+              r, g, b = im.getpixel((3, im.height // 2))
+              return min(r, g, b) > 200 and max(r, g, b) - min(r, g, b) < 24
+          app = [(f, im) for f in frames if is_app(im := load(f))]
+          print(f"{len(frames)} frames, {len(app)} show FlowNote")
+          if not app:
+              raise SystemExit("::error::FlowNote never appeared in the recording")
+          settled = app[-1][1]
+          moving = [ImageChops.difference(im, settled).getbbox() is not None for _, im in app]
           end = max((i for i, m in enumerate(moving) if m), default=-1)
           start = end
           while start > 0 and moving[start - 1]:
               start -= 1
-          block = frames[start:end + 1] if end >= 0 else []
-          print(f"{len(frames)} frames, pinch/bounce frames: {start}..{end} ({len(block)})")
-          step = max(len(block) // 12, 1)
+          block = [f for f, _ in app[start:end + 1]] if end >= 0 else []
+          print(f"pinch/bounce frames: {len(block)} ({block[0].name if block else '-'} .. {block[-1].name if block else '-'})")
           out = pathlib.Path("shots/bounce")
+          step = max(len(block) // 14, 1)
           for f in block[::step] + block[-1:]:
               shutil.copy(f, out / f.name)
-          shutil.copy(frames[-1], out / "settled.png")
+          shutil.copy(app[-1][0], out / "settled.png")
           PY
           build/venv/bin/python - <<'PY'
           from PIL import Image, ImageChops
