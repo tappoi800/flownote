@@ -1,7 +1,14 @@
 # FlowNote
 
 An iPad-only prototype for trying out how Apple Pencil handwriting feels on top of a PDF.
-It uses only Apple's standard frameworks (PencilKit, PDFKit, UIKit).
+
+Two versions, switchable with the control in the top-right corner:
+
+- **Ink** (default): input is smoothed and its latency hidden by Google's
+  [Ink Stroke Modeler](https://github.com/google/ink-stroke-modeler); FlowNote draws the strokes
+  itself (one constant-width black pen) as vector shape layers that are re-rasterized at the
+  current zoom, so committed ink looks exactly like ink being written and stays sharp when zoomed.
+- **PencilKit**: the earlier version with the standard PencilKit canvas and tool palette.
 
 - On launch it shows a bundled test PDF (`FlowNote/Resources/Sample.pdf`, 6 pages of mixed sizes).
 - Apple Pencil writes; fingers only scroll and pinch-zoom.
@@ -19,6 +26,9 @@ It uses only Apple's standard frameworks (PencilKit, PDFKit, UIKit).
 | `FlowNote/App/` | App source (`NoteViewController` is the whole UI) |
 | `scripts/generate_sample_pdf.py` | Draws the test PDF (no third-party content) |
 | `scripts/generate_icon.py` | Draws the app icon |
+| `FlowNote/Ink/` | Ink version: Pencil input, Stroke Modeler wrapper, stroke drawing |
+| `ThirdParty/InkBridge/` | C bridge to the Ink Stroke Modeler; CMake fetches the modeler and Abseil at pinned commits |
+| `scripts/ci/build_ink.sh` | Builds the bridge for iOS into `build/ink/FlowNoteInk.xcframework` (CI) |
 | `scripts/ci/testflight_api.py` | App Store Connect API helper (bundle ID, app check, TestFlight group) |
 
 ## CI
@@ -32,3 +42,10 @@ It uses only Apple's standard frameworks (PencilKit, PDFKit, UIKit).
 
 The App Store Connect app record cannot be created through the API; create it once by hand
 (Apps → + → New App, platform iOS, bundle ID `com.tappoi800.flownote`).
+
+## Third-party code
+
+- [Ink Stroke Modeler](https://github.com/google/ink-stroke-modeler) — Apache License 2.0
+- [Abseil](https://github.com/abseil/abseil-cpp) (used by the modeler) — Apache License 2.0
+
+Both are fetched and built in CI; they are not stored in this repository.

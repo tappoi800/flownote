@@ -18,8 +18,15 @@ targets:
         - FlowNoteUITests
     sources:
       - path: FlowNote
+    dependencies:
+      # Built in CI by scripts/ci/build_ink.sh (Ink Stroke Modeler + Abseil + C bridge).
+      - framework: build/ink/FlowNoteInk.xcframework
+        embed: false
     settings:
       base:
+        SWIFT_OBJC_BRIDGING_HEADER: FlowNote/App/FlowNote-Bridging-Header.h
+        OTHER_LDFLAGS: ["$(inherited)", "-lc++"]
+        HEADER_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/ThirdParty/InkBridge/include"]
         PRODUCT_BUNDLE_IDENTIFIER: com.tappoi800.flownote
         PRODUCT_NAME: FlowNote
         INFOPLIST_FILE: FlowNote/Info.plist
