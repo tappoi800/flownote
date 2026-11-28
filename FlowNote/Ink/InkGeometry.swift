@@ -390,7 +390,7 @@ enum InkGeometry {
     ///   not depend on the size of the scribble or on the zoom);
     /// - density: for zigzag-like strokes, the spacing between swings is at most `maxSpacing` times
     ///   the swing height (a scratch-out packs its swings tightly; a sine curve's spacing is about
-    ///   its height). Back and forth on one place (reversals along the stroke) is exempt.
+    ///   its height). Loops and back and forth on one place (reversals along the stroke) are exempt.
     static func scribbleTargets(_ scribble: InkStroke, raw: [CGPoint], others: [InkStroke], minSwings: Int,
                                 minInkPasses: Int, minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
                                 minSwingsPerSecond: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
@@ -400,7 +400,9 @@ enum InkGeometry {
         let swings = profile.across + profile.along
         guard swings >= minSwings else { return nil }
         guard CGFloat(swings) / CGFloat(max(duration, 0.001)) >= minSwingsPerSecond else { return nil }
-        if profile.across > profile.along {
+        // Density only applies to strokes that keep moving forward (a sine curve has no reversals
+        // along its direction); loops come back along it and are exempt.
+        if profile.across > profile.along, profile.along <= 1 {
             let spacing = profile.extentAlong / CGFloat(profile.across + 1)
             guard spacing <= maxSpacing * max(profile.extentAcross, step) else { return nil }
         }
@@ -412,14 +414,15 @@ enum InkGeometry {
         for p in path { box = box.union(CGRect(origin: p, size: .zero)) }
         box = box.insetBy(dx: -reach - step, dy: -reach - step)
 
+        let scribbleSize = hypot(box.width, box.height)
         var totalPasses = 0
         var targets: [InkStroke] = []
         for stroke in others where stroke.bounds.insetBy(dx: -stroke.width, dy: -stroke.width).intersects(box) {
             let radius = (stroke.width + scribble.width) / 2 + step
             var n = passes(over: stroke, path: path, radius: radius)
-            // Tight loops on a dot never move far enough away from it to count as separate
-            // passes; count each half turn round it instead.
-            if n > 0, hypot(stroke.bounds.width, stroke.bounds.height) <= 2 * radius {
+            // Loops round a small mark (a dot, a short stroke) touch it only now and then; once
+            // touched, count each half turn round it as a pass.
+            if n > 0, hypot(stroke.bounds.width, stroke.bounds.height) <= 0.8 * scribbleSize {
                 let centre = CGPoint(x: stroke.bounds.midX, y: stroke.bounds.midY)
                 n = max(n, Int(windingTurns(of: path, around: centre) * 2))
             }
