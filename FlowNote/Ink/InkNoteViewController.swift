@@ -880,6 +880,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             draw([CGPoint(x: page.minX + 300, y: page.minY + 146), CGPoint(x: page.minX + 301.5, y: page.minY + 147.5)], at: 45)
             // A short stroke just above the scratch-out that it never touches (must stay).
             draw((0...23).map { CGPoint(x: page.minX + 440, y: page.minY + 95 + CGFloat($0)) }, at: 46)
+            // A small character (a bar and two short inner strokes, like 「雲」) to be scribbled
+            // round with loops that never touch the inner strokes (all must go), and a stroke
+            // just right of it that the loops never reach (must stay).
+            draw((0...32).map { CGPoint(x: page.minX + 584 + CGFloat($0), y: page.minY + 392) }, at: 48.5)
+            draw((0...6).map { CGPoint(x: page.minX + 594 + CGFloat($0), y: page.minY + 402) }, at: 48.7)
+            draw((0...4).map { CGPoint(x: page.minX + 602 + CGFloat($0), y: page.minY + 408) }, at: 48.9)
+            draw((0...24).map { CGPoint(x: page.minX + 630, y: page.minY + 388 + CGFloat($0)) }, at: 49.1)
             // A "word" of three short strokes that will only be circled (must stay).
             for (k, x) in [640, 680, 720].enumerated() {
                 draw((0...20).map { CGPoint(x: page.minX + CGFloat(x) + CGFloat($0) * 0.7,
@@ -897,6 +904,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     let drift = CGFloat(i) / 480 * 1.5
                     return CGPoint(x: page.minX + 326 + cos(a) * 6 + drift, y: page.minY + 331 + sin(a) * 6)
                 }, at: 60, rate: 500)
+                // Six quick loops over the small character (crossing its bar, not its inner strokes).
+                draw((0...600).map { i -> CGPoint in
+                    let a = CGFloat(i) / 100 * 2 * .pi
+                    return CGPoint(x: page.minX + 600 + cos(a) * 16 + CGFloat(i) / 300,
+                                   y: page.minY + 400 + sin(a) * 14)
+                }, at: 62, rate: 800)
                 // The word circled quickly (about 1.3 turns) without touching it: nothing is erased.
                 draw((0...420).map { i -> CGPoint in
                     let a = CGFloat(i) / 320 * 2 * .pi

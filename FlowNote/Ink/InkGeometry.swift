@@ -321,23 +321,47 @@ enum InkGeometry {
     }
 
     /// How far a scribble "paints" around its own line: half the spacing between its passes (so a
-    /// zigzag fills the band between them), between `step` and 4 × `step`.
+    /// forward zigzag fills the band it sweeps), between `step` and 4 × `step`, and at most a
+    /// quarter of the scribble's smaller extent (so a small scribble over a small character does
+    /// not reach the next one).
     static func paintReach(_ profile: SwingProfile, step: CGFloat) -> CGFloat {
         let spacing = profile.across >= profile.along
             ? profile.extentAlong / CGFloat(profile.across + 1)
             : profile.extentAcross / CGFloat(profile.along + 1)
-        return min(max(spacing / 2, step), 4 * step)
+        let sizeCap = max(min(profile.extentAlong, profile.extentAcross) / 4, step)
+        return min(max(spacing / 2, step), 4 * step, sizeCap)
     }
 
-    /// Fraction (0...1) of `stroke`'s length within `reach` (plus half its width) of `path`.
+    /// How many turns `path` makes around `p` (0 for a point it does not go round). Loops round a
+    /// point and passes back and forth on both sides of it both wind round it.
+    static func windingTurns(of path: [CGPoint], around p: CGPoint) -> CGFloat {
+        guard let first = path.first else { return 0 }
+        var previous = atan2(first.y - p.y, first.x - p.x)
+        var total: CGFloat = 0
+        for q in path.dropFirst() {
+            let a = atan2(q.y - p.y, q.x - p.x)
+            var d = a - previous
+            if d > .pi { d -= 2 * .pi } else if d < -.pi { d += 2 * .pi }
+            total += d
+            previous = a
+        }
+        return abs(total) / (2 * .pi)
+    }
+
+    /// Fraction (0...1) of `stroke`'s length that the scribble paints: within `reach` (plus half
+    /// the stroke's width) of `path`, or wound round by it at least 3/4 of a turn (inside its
+    /// loops, or between its passes).
     static func coverage(of stroke: InkStroke, by path: [CGPoint], reach: CGFloat) -> CGFloat {
         let samples = resample(stroke.points, step: max(stroke.width, 0.5))
         guard !samples.isEmpty, !path.isEmpty else { return 0 }
         let r = reach + stroke.width / 2
         let r2 = r * r
         var covered = 0
-        for s in samples where path.contains(where: { ($0.x - s.x) * ($0.x - s.x) + ($0.y - s.y) * ($0.y - s.y) <= r2 }) {
-            covered += 1
+        for s in samples {
+            if path.contains(where: { ($0.x - s.x) * ($0.x - s.x) + ($0.y - s.y) * ($0.y - s.y) <= r2 })
+                || windingTurns(of: path, around: s) >= 0.75 {
+                covered += 1
+            }
         }
         return CGFloat(covered) / CGFloat(samples.count)
     }
@@ -347,12 +371,14 @@ enum InkGeometry {
     /// - It is a scribble when it swings back and forth at least `minSwings` times AND its line
     ///   actually runs over existing ink at least `minInkPasses` times in all. Circling words
     ///   without touching them is never a scribble, and writing on empty paper is never one.
-    /// - It erases only strokes it runs over at least once AND that are mostly painted
-    ///   (`minCoverage` of their length lies within the band between its passes). A stroke the
-    ///   scribble never touches is never erased, and a neighbour it only grazes keeps its strokes.
-    ///   Exception: a dot no bigger than the band, lying wholly between two passes, is erased too
-    ///   (a loopy scratch-out may miss a 「、」 by a hair). This only applies to a real scribble,
-    ///   which already had to run over ink, so circling a dot alone erases nothing.
+    /// - Only once it is a scribble does it decide what to erase: the strokes it paints, i.e. that
+    ///   lie near its line or inside its loops / between its passes (see `coverage`).
+    ///   - A stroke the line runs over goes when at least `minCoverage` of it is painted; a
+    ///     neighbour it only grazes keeps its strokes.
+    ///   - A stroke the line never touches goes only when it is painted all over (90%): the inner
+    ///     strokes and dots of a character scribbled round (「雲」, 「、」). A neighbour outside
+    ///     the loops is not painted, so it stays. Circling a word alone erases nothing, because
+    ///     it is not a scribble in the first place.
     /// - Returns nil if the stroke is not a scribble.
     ///
     /// The shape is measured on the raw input (`raw`), not on the smoothed stroke: smoothing
@@ -390,10 +416,6 @@ enum InkGeometry {
         var targets: [InkStroke] = []
         for stroke in others where stroke.bounds.insetBy(dx: -stroke.width, dy: -stroke.width).intersects(box) {
             let n = passes(over: stroke, path: path, radius: (stroke.width + scribble.width) / 2 + step)
-            // A dot (「、」, a full stop) no bigger than the painted band may sit between two
-            // passes without being touched; it goes if it lies wholly in the band.
-            let isDot = hypot(stroke.bounds.width, stroke.bounds.height) <= reach + step
-            guard n > 0 || isDot else { continue }
             totalPasses += n
             let c = coverage(of: stroke, by: path, reach: reach)
             if n > 0 ? c >= minCoverage : c >= 0.9 { targets.append(stroke) }

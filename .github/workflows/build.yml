@@ -142,6 +142,13 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          # Baseline without ink for the pixel checks, taken once the PDF has rendered (the very
+          # first launch can be screenshotted before the page tiles are drawn).
+          xcrun simctl launch "$UDID" com.tappoi800.flownote
+          sleep 12
+          xcrun simctl io "$UDID" screenshot shots/0-baseline.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteMode PencilKit -FlowNoteDemoInk YES
           sleep 10
           assert_running "PencilKit version"
@@ -194,7 +201,10 @@ jobs:
           def dark_in(path, box):
               return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
           def ink_in(path, box):
-              return dark_in(path, box) - dark_in("shots/1-launch.png", box)
+              return dark_in(path, box) - dark_in("shots/0-baseline.png", box)
+          # The baseline must show the PDF text (dark pixels in the page header area).
+          if dark_in("shots/0-baseline.png", (784, 333, 1284, 453)) < 500:
+              raise SystemExit("::error::Baseline screenshot was taken before the PDF rendered")
           regions = {
               "wave (must be erased)": ((784, 333, 1284, 453), "gone"),
               "grazed line (must stay)": ((1314, 383, 1594, 403), "kept"),
@@ -203,6 +213,8 @@ jobs:
               "dot between two passes of the scratch-out (must be erased)": ((946, 357, 962, 373), "gone"),
               "untouched stroke next to the scratch-out (must stay)": ((1226, 257, 1240, 309), "kept"),
               "circled word (must stay)": ((1622, 641, 1832, 703), "kept"),
+              "small character scribbled round, inner strokes untouched (must be erased)": ((1516, 847, 1588, 895), "gone"),
+              "stroke next to the small character (must stay)": ((1604, 843, 1620, 899), "kept"),
           }
           failed = False
           for name, (box, expect) in regions.items():
