@@ -89,7 +89,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // Tuning (page units: 1000 = width of the widest page)
     private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 1.2, identifier: "penWidth")
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
-    private let inkCrossSlider = TuningSlider(title: "インク横切り", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
+    private let inkCrossSlider = TuningSlider(title: "インク通過", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
     /// Minimum scribble pace: reversals per second (independent of size and zoom).
     private let speedSlider = TuningSlider(title: "ゴシゴシ速さ", range: 0...12, value: 3, format: "%.1f", identifier: "scribbleSpeed")
     /// Maximum spacing between swings, relative to the swing height.
@@ -490,7 +490,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if tool == .pen,
                let targets = InkGeometry.scribbleTargets(stroke, raw: liveRaw + [last.location], others: inkView.strokes,
                                                          minSwings: Int(swingsSlider.value.rounded()),
-                                                         minInkCrossings: Int(inkCrossSlider.value.rounded()),
+                                                         minInkPasses: Int(inkCrossSlider.value.rounded()),
                                                          minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
                                                          duration: last.time - strokeStartTime,
                                                          minSwingsPerSecond: CGFloat(speedSlider.value),
@@ -876,18 +876,32 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             draw([CGPoint(x: page.minX + 330, y: page.minY + 330), CGPoint(x: page.minX + 332, y: page.minY + 332)], at: 42)
             // An x axis (must stay when a sine curve is drawn over it).
             draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 480) }, at: 44)
+            // A dot between two passes of the scratch-out, never touched by it (must be erased).
+            draw([CGPoint(x: page.minX + 300, y: page.minY + 146), CGPoint(x: page.minX + 301.5, y: page.minY + 147.5)], at: 45)
+            // A short stroke just above the scratch-out that it never touches (must stay).
+            draw((0...23).map { CGPoint(x: page.minX + 440, y: page.minY + 95 + CGFloat($0)) }, at: 46)
+            // A "word" of three short strokes that will only be circled (must stay).
+            for (k, x) in [640, 680, 720].enumerated() {
+                draw((0...20).map { CGPoint(x: page.minX + CGFloat(x) + CGFloat($0) * 0.7,
+                                            y: page.minY + 290 + CGFloat($0)) }, at: 47 + Double(k) * 0.5)
+            }
             if scribbleDemo {
                 // A wavy scratch-out across the demo wave: erases the wave, not the grazed line.
                 draw((0...520).map { i -> CGPoint in
                     let x = CGFloat(i) / 2
                     return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
                 }, at: 50, rate: 600)
-                // Small loops round the dot (drifting a little): erases the dot.
-                draw((0...320).map { i -> CGPoint in
+                // Small loops over the dot (each loop runs over it): erases the dot.
+                draw((0...480).map { i -> CGPoint in
                     let a = CGFloat(i) / 80 * 2 * .pi
-                    let drift = CGFloat(i) / 80 * 1.5
-                    return CGPoint(x: page.minX + 331 + cos(a) * 9 + drift, y: page.minY + 331 + sin(a) * 9)
-                }, at: 60, rate: 400)
+                    let drift = CGFloat(i) / 480 * 1.5
+                    return CGPoint(x: page.minX + 326 + cos(a) * 6 + drift, y: page.minY + 331 + sin(a) * 6)
+                }, at: 60, rate: 500)
+                // The word circled quickly (about 1.3 turns) without touching it: nothing is erased.
+                draw((0...420).map { i -> CGPoint in
+                    let a = CGFloat(i) / 320 * 2 * .pi
+                    return CGPoint(x: page.minX + 688 + cos(a) * 75, y: page.minY + 300 + sin(a) * 30)
+                }, at: 65, rate: 900)
                 // A sine curve (2.5 periods) traced over the axis, drawn quickly so that only the
                 // density rule keeps it from being a scribble: the axis and the curve must stay.
                 draw((0...600).map { i -> CGPoint in
