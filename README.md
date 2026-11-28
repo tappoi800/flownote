@@ -6,8 +6,10 @@ Two versions, switchable with the control in the top-right corner:
 
 - **Ink** (default): input is smoothed and its latency hidden by Google's
   [Ink Stroke Modeler](https://github.com/google/ink-stroke-modeler); FlowNote draws the strokes
-  itself (one constant-width black pen) as vector shape layers that are re-rasterized at the
-  current zoom, so committed ink looks exactly like ink being written and stays sharp when zoomed.
+  itself (one constant-width black pen). PDF and ink are rendered with Metal in one pass per frame
+  (PDF as background-rendered tiles, ink as anti-aliased capsules from a GPU buffer), so ink is
+  sharp at every zoom, even mid-pinch, and never drifts from the PDF. The scroll view only supplies
+  gestures and physics.
 - **PencilKit**: the earlier version with the standard PencilKit canvas and tool palette.
 
 - On launch it shows a bundled test PDF (`FlowNote/Resources/Sample.pdf`, 6 pages of mixed sizes).
