@@ -14,7 +14,8 @@ import UIKit
 ///   visible area moves out of the drawn region, it is redrawn at the screen's resolution for the
 ///   current zoom. The stroke being written and committed strokes use the same drawing code.
 /// - Apple Pencil draws; fingers scroll and pinch-zoom only.
-/// - Erasing (prototype UI): a scribble over strokes erases every stroke it touches; the eraser
+/// - Erasing (prototype UI): a scribble erases every stroke it touches or that lies mostly inside
+///   the scribbled area; the eraser
 ///   tool cuts out the touched part of strokes (Goodnotes-style). Pen/eraser switch, undo/redo,
 ///   Apple Pencil double-tap toggles the tool. Tuning sliders in the bottom-left corner.
 /// - Nothing is saved.
@@ -52,9 +53,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // Tuning (page units: 1000 = width of the widest page)
     private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 2, identifier: "penWidth")
-    private let scribbleSlider = TuningSlider(title: "ゴシゴシ判定", range: 1.5...4, value: 2.3, format: "%.2f", identifier: "scribble")
+    private let scribbleSlider = TuningSlider(title: "ゴシゴシ判定", range: 1.5...4, value: 1.85, format: "%.2f", identifier: "scribble")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
-    private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 4, format: "%.0f", identifier: "eraseExtra")
+    private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
+    private let scribbleAreaSlider = TuningSlider(title: "範囲内の割合", range: 0.3...1, value: 0.6, format: "%.2f", identifier: "scribbleArea")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -122,7 +124,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateHistoryButtons()
 
         let toolbar = makePanel([toolSwitch, undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, scribbleSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, scribbleSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -360,8 +362,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             inkView.live = nil
             let cell = Self.scribbleCell * canvasUnitsPerPageUnit
             if InkGeometry.isScribble(stroke, threshold: CGFloat(scribbleSlider.value), cell: cell) {
-                // A scribble: erase every stroke it touches, and the scribble itself.
-                let targets = inkView.strokes.filter { InkGeometry.touches(stroke, $0) }
+                // A scribble: erase the scribble itself, every stroke it touches, and every stroke
+                // that lies mostly inside the scribbled area (its convex hull, widened by half the
+                // pen width), so small untouched strokes of a character go too.
+                let hull = InkGeometry.convexHull(stroke.points)
+                let margin = stroke.width / 2
+                let minInside = CGFloat(scribbleAreaSlider.value)
+                let targets = inkView.strokes.filter {
+                    InkGeometry.touches(stroke, $0)
+                        || InkGeometry.fractionInside($0, hull: hull, margin: margin) >= minInside
+                }
                 if !targets.isEmpty {
                     pushUndo(inkView.strokes)
                     let ids = Set(targets.map(ObjectIdentifier.init))
