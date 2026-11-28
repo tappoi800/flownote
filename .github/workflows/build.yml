@@ -215,7 +215,7 @@ jobs:
               "circled word (must stay)": ((1622, 641, 1832, 703), "kept"),
               "small character scribbled round, inner strokes untouched (must be erased)": ((1516, 847, 1588, 895), "gone"),
               "stroke next to the small character (must stay)": ((1604, 843, 1620, 899), "kept"),
-              "short mark scribbled round with three loops (must be erased)": ((1330, 841, 1374, 901), "gone"),
+              "short mark circled three times without touching (must be erased)": ((1330, 841, 1374, 901), "gone"),
               "lone dot scribbled with tight loops (must be erased)": ((1180, 719, 1204, 743), "gone"),
               "long line partly scribbled (must stay)": ((814, 1188, 1374, 1195), "kept"),
               "scribble that erased nothing (must stay as ink)": ((954, 1176, 1010, 1187), "added"),

@@ -369,8 +369,9 @@ enum InkGeometry {
     /// Decides whether `scribble` is a scratch-out and, if so, which strokes it erases.
     ///
     /// - It is a scribble when it swings back and forth at least `minSwings` times AND its line
-    ///   actually runs over existing ink at least `minInkPasses` times in all. Circling words
-    ///   without touching them is never a scribble, and writing on empty paper is never one.
+    ///   actually runs over existing ink at least `minInkPasses` times in all, or it goes round
+    ///   some stroke at least `minTurnsRound` (2) times, touching it or not. Circling a word once
+    ///   is not a scribble, and writing on empty paper is never one.
     /// - Only once it is a scribble does it decide what to erase: the strokes it paints, i.e. that
     ///   lie near its line or inside its loops / between its passes (see `coverage`).
     ///   - A stroke the line runs over goes when at least `minCoverage` of it is painted; a
@@ -391,6 +392,8 @@ enum InkGeometry {
     /// - density: for zigzag-like strokes, the spacing between swings is at most `maxSpacing` times
     ///   the swing height (a scratch-out packs its swings tightly; a sine curve's spacing is about
     ///   its height). Loops and back and forth on one place (reversals along the stroke) are exempt.
+    static let minTurnsRound: CGFloat = 2
+
     static func scribbleTargets(_ scribble: InkStroke, raw: [CGPoint], others: [InkStroke], minSwings: Int,
                                 minInkPasses: Int, minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
                                 minSwingsPerSecond: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
@@ -416,21 +419,26 @@ enum InkGeometry {
 
         let scribbleSize = hypot(box.width, box.height)
         var totalPasses = 0
+        var mostTurns: CGFloat = 0  // most turns made round any one stroke that fits inside
         var targets: [InkStroke] = []
         for stroke in others where stroke.bounds.insetBy(dx: -stroke.width, dy: -stroke.width).intersects(box) {
             let radius = (stroke.width + scribble.width) / 2 + step
             var n = passes(over: stroke, path: path, radius: radius)
-            // Loops round a small mark (a dot, a short stroke) touch it only now and then; once
-            // touched, count each half turn round it as a pass.
-            if n > 0, hypot(stroke.bounds.width, stroke.bounds.height) <= 0.8 * scribbleSize {
+            // Loops round a small mark (a dot, a short stroke) touch it only now and then, or not
+            // at all. Turns round it are measured; once touched, each half turn counts as a pass.
+            if hypot(stroke.bounds.width, stroke.bounds.height) <= 0.8 * scribbleSize {
                 let centre = CGPoint(x: stroke.bounds.midX, y: stroke.bounds.midY)
-                n = max(n, Int(windingTurns(of: path, around: centre) * 2))
+                let turns = windingTurns(of: path, around: centre)
+                mostTurns = max(mostTurns, turns)
+                if n > 0 { n = max(n, Int(turns * 2)) }
             }
             totalPasses += n
             let c = coverage(of: stroke, by: path, reach: reach)
             if n > 0 ? c >= minCoverage : c >= 0.9 { targets.append(stroke) }
         }
-        guard totalPasses >= minInkPasses else { return nil }
+        // Going round something several times is only ever done to scratch it out, touching or
+        // not; circling a word once (about 1-1.5 turns) is not.
+        guard totalPasses >= minInkPasses || mostTurns >= minTurnsRound else { return nil }
         return targets
     }
 

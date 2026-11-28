@@ -921,10 +921,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     let swing = abs((t * 8).truncatingRemainder(dividingBy: 2) - 1) * 2 - 1  // -1...1, 4 times
                     return CGPoint(x: page.minX + 300 + t * 30, y: page.minY + 560 + swing * 10)
                 }, at: 63, rate: 600)
-                // Three long loops round the slanted mark, drifting across it (touching it twice).
+                // Three long loops round the slanted mark, never touching it.
                 draw((0...300).map { i -> CGPoint in
                     let t = CGFloat(i) / 300, a = t * 3 * 2 * .pi
-                    let u = cos(a) * 14, v = sin(a) * 6 - 5 + 10 * t
+                    let u = cos(a) * 14, v = sin(a) * 6
                     let th = atan2(-12.0, 6.0)
                     return CGPoint(x: page.minX + 500 + u * cos(th) - v * sin(th),
                                    y: page.minY + 400 + u * sin(th) + v * cos(th))
