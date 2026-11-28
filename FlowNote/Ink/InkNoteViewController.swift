@@ -99,7 +99,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var liveRaw: [CGPoint] = []
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
-    private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.5, format: "%.2f", identifier: "scribbleArea")
+    private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -486,7 +486,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             inkView.live = nil
             let step = 2 * canvasUnitsPerPageUnit
             // Scribble-erase (pen only): erase the strokes the scratch-out paints over; the
-            // scribble itself is not kept.
+            // scribble itself is not kept. A scribble that would erase nothing (it only painted a
+            // small part of a long line, say) stays on the page as ordinary ink.
             if tool == .pen,
                let targets = InkGeometry.scribbleTargets(stroke, raw: liveRaw + [last.location], others: inkView.strokes,
                                                          minSwings: Int(swingsSlider.value.rounded()),
@@ -494,12 +495,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                                          minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
                                                          duration: last.time - strokeStartTime,
                                                          minSwingsPerSecond: CGFloat(speedSlider.value),
-                                                         maxSpacing: CGFloat(densitySlider.value)) {
-                if !targets.isEmpty {
-                    pushUndo(inkView.strokes)
-                    let ids = Set(targets.map(ObjectIdentifier.init))
-                    inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
-                }
+                                                         maxSpacing: CGFloat(densitySlider.value)),
+               !targets.isEmpty {
+                pushUndo(inkView.strokes)
+                let ids = Set(targets.map(ObjectIdentifier.init))
+                inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
                 inkView.setNeedsDisplay()
                 return
             }
@@ -877,7 +877,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // An x axis (must stay when a sine curve is drawn over it).
             draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 480) }, at: 44)
             // A dot between two passes of the scratch-out, never touched by it (must be erased).
-            draw([CGPoint(x: page.minX + 300, y: page.minY + 146), CGPoint(x: page.minX + 301.5, y: page.minY + 147.5)], at: 45)
+            draw([CGPoint(x: page.minX + 296, y: page.minY + 146), CGPoint(x: page.minX + 297.5, y: page.minY + 147.5)], at: 45)
+            // A lone dot to be scribbled with tight loops that never leave it (must be erased).
+            draw([CGPoint(x: page.minX + 420, y: page.minY + 330), CGPoint(x: page.minX + 421.5, y: page.minY + 331.5)], at: 45.5)
+            // A long line of which a scribble paints only a small part (line and scribble stay).
+            draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 560) }, at: 45.7)
             // A short stroke just above the scratch-out that it never touches (must stay).
             draw((0...23).map { CGPoint(x: page.minX + 440, y: page.minY + 95 + CGFloat($0)) }, at: 46)
             // A small character (a bar and two short inner strokes, like 「雲」) to be scribbled
@@ -896,7 +900,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 // A wavy scratch-out across the demo wave: erases the wave, not the grazed line.
                 draw((0...520).map { i -> CGPoint in
                     let x = CGFloat(i) / 2
-                    return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
+                    return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 5) * 28)
                 }, at: 50, rate: 600)
                 // Small loops over the dot (each loop runs over it): erases the dot.
                 draw((0...480).map { i -> CGPoint in
@@ -904,6 +908,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     let drift = CGFloat(i) / 480 * 1.5
                     return CGPoint(x: page.minX + 326 + cos(a) * 6 + drift, y: page.minY + 331 + sin(a) * 6)
                 }, at: 60, rate: 500)
+                // Tight loops on the lone dot.
+                draw((0...600).map { i -> CGPoint in
+                    let a = CGFloat(i) / 100 * 2 * .pi
+                    return CGPoint(x: page.minX + 421 + cos(a) * 3, y: page.minY + 331 + sin(a) * 3)
+                }, at: 61, rate: 800)
+                // A quick zigzag over a short part of the long line: erases nothing, so it stays.
+                draw((0...240).map { i -> CGPoint in
+                    let t = CGFloat(i) / 240
+                    let swing = abs((t * 8).truncatingRemainder(dividingBy: 2) - 1) * 2 - 1  // -1...1, 4 times
+                    return CGPoint(x: page.minX + 300 + t * 30, y: page.minY + 560 + swing * 10)
+                }, at: 63, rate: 600)
                 // Six quick loops over the small character (crossing its bar, not its inner strokes).
                 draw((0...600).map { i -> CGPoint in
                     let a = CGFloat(i) / 100 * 2 * .pi

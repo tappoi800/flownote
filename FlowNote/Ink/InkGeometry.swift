@@ -415,7 +415,14 @@ enum InkGeometry {
         var totalPasses = 0
         var targets: [InkStroke] = []
         for stroke in others where stroke.bounds.insetBy(dx: -stroke.width, dy: -stroke.width).intersects(box) {
-            let n = passes(over: stroke, path: path, radius: (stroke.width + scribble.width) / 2 + step)
+            let radius = (stroke.width + scribble.width) / 2 + step
+            var n = passes(over: stroke, path: path, radius: radius)
+            // Tight loops on a dot never move far enough away from it to count as separate
+            // passes; count each half turn round it instead.
+            if n > 0, hypot(stroke.bounds.width, stroke.bounds.height) <= 2 * radius {
+                let centre = CGPoint(x: stroke.bounds.midX, y: stroke.bounds.midY)
+                n = max(n, Int(windingTurns(of: path, around: centre) * 2))
+            }
             totalPasses += n
             let c = coverage(of: stroke, by: path, reach: reach)
             if n > 0 ? c >= minCoverage : c >= 0.9 { targets.append(stroke) }
