@@ -1,17 +1,21 @@
 import CoreGraphics
+import simd
 
-/// One stroke: modeled points and a constant width, both in canvas units.
-/// Strokes are never edited in place by erasing or undo (those create new strokes), except
-/// `scale(by:)` when the window width changes.
+/// One stroke: modeled points, a constant width and a colour. Points and width are in canvas units.
+/// Strokes are never edited in place by erasing, undo or the lasso (those create new strokes),
+/// except `scale(by:)` when the window width changes.
 final class InkStroke {
     var points: [CGPoint] = [] {
         didSet { cachedBounds = nil }
     }
     var width: CGFloat
+    /// Linear RGB 0...1.
+    var color: SIMD3<Float>
     private var cachedBounds: CGRect?
 
-    init(width: CGFloat) {
+    init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
         self.width = width
+        self.color = color
     }
 
     /// Bounding box of the centre line (canvas units).
@@ -27,10 +31,26 @@ final class InkStroke {
         points = points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
         width *= factor
     }
+
+    /// A new stroke with `transform` applied to the points; the width follows the transform's
+    /// scale (like scaling a picture).
+    func transformed(_ transform: CGAffineTransform, color newColor: SIMD3<Float>? = nil) -> InkStroke {
+        let scale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
+        let result = InkStroke(width: width * scale, color: newColor ?? color)
+        result.points = points.map { $0.applying(transform) }
+        return result
+    }
+}
+
+/// The strokes currently held by the lasso, drawn on top of the committed ink with `transform`.
+struct SelectionRender {
+    var strokes: [InkStroke]
+    var transform: CGAffineTransform
+    var version: Int
 }
 
 /// Everything the renderer draws as ink: committed strokes, the stroke being written and its
-/// provisional prediction. Any change asks for a new frame through `onChange`.
+/// provisional prediction, and the lasso selection. Any change asks for a new frame via `onChange`.
 final class InkScene {
     var strokes: [InkStroke] = [] {
         didSet {
@@ -42,6 +62,9 @@ final class InkScene {
         didSet { onChange?() }
     }
     var prediction: [CGPoint] = [] {
+        didSet { onChange?() }
+    }
+    var selection: SelectionRender? {
         didSet { onChange?() }
     }
     /// Bumped whenever `strokes` is replaced or changed, so the GPU copy can be updated.

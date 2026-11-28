@@ -110,7 +110,7 @@ enum InkGeometry {
                 piece.append(points[i])
             }
             piece.append(point(at: k1, points, arc))
-            let result = InkStroke(width: stroke.width)
+            let result = InkStroke(width: stroke.width, color: stroke.color)
             result.points = piece
             return result
         }

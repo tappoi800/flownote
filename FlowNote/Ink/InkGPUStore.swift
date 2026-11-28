@@ -5,7 +5,7 @@ import UIKit
 /// Layout shared with InkShaders.metal (`Segment`).
 struct GPUSegment {
     var ab: SIMD4<Float>  // a.xy, b.xy in canvas units
-    var r: SIMD4<Float>   // r.x = radius in canvas units
+    var r: SIMD4<Float>   // r.x = radius in canvas units, r.yzw = colour
 }
 
 /// Keeps the committed strokes in one GPU buffer of segments.
@@ -34,7 +34,8 @@ final class InkGPUStore {
 
     static func segments(of stroke: InkStroke, extra: [CGPoint] = []) -> [GPUSegment] {
         let points = stroke.points + extra
-        let r = SIMD4<Float>(Float(stroke.width / 2), 0, 0, 0)
+        // r.x = radius, r.yzw = colour
+        let r = SIMD4<Float>(Float(stroke.width / 2), stroke.color.x, stroke.color.y, stroke.color.z)
         guard let first = points.first else { return [] }
         if points.count == 1 {
             return [GPUSegment(ab: SIMD4(Float(first.x), Float(first.y), Float(first.x), Float(first.y)), r: r)]

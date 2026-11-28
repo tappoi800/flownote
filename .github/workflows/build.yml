@@ -4,6 +4,7 @@ name: Build and check on iPad simulator
 #   1-launch.png          Ink version right after launch (portrait)
 #   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
 #   2b-scribbled.png      the same, then a wavy scratch-out across it: the stroke must be erased
+#   2c-lasso.png          the demo stroke lassoed, turned into a block and moved (frame, handles, menu)
 #   3-zoomed-ink.png      zoomed in 4x: ink and PDF must both look sharp
 #   4-pencilkit.png       the PencilKit version (comparison switch)
 #   5-landscape.png       after rotating the simulator (best effort)
@@ -110,6 +111,12 @@ jobs:
           sleep 10
           assert_running "demo scribble"
           xcrun simctl io "$UDID" screenshot shots/2b-scribbled.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoLasso YES
+          sleep 10
+          assert_running "demo lasso"
+          xcrun simctl io "$UDID" screenshot shots/2c-lasso.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 4
