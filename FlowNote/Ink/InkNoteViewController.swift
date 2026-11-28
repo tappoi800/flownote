@@ -877,7 +877,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // An x axis (must stay when a sine curve is drawn over it).
             draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 480) }, at: 44)
             // A dot between two passes of the scratch-out, never touched by it (must be erased).
-            draw([CGPoint(x: page.minX + 300, y: page.minY + 146), CGPoint(x: page.minX + 301.5, y: page.minY + 147.5)], at: 45)
+            draw([CGPoint(x: page.minX + 296, y: page.minY + 146), CGPoint(x: page.minX + 297.5, y: page.minY + 147.5)], at: 45)
             // A lone dot to be scribbled with tight loops that never leave it (must be erased).
             draw([CGPoint(x: page.minX + 420, y: page.minY + 330), CGPoint(x: page.minX + 421.5, y: page.minY + 331.5)], at: 45.5)
             // A long line of which a scribble paints only a small part (line and scribble stay).
@@ -900,7 +900,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 // A wavy scratch-out across the demo wave: erases the wave, not the grazed line.
                 draw((0...520).map { i -> CGPoint in
                     let x = CGFloat(i) / 2
-                    return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
+                    return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 5) * 28)
                 }, at: 50, rate: 600)
                 // Small loops over the dot (each loop runs over it): erases the dot.
                 draw((0...480).map { i -> CGPoint in

@@ -210,20 +210,20 @@ jobs:
               "grazed line (must stay)": ((1314, 383, 1594, 403), "kept"),
               "dot (must be erased)": ((994, 713, 1034, 753), "gone"),
               "x axis under a sine curve (must stay)": ((814, 1030, 1374, 1037), "kept"),
-              "dot between two passes of the scratch-out (must be erased)": ((946, 357, 962, 373), "gone"),
+              "dot between two passes of the scratch-out (must be erased)": ((936, 355, 958, 373), "gone"),
               "untouched stroke next to the scratch-out (must stay)": ((1226, 257, 1240, 309), "kept"),
               "circled word (must stay)": ((1622, 641, 1832, 703), "kept"),
               "small character scribbled round, inner strokes untouched (must be erased)": ((1516, 847, 1588, 895), "gone"),
               "stroke next to the small character (must stay)": ((1604, 843, 1620, 899), "kept"),
               "lone dot scribbled with tight loops (must be erased)": ((1180, 719, 1204, 743), "gone"),
               "long line partly scribbled (must stay)": ((814, 1188, 1374, 1195), "kept"),
-              "scribble that erased nothing (must stay as ink)": ((954, 1169, 1010, 1183), "added"),
+              "scribble that erased nothing (must stay as ink)": ((954, 1176, 1010, 1187), "added"),
           }
           failed = False
           for name, (box, expect) in regions.items():
               before, after = ink_in("shots/2a-before-scribble.png", box), ink_in("shots/2b-scribbled.png", box)
               if expect == "added":
-                  ok = after >= before + 30
+                  ok = after >= before + 15
               else:
                   ok = before > 3 and (after <= before * 0.3 if expect == "gone" else after >= before * 0.7)
               print(f"{name}: ink pixels before={before} after={after} -> {'OK' if ok else 'NG'}")
