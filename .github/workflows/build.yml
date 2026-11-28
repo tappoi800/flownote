@@ -1,0 +1,119 @@
+name: Build and check on iPad simulator
+
+# Builds the app for the iPad simulator, launches it, and saves screenshots as an artifact:
+#   1-launch.png          the bundled PDF right after launch (portrait)
+#   2-ink.png             sample strokes drawn on page 1 (ink must be visible on top of the PDF)
+#   3-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
+#   4-landscape.png       after rotating the simulator (best effort)
+# This workflow uses no secrets.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, launch, screenshot
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check the bundled PDF matches its generator
+        run: |
+          python3 scripts/generate_sample_pdf.py
+          git diff --exit-code -- FlowNote/Resources/Sample.pdf
+
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for iPad simulator
+        run: |
+          xcodebuild build -project FlowNote.xcodeproj \
+                     -scheme FlowNote \
+                     -sdk iphonesimulator \
+                     -destination 'generic/platform=iOS Simulator' \
+                     -configuration Debug \
+                     -derivedDataPath build/DerivedData \
+                     CODE_SIGNING_ALLOWED=NO
+
+      - name: Launch on an iPad simulator and take screenshots
+        run: |
+          set -eu
+          APP=build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
+          test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ipads = [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPad Pro")]
+          ipads = ipads or [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPad")]
+          print(ipads[-1]["udid"])')
+          xcrun simctl list devices | grep "$UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots
+
+          assert_running() {
+            if ! pgrep -f "FlowNote.app/FlowNote" >/dev/null; then
+              echo "::error::FlowNote is not running ($1) - it probably crashed"
+              exit 1
+            fi
+          }
+
+          xcrun simctl launch "$UDID" com.tappoi800.flownote
+          sleep 10
+          assert_running "after launch"
+          xcrun simctl io "$UDID" screenshot shots/1-launch.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
+          sleep 10
+          assert_running "demo ink"
+          xcrun simctl io "$UDID" screenshot shots/2-ink.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 6
+          sleep 12
+          assert_running "zoomed with demo ink"
+          xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote
+          open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
+          sleep 8
+          osascript -e 'tell application "Simulator" to activate' \
+                    -e 'tell application "System Events" to key code 123 using command down' || echo "::warning::could not rotate the simulator"
+          sleep 8
+          assert_running "after rotation"
+          xcrun simctl io "$UDID" screenshot shots/4-landscape.png
+
+      - name: Upload screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flownote-simulator-screenshots
+          path: shots/
+          if-no-files-found: warn
+          retention-days: 14
