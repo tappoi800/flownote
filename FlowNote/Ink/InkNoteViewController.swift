@@ -1,69 +1,34 @@
 import PDFKit
 import UIKit
 
-/// One stroke: the modeled points and the shape layer that draws them.
-///
-/// The same layer draws the stroke while it is being written and after the Pencil lifts; only
-/// the provisional prediction at the tip is dropped at the end. Nothing is re-rendered at a
-/// different resolution when the stroke is committed, so it looks exactly the same.
-final class InkStroke {
-    var points: [CGPoint] = []
-    let layer = CAShapeLayer()
-
-    init(lineWidth: CGFloat, contentsScale: CGFloat) {
-        layer.strokeColor = UIColor.black.cgColor
-        layer.fillColor = nil
-        layer.lineWidth = lineWidth
-        layer.lineCap = .round
-        layer.lineJoin = .round
-        layer.contentsScale = contentsScale
-    }
-
-    func redraw(predicted: [CGPoint] = []) {
-        let all = points + predicted
-        let path = CGMutablePath()
-        if let first = all.first {
-            path.move(to: first)
-            if all.count == 1 {
-                path.addLine(to: first) // a dot, drawn by the round cap
-            } else {
-                path.addLines(between: all)
-            }
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.path = path
-        CATransaction.commit()
-    }
-}
-
 /// The Ink version of the note: the bundled PDF in a zooming scroll view, with strokes modeled
 /// by Google's Ink Stroke Modeler and drawn by FlowNote itself.
 ///
 /// - Coordinate system: one canvas unit is one screen point when the page column fits the
 ///   window width (zoom 1.0), as in the PencilKit version.
-/// - Pen: one constant-width black pen (2 units); pressure and tilt are ignored.
-/// - Ink is drawn with CAShapeLayers (vector paths) above the PDF inside the zoomed content.
-///   They are rasterized at `screen scale x zoom`; after each zoom gesture the layers are
-///   re-rasterized at the new zoom, so ink stays sharp when zoomed in.
+/// - Pen: one constant-width black pen; pressure and tilt are ignored. The width slider sets the
+///   width as it looks on screen while writing (stored as width / zoom in canvas units).
+/// - Ink is drawn by `InkOverlayView` in screen space at the screen's resolution, with the same
+///   code for the stroke being written and for committed strokes.
 /// - Apple Pencil draws; fingers scroll and pinch-zoom only.
 /// - No palette, eraser or undo in this version, and nothing is saved.
 final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
     static let maxZoomFactor: CGFloat = 8
-    static let lineWidth: CGFloat = 2
+    static let widthRange: ClosedRange<Float> = 0.5...8
+    static let defaultWidth: Float = 2
 
     private let document = PDFLayout.bundledDocument()
     private let scrollView = UIScrollView()
     private let contentView = UIView()
-    private let inkLayer = CALayer()
+    private let overlay = InkOverlayView()
     private var pagesView: PDFPagesView?
     private var layout: PDFLayout?
     private var layoutWidth: CGFloat = 0
 
-    private var strokes: [InkStroke] = []
-    private var activeStroke: InkStroke?
     private let modeler = InkModeler()
     private let input = PencilStrokeRecognizer(target: nil, action: nil)
+    private let widthSlider = UISlider()
+    private let widthLabel = UILabel()
     private var appliedDebugOptions = false
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
@@ -81,10 +46,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         scrollView.bouncesZoom = true
         scrollView.backgroundColor = .clear
         view.addSubview(scrollView)
-
         scrollView.addSubview(contentView)
-        inkLayer.zPosition = 1 // above the PDF pages
-        contentView.layer.addSublayer(inkLayer)
+
+        overlay.frame = view.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(overlay)
 
         // Fingers scroll and zoom; the Pencil draws.
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -97,6 +63,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
             scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
         }
         scrollView.addGestureRecognizer(input)
+
+        setUpWidthControl()
     }
 
     override func viewDidLayoutSubviews() {
@@ -106,6 +74,44 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
             relayout(forWidth: width)
         }
         applyDebugOptionsIfNeeded()
+    }
+
+    // MARK: - Width slider
+
+    private func setUpWidthControl() {
+        widthSlider.minimumValue = Self.widthRange.lowerBound
+        widthSlider.maximumValue = Self.widthRange.upperBound
+        widthSlider.value = Self.defaultWidth
+        widthSlider.addTarget(self, action: #selector(widthChanged), for: .valueChanged)
+        widthSlider.accessibilityIdentifier = "penWidth"
+        widthLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        widthLabel.textAlignment = .right
+        widthChanged()
+
+        let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        panel.layer.cornerRadius = 12
+        panel.clipsToBounds = true
+        let stack = UIStackView(arrangedSubviews: [widthLabel, widthSlider])
+        stack.spacing = 10
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView.addSubview(stack)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: panel.contentView.bottomAnchor, constant: -6),
+            widthLabel.widthAnchor.constraint(equalToConstant: 64),
+            widthSlider.widthAnchor.constraint(equalToConstant: 200),
+            panel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            panel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+        ])
+    }
+
+    @objc private func widthChanged() {
+        widthLabel.text = String(format: "%.1f pt", widthSlider.value)
     }
 
     // MARK: - Layout (fit-width = zoom 1.0)
@@ -121,7 +127,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
 
         scrollView.zoomScale = 1
         contentView.frame = CGRect(origin: .zero, size: newLayout.contentSize)
-        inkLayer.frame = contentView.bounds
         scrollView.contentSize = newLayout.contentSize
 
         pagesView?.removeFromSuperview()
@@ -132,11 +137,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
 
         if abs(factor - 1) > 0.0001 {
             // Window width changed (rotation, Split View): keep the ink on the same spot of the page.
-            for stroke in strokes {
-                stroke.points = stroke.points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
-                stroke.layer.lineWidth *= factor
-                stroke.redraw()
-            }
+            overlay.strokes.forEach { $0.scale(by: factor) }
         }
 
         scrollView.minimumZoomScale = 1
@@ -145,10 +146,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         scrollView.zoomScale = snappedZoom(min(max(zoom, 1), Self.maxZoomFactor))
         let z = scrollView.zoomScale
         scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
-        rasterizeInkForCurrentZoom()
+        overlay.follow(zoom: z, offset: scrollView.contentOffset)
+        overlay.setNeedsDisplay()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        overlay.follow(zoom: scrollView.zoomScale, offset: scrollView.contentOffset)
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        overlay.follow(zoom: scrollView.zoomScale, offset: scrollView.contentOffset)
+    }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         let zoom = snappedZoom(scale)
@@ -156,7 +166,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
             scrollView.zoomScale = zoom
         }
         snapContentOffset()
-        rasterizeInkForCurrentZoom()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -165,19 +174,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         snapContentOffset()
-    }
-
-    /// Re-rasterize every stroke at the current zoom so it is drawn at the screen's resolution.
-    private func rasterizeInkForCurrentZoom() {
-        let scale = screenScale * scrollView.zoomScale
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for stroke in strokes where stroke.layer.contentsScale != scale {
-            stroke.layer.contentsScale = scale
-            stroke.layer.setNeedsDisplay()
-        }
-        activeStroke?.layer.contentsScale = scale
-        CATransaction.commit()
     }
 
     private func snappedZoom(_ zoom: CGFloat) -> CGFloat {
@@ -210,28 +206,45 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         switch phase {
         case .down:
             guard let first = samples.first else { return }
-            let stroke = InkStroke(lineWidth: Self.lineWidth, contentsScale: screenScale * scrollView.zoomScale)
-            inkLayer.addSublayer(stroke.layer)
-            activeStroke = stroke
-            stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / scrollView.zoomScale)
-            stroke.redraw(predicted: modeler.predict())
+            let zoom = scrollView.zoomScale
+            // The slider value is the on-screen width at the moment of writing.
+            let stroke = InkStroke(width: CGFloat(widthSlider.value) / zoom)
+            overlay.live = stroke
+            stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / zoom)
+            refreshLive(stroke, from: 0)
         case .move:
-            guard let stroke = activeStroke else { return }
+            guard let stroke = overlay.live else { return }
+            let start = max(stroke.points.count - 1, 0)
             for sample in samples {
                 stroke.points += modeler.move(to: sample.location, time: sample.time)
             }
-            stroke.redraw(predicted: modeler.predict())
+            refreshLive(stroke, from: start)
         case .up:
-            guard let stroke = activeStroke, let last = samples.last else { return }
+            guard let stroke = overlay.live, let last = samples.last else { return }
+            let start = max(stroke.points.count - 1, 0)
             stroke.points += modeler.end(at: last.location, time: last.time)
             if stroke.points.isEmpty { stroke.points = [last.location] }
-            stroke.redraw()
-            strokes.append(stroke)
-            activeStroke = nil
+            let dirty = Array(stroke.points[min(start, stroke.points.count - 1)...]) + overlay.prediction
+            overlay.prediction = []
+            overlay.live = nil
+            overlay.strokes.append(stroke)
+            overlay.invalidate(dirty, width: stroke.width)
         case .cancel:
-            activeStroke?.layer.removeFromSuperlayer()
-            activeStroke = nil
+            if let stroke = overlay.live {
+                let dirty = stroke.points + overlay.prediction
+                overlay.live = nil
+                overlay.prediction = []
+                overlay.invalidate(dirty, width: stroke.width)
+            }
         }
+    }
+
+    /// Redraw the new part of the live stroke, the old prediction and the new prediction.
+    private func refreshLive(_ stroke: InkStroke, from start: Int) {
+        let oldPrediction = overlay.prediction
+        overlay.prediction = modeler.predict()
+        let tail = stroke.points.isEmpty ? [] : Array(stroke.points[min(start, stroke.points.count - 1)...])
+        overlay.invalidate(tail + oldPrediction + overlay.prediction, width: stroke.width)
     }
 
     // MARK: - CI only
@@ -258,7 +271,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
             scrollView.zoomScale = snappedZoom(min(CGFloat(factor), Self.maxZoomFactor))
             let z = scrollView.zoomScale
             scrollView.contentOffset = snapped(CGPoint(x: (page.minX + 180) * z, y: (page.minY + 110) * z))
-            rasterizeInkForCurrentZoom()
+            overlay.follow(zoom: z, offset: scrollView.contentOffset)
         }
     }
 }
