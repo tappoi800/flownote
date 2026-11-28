@@ -1,0 +1,109 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Shared by every pass. All positions are in drawable pixels, origin top-left, y down.
+struct Uniforms {
+    float2 viewportPx;  // drawable size in pixels
+    float2 originPx;    // where canvas (0, 0) is, in pixels
+    float scalePx;      // pixels per canvas unit (zoom x screen scale)
+    float pad;
+};
+
+static float4 toClip(float2 p, constant Uniforms &u) {
+    return float4(p.x / u.viewportPx.x * 2.0 - 1.0, 1.0 - p.y / u.viewportPx.y * 2.0, 0.0, 1.0);
+}
+
+// MARK: - Ink
+//
+// Each stroke is a chain of segments. Every segment is drawn as a capsule (a segment with round
+// ends) of constant radius: the quad around it is expanded in pixel space and the fragment shader
+// computes the exact distance to the segment, so edges are anti-aliased at the current zoom and
+// screen resolution, and caps and joins are round. Ink is black; segments are combined with MIN
+// blending on (1 - coverage), so overlapping capsules never darken or thicken joints.
+// The stroke being written and committed strokes use exactly this shader.
+
+struct Segment {
+    float4 ab;  // a.xy, b.xy in canvas units
+    float4 r;   // r.x = radius in canvas units
+};
+
+struct InkOut {
+    float4 position [[position]];
+    float2 a [[flat]];
+    float2 b [[flat]];
+    float radius [[flat]];
+};
+
+vertex InkOut ink_vertex(uint vid [[vertex_id]],
+                         uint iid [[instance_id]],
+                         const device Segment *segments [[buffer(0)]],
+                         constant Uniforms &u [[buffer(1)]]) {
+    Segment s = segments[iid];
+    float2 A = s.ab.xy * u.scalePx + u.originPx;
+    float2 B = s.ab.zw * u.scalePx + u.originPx;
+    float R = s.r.x * u.scalePx;
+    float2 d = B - A;
+    float len = length(d);
+    float2 dir = len > 1e-4 ? d / len : float2(1.0, 0.0);
+    float2 nrm = float2(-dir.y, dir.x);
+    float ext = R + 1.5;  // room for anti-aliasing
+    float2 p;
+    switch (vid) {
+        case 0: p = A - dir * ext - nrm * ext; break;
+        case 1: p = A - dir * ext + nrm * ext; break;
+        case 2: p = B + dir * ext - nrm * ext; break;
+        default: p = B + dir * ext + nrm * ext; break;
+    }
+    InkOut o;
+    o.position = toClip(p, u);
+    o.a = A;
+    o.b = B;
+    o.radius = R;
+    return o;
+}
+
+fragment float4 ink_fragment(InkOut in [[stage_in]]) {
+    float2 p = in.position.xy;  // pixel centre
+    float2 ab = in.b - in.a;
+    float l2 = dot(ab, ab);
+    float t = l2 > 0.0 ? clamp(dot(p - in.a, ab) / l2, 0.0, 1.0) : 0.0;
+    float dist = length(p - (in.a + ab * t));
+    float coverage = clamp(in.radius - dist + 0.5, 0.0, 1.0);
+    if (coverage <= 0.0) {
+        discard_fragment();
+    }
+    float v = 1.0 - coverage;  // black ink, combined with MIN blending
+    return float4(v, v, v, 1.0);
+}
+
+// MARK: - PDF tiles and page backgrounds
+
+struct QuadVertex {
+    float2 positionPx;
+    float2 uv;
+};
+
+struct QuadOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex QuadOut quad_vertex(uint vid [[vertex_id]],
+                           constant QuadVertex *vertices [[buffer(0)]],
+                           constant Uniforms &u [[buffer(1)]]) {
+    QuadOut o;
+    o.position = toClip(vertices[vid].positionPx, u);
+    o.uv = vertices[vid].uv;
+    return o;
+}
+
+fragment float4 tile_fragment(QuadOut in [[stage_in]],
+                              texture2d<float> tile [[texture(0)]],
+                              sampler smp [[sampler(0)]]) {
+    return tile.sample(smp, in.uv);
+}
+
+fragment float4 solid_fragment(QuadOut in [[stage_in]],
+                               constant float4 &color [[buffer(0)]]) {
+    return color;
+}
