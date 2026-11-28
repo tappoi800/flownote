@@ -156,6 +156,50 @@ enum InkGeometry {
         return cells >= 4 && passes >= threshold
     }
 
+    // MARK: - Scribbled area
+
+    /// Convex hull (counter-clockwise, Andrew's monotone chain).
+    static func convexHull(_ points: [CGPoint]) -> [CGPoint] {
+        let sorted = points.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+        guard sorted.count > 2 else { return sorted }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [CGPoint] = []
+        for p in sorted {
+            while lower.count >= 2, cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 { lower.removeLast() }
+            lower.append(p)
+        }
+        var upper: [CGPoint] = []
+        for p in sorted.reversed() {
+            while upper.count >= 2, cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 { upper.removeLast() }
+            upper.append(p)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
+    }
+
+    /// True if `p` is inside the convex polygon `hull` or within `margin` of its edge.
+    static func hullContains(_ hull: [CGPoint], _ p: CGPoint, margin: CGFloat) -> Bool {
+        guard let first = hull.first else { return false }
+        if hull.count == 1 { return hypot(p.x - first.x, p.y - first.y) <= margin }
+        var inside = hull.count >= 3
+        for i in 0..<hull.count {
+            let a = hull[i], b = hull[(i + 1) % hull.count]
+            if distance(from: p, toSegment: a, b) <= margin { return true }
+            // Counter-clockwise hull: inside means left of every edge.
+            if (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0 { inside = false }
+        }
+        return inside
+    }
+
+    /// Fraction (0...1) of the stroke's length that lies inside the scribbled area.
+    static func fractionInside(_ stroke: InkStroke, hull: [CGPoint], margin: CGFloat) -> CGFloat {
+        let samples = resample(stroke.points, step: max(stroke.width, 0.5))
+        guard !samples.isEmpty else { return 0 }
+        let inside = samples.filter { hullContains(hull, $0, margin: margin) }.count
+        return CGFloat(inside) / CGFloat(samples.count)
+    }
+
     // MARK: - Touching
 
     /// True if the two strokes' inked areas touch or overlap.
