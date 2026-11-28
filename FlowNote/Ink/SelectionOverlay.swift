@@ -33,7 +33,7 @@ final class SelectionOverlay {
     private let handlesLayer = CAShapeLayer()
     private let menu = UIStackView()
     private let colorRow = UIStackView()
-    private let menuPanel: UIView
+    private var menuPanel = UIView()  // replaced in init
     private let pasteButton = UIButton(type: .system)
     private var menuMode: InkSelection.Mode?
     private var pastePoint: CGPoint?
