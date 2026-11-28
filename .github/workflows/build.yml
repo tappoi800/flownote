@@ -6,7 +6,7 @@ name: Build and check on iPad simulator
 #   3-zoomed-ink.png      zoomed in 4x: ink and PDF must both look sharp
 #   4-pencilkit.png       the PencilKit version (comparison switch)
 #   5-landscape.png       after rotating the simulator (best effort)
-#   ui/ink-*.png          UI test: before/after drawing one stroke; the stroke must show
+#   ui/ink-*.png          UI test: draw one stroke (must show), erase part of it, undo
 # This workflow uses no secrets.
 
 on:
@@ -152,9 +152,14 @@ jobs:
               region = im.crop((0, int(h * 0.50), w, int(h * 0.65)))  # where the stroke is drawn
               return sum(region.histogram()[:80])
           before, after = dark("shots/ui/ink-before.png"), dark("shots/ui/ink-after.png")
-          print(f"Dark pixels in the stroke area: before={before} after={after}")
+          erased, undone = dark("shots/ui/ink-erased.png"), dark("shots/ui/ink-undone.png")
+          print(f"Dark pixels in the stroke area: before={before} after={after} erased={erased} undone={undone}")
           if after - before < 2000:
               raise SystemExit("::error::The stroke did not show on screen")
+          if not (erased < after * 0.97):
+              print("::warning::The eraser did not remove part of the stroke")
+          if abs(undone - after) > after * 0.02:
+              print("::warning::Undo did not restore the stroke")
           PY
 
       - name: Upload screenshots
