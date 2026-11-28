@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Geometry for erasing: the partial eraser, scribble detection and "does this touch that".
 /// Everything is in canvas units (the same units the strokes are stored in).
@@ -214,8 +215,22 @@ enum InkGeometry {
     /// extent in that direction), so hand jitter is ignored.
     /// Simulated: zigzags and wavy scratch-outs 3-7, drifting loops 5, a circle 2, a straight line 0.
     static func swingCount(_ points: [CGPoint], step: CGFloat, minSwing: CGFloat) -> Int {
+        let profile = swingProfile(points, step: step, minSwing: minSwing)
+        return profile.across + profile.along
+    }
+
+    struct SwingProfile {
+        /// Reversals across / along the main direction of travel.
+        var across = 0
+        var along = 0
+        /// Extent of the stroke along / across the main direction of travel.
+        var extentAlong: CGFloat = 0
+        var extentAcross: CGFloat = 0
+    }
+
+    static func swingProfile(_ points: [CGPoint], step: CGFloat, minSwing: CGFloat) -> SwingProfile {
         let path = evenlySpaced(points, step: step)
-        guard path.count >= 4 else { return 0 }
+        guard path.count >= 4 else { return SwingProfile() }
         let n = CGFloat(path.count)
         let mx = path.reduce(0) { $0 + $1.x } / n
         let my = path.reduce(0) { $0 + $1.y } / n
@@ -247,7 +262,9 @@ enum InkGeometry {
             }
             return count
         }
-        return reversals(across) + reversals(along)
+        return SwingProfile(across: reversals(across), along: reversals(along),
+                            extentAlong: (along.max() ?? 0) - (along.min() ?? 0),
+                            extentAcross: (across.max() ?? 0) - (across.min() ?? 0))
     }
 
     /// How many times the stroke crosses the centre lines of the other strokes.
@@ -275,6 +292,102 @@ enum InkGeometry {
             }
         }
         return count
+    }
+
+    // MARK: - What a scribble erases (the rule in use)
+
+    /// How far a scribble "paints" around its own line: about half the spacing between its passes
+    /// (so a zigzag fills the band it sweeps), at least `minReach`.
+    static func scribbleReach(_ points: [CGPoint], swings: Int, step: CGFloat, minReach: CGFloat) -> CGFloat {
+        let path = evenlySpaced(points, step: step)
+        guard path.count >= 2 else { return minReach }
+        // Extent along the main direction of travel.
+        let n = CGFloat(path.count)
+        let mx = path.reduce(0) { $0 + $1.x } / n
+        let my = path.reduce(0) { $0 + $1.y } / n
+        var sxx: CGFloat = 0, syy: CGFloat = 0, sxy: CGFloat = 0
+        for p in path {
+            sxx += (p.x - mx) * (p.x - mx)
+            syy += (p.y - my) * (p.y - my)
+            sxy += (p.x - mx) * (p.y - my)
+        }
+        let angle = 0.5 * atan2(2 * sxy, sxx - syy)
+        let along = path.map { ($0.x - mx) * cos(angle) + ($0.y - my) * sin(angle) }
+        let extent = (along.max() ?? 0) - (along.min() ?? 0)
+        return min(max(0.6 * extent / CGFloat(swings + 1), minReach), minReach * 6)
+    }
+
+    /// Fraction (0...1) of `stroke`'s length within `reach` (plus half its width) of `path`.
+    static func coverage(of stroke: InkStroke, by path: [CGPoint], reach: CGFloat) -> CGFloat {
+        let samples = resample(stroke.points, step: max(stroke.width, 0.5))
+        guard !samples.isEmpty, !path.isEmpty else { return 0 }
+        let r = reach + stroke.width / 2
+        let r2 = r * r
+        var covered = 0
+        for s in samples where path.contains(where: { ($0.x - s.x) * ($0.x - s.x) + ($0.y - s.y) * ($0.y - s.y) <= r2 }) {
+            covered += 1
+        }
+        return CGFloat(covered) / CGFloat(samples.count)
+    }
+
+    /// Decides whether `scribble` is a scratch-out and, if so, which strokes it erases.
+    ///
+    /// - It is a scribble when it swings back and forth at least `minSwings` times AND it is over
+    ///   existing ink: it crosses ink at least `minInkCrossings` times, or it encloses a small
+    ///   stroke (a dot or 「、」 scribbled around: almost all of it is painted, and it is much
+    ///   smaller than the scribble). Writing happens on empty paper, so ordinary characters are
+    ///   never taken for scribbles.
+    /// - It erases the strokes that are mostly painted over (at least `minCoverage` of their
+    ///   length is within the band the scribble sweeps). A neighbouring character that the end of
+    ///   the scribble only grazes keeps its strokes.
+    /// - Returns nil if the stroke is not a scribble.
+    ///
+    /// The shape is measured on the raw input (`raw`), not on the smoothed stroke: smoothing
+    /// flattens fast back-and-forth movement, which is exactly what a scribble is.
+    ///
+    /// Two more conditions keep deliberate drawing (a sine curve traced over an axis, a wavy line)
+    /// from being taken for a scribble:
+    /// - pace: at least `minSwingsPerSecond` reversals per second (scribbling is quick; this does
+    ///   not depend on the size of the scribble or on the zoom);
+    /// - density: for zigzag-like strokes, the spacing between swings is at most `maxSpacing` times
+    ///   the swing height (a scratch-out packs its swings tightly; a sine curve's spacing is about
+    ///   its height). Back and forth on one place (reversals along the stroke) is exempt.
+    static func scribbleTargets(_ scribble: InkStroke, raw: [CGPoint], others: [InkStroke], minSwings: Int,
+                                minInkCrossings: Int, minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
+                                minSwingsPerSecond: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
+        let shape = raw.count >= 2 ? raw : scribble.points
+        guard length(shape) > step * 6 else { return nil }
+        let profile = swingProfile(shape, step: step, minSwing: step)
+        let swings = profile.across + profile.along
+        guard swings >= minSwings else { return nil }
+        guard CGFloat(swings) / CGFloat(max(duration, 0.001)) >= minSwingsPerSecond else { return nil }
+        if profile.across > profile.along {
+            let spacing = profile.extentAlong / CGFloat(profile.across + 1)
+            guard spacing <= maxSpacing * max(profile.extentAcross, step) else { return nil }
+        }
+
+        let reach = scribbleReach(scribble.points, swings: swings, step: step, minReach: 3 * step)
+        let path = evenlySpaced(scribble.points, step: max(reach / 3, step))
+        let box = scribble.bounds.insetBy(dx: -reach, dy: -reach)
+        let nearby = others.filter { $0.bounds.insetBy(dx: -$0.width, dy: -$0.width).intersects(box) }
+        // Strokes clearly smaller than the scribble also count as painted over when they sit inside
+        // its outline (a dot circled by the scribble without the line passing right over it).
+        let scribbleSize = hypot(scribble.bounds.width, scribble.bounds.height)
+        let hull = convexHull(scribble.points)
+        func isSmall(_ stroke: InkStroke) -> Bool {
+            hypot(stroke.bounds.width, stroke.bounds.height) <= scribbleSize * 0.6
+        }
+        let covered = nearby.map { stroke -> (InkStroke, CGFloat) in
+            var c = coverage(of: stroke, by: path, reach: reach)
+            if isSmall(stroke) { c = max(c, fractionInside(stroke, hull: hull, margin: stroke.width / 2)) }
+            return (stroke, c)
+        }
+        let enclosesSmallStroke = covered.contains { stroke, c in c >= 0.9 && isSmall(stroke) }
+        let rawStroke = InkStroke(width: scribble.width)
+        rawStroke.points = shape
+        guard enclosesSmallStroke || inkCrossings(rawStroke, others: nearby, step: step) >= minInkCrossings else { return nil }
+
+        return covered.filter { $0.1 >= minCoverage }.map(\.0)
     }
 
     /// The rule in use: a stroke is a scribble when it swings back and forth at least `minSwings`

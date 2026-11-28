@@ -3,8 +3,12 @@ name: Build and check on iPad simulator
 # Builds the app for the iPad simulator, launches it, and saves screenshots as an artifact:
 #   1-launch.png          Ink version right after launch (portrait)
 #   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
-#   2b-scribbled.png      the same, then a wavy scratch-out across it: the stroke must be erased
-#   2c-lasso.png          lasso + cut + paste (block) + scale + rotate + place, then a second lasso move
+#   2a-before-scribble.png the demo wave plus a line to its right and a small dot
+#   2b-scribbled.png      after a wavy scratch-out over the wave (grazing the line) and loops round
+#                         the dot, and a sine curve over an x axis: wave and dot erased, the grazed
+#                         line and the axis kept
+#   2c-lasso.png          lasso, cut, paste (block), scale, rotate, place; lasso a line, move it; recolour
+#                         it red, duplicate, move the copy; lasso the pasted wave and delete it
 #   2d-block.png          the pasted block still selected: frame, corner handles, rotate arrow, menu
 #   3-zoomed-ink.png      zoomed in 4x: ink and PDF must both look sharp
 #   4-pencilkit.png       the PencilKit version (comparison switch)
@@ -108,6 +112,12 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/2-ink.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoScribbleSetup YES
+          sleep 10
+          assert_running "scribble setup"
+          xcrun simctl io "$UDID" screenshot shots/2a-before-scribble.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoScribble YES
           sleep 10
           assert_running "demo scribble"
@@ -177,22 +187,27 @@ jobs:
           print(f"Dark pixels in the stroke area: before={before} after={after} erased={erased} undone={undone}")
           if after - before < 2000:
               raise SystemExit("::error::The stroke did not show on screen")
-          # Scribble-to-erase: the demo stroke on page 1 must be gone after a wavy scratch-out.
-          def dark_top(path):
-              im = Image.open(path).convert("L")
-              w, h = im.size
-              return sum(im.crop((0, int(h * 0.08), w, int(h * 0.30))).histogram()[:80])
-          # Compare against the launch screenshot (same view, no ink) to leave out the PDF itself.
-          base = dark_top("shots/1-launch.png")
-          ink = dark_top("shots/2-ink.png") - base
-          scribbled = dark_top("shots/2b-scribbled.png") - base
-          print(f"Ink pixels around the demo stroke: drawn={ink} after scribble={scribbled}")
-          if ink < 500 or scribbled > ink * 0.3:
-              raise SystemExit("::error::The scribble did not erase the demo stroke")
-          if not (erased < after * 0.97):
-              print("::warning::The eraser did not remove part of the stroke")
-          if abs(undone - after) > after * 0.02:
-              print("::warning::Undo did not restore the stroke")
+          # Scribble-to-erase (iPad 13" simulator, fit-width: 1 canvas unit = 1 pt = 2 px).
+          # 2a has the demo wave, a line to the right of it and a small dot; 2b is after a wavy
+          # scratch-out over the wave (grazing the line's left end) and small loops round the dot.
+          def dark_in(path, box):
+              return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
+          def ink_in(path, box):
+              return dark_in(path, box) - dark_in("shots/1-launch.png", box)
+          regions = {
+              "wave (must be erased)": ((784, 333, 1284, 453), "gone"),
+              "grazed line (must stay)": ((1314, 383, 1594, 403), "kept"),
+              "dot (must be erased)": ((994, 713, 1034, 753), "gone"),
+              "x axis under a sine curve (must stay)": ((814, 1030, 1374, 1037), "kept"),
+          }
+          failed = False
+          for name, (box, expect) in regions.items():
+              before, after = ink_in("shots/2a-before-scribble.png", box), ink_in("shots/2b-scribbled.png", box)
+              ok = before > 3 and (after <= before * 0.3 if expect == "gone" else after >= before * 0.7)
+              print(f"{name}: ink pixels before={before} after={after} -> {'OK' if ok else 'NG'}")
+              failed |= not ok
+          if failed:
+              raise SystemExit("::error::Scribble-to-erase did not behave as expected")
           PY
 
       - name: Upload screenshots
