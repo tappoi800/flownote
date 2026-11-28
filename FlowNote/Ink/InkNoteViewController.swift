@@ -90,6 +90,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 1.2, identifier: "penWidth")
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
     private let inkCrossSlider = TuningSlider(title: "インク横切り", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
+    /// Minimum scribble speed in screen points per second.
+    private let speedSlider = TuningSlider(title: "ゴシゴシ速さ", range: 0...1500, value: 400, format: "%.0f", identifier: "scribbleSpeed")
+    /// Maximum spacing between swings, relative to the swing height.
+    private let densitySlider = TuningSlider(title: "ゴシゴシ密度", range: 0.2...1.5, value: 0.6, format: "%.2f", identifier: "scribbleDensity")
+    private var strokeStartTime: TimeInterval = 0
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.5, format: "%.2f", identifier: "scribbleArea")
@@ -256,7 +261,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             colorButtons.append(b)
         }
         let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -456,6 +461,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let zoom = scrollView.zoomScale
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(widthSlider.value) * canvasUnitsPerPageUnit, color: penColor)
+            strokeStartTime = first.time
             inkView.live = stroke
             stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / zoom)
             refreshLive(stroke, from: 0)
@@ -481,7 +487,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                let targets = InkGeometry.scribbleTargets(stroke, others: inkView.strokes,
                                                          minSwings: Int(swingsSlider.value.rounded()),
                                                          minInkCrossings: Int(inkCrossSlider.value.rounded()),
-                                                         minCoverage: CGFloat(scribbleAreaSlider.value), step: step) {
+                                                         minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
+                                                         duration: last.time - strokeStartTime,
+                                                         minSpeed: CGFloat(speedSlider.value) / scrollView.zoomScale,
+                                                         maxSpacing: CGFloat(densitySlider.value)) {
                 if !targets.isEmpty {
                     pushUndo(inkView.strokes)
                     let ids = Set(targets.map(ObjectIdentifier.init))
@@ -849,29 +858,38 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         let scribbleDemo = defaults.bool(forKey: "FlowNoteDemoScribble")
         if scribbleDemo || defaults.bool(forKey: "FlowNoteDemoScribbleSetup") {
-            func draw(_ points: [CGPoint], at t0: Double) {
+            // `rate` points per second: 240 is calm writing (~240 pt/s here), 960 is a quick scribble.
+            func draw(_ points: [CGPoint], at t0: Double, rate: Double = 240) {
                 handle(.down, [.init(location: points[0], time: t0)])
                 for (i, p) in points.enumerated().dropFirst() {
-                    handle(.move, [.init(location: p, time: t0 + Double(i) / 240)])
+                    handle(.move, [.init(location: p, time: t0 + Double(i) / rate)])
                 }
-                handle(.up, [.init(location: points.last!, time: t0 + Double(points.count) / 240)])
+                handle(.up, [.init(location: points.last!, time: t0 + Double(points.count) / rate)])
             }
             // Setup: a line whose left end the wavy scratch-out will only graze (must stay), and a
             // small dot (must be erased by scribbling round it).
             draw((0...150).map { CGPoint(x: page.minX + 470 + CGFloat($0), y: page.minY + 160) }, at: 40)
             draw([CGPoint(x: page.minX + 330, y: page.minY + 330), CGPoint(x: page.minX + 332, y: page.minY + 332)], at: 42)
+            // An x axis (must stay when a sine curve is drawn over it).
+            draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 480) }, at: 44)
             if scribbleDemo {
                 // A wavy scratch-out across the demo wave: erases the wave, not the grazed line.
                 draw((0...520).map { i -> CGPoint in
                     let x = CGFloat(i) / 2
                     return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
-                }, at: 50)
+                }, at: 50, rate: 960)
                 // Small loops round the dot (drifting a little): erases the dot.
                 draw((0...320).map { i -> CGPoint in
                     let a = CGFloat(i) / 80 * 2 * .pi
                     let drift = CGFloat(i) / 80 * 1.5
                     return CGPoint(x: page.minX + 331 + cos(a) * 9 + drift, y: page.minY + 331 + sin(a) * 9)
-                }, at: 60)
+                }, at: 60, rate: 960)
+                // A sine curve (2.5 periods) traced over the axis, drawn quickly so that only the
+                // density rule keeps it from being a scribble: the axis and the curve must stay.
+                draw((0...600).map { i -> CGPoint in
+                    let x = CGFloat(i) / 2
+                    return CGPoint(x: page.minX + 220 + x, y: page.minY + 480 - sin(x / 120 * 2 * .pi) * 30)
+                }, at: 70, rate: 960)
             }
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
