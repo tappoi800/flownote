@@ -2,7 +2,8 @@ import PDFKit
 import PencilKit
 import UIKit
 
-/// The whole app: the bundled PDF with a PencilKit canvas on top.
+/// PencilKit version of the note (kept for comparison with the Ink version): the bundled PDF
+/// with a PencilKit canvas on top.
 ///
 /// Coordinate system: one canvas unit is one screen point when the page column fits the window
 /// width, so the resting zoom is exactly 1.0. PencilKit renders committed ink at the canvas
@@ -17,7 +18,7 @@ import UIKit
 /// - Apple Pencil draws; fingers only scroll and pinch-zoom (`drawingPolicy = .pencilOnly`).
 /// - Default tool: monoline pen (constant width). Other tools come from the standard PKToolPicker.
 /// - Nothing is saved: the ink lives only as long as the window.
-final class NoteViewController: UIViewController, PKCanvasViewDelegate {
+final class PencilKitNoteViewController: UIViewController, PKCanvasViewDelegate {
     /// How far you can zoom in, relative to "page width fits the window".
     static let maxZoomFactor: CGFloat = 8
     static let defaultTool = PKInkingTool(.monoline, color: .black, width: 2)
@@ -66,6 +67,12 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         canvasView.becomeFirstResponder()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // Hide the tool palette while the Ink version is shown.
+        canvasView.resignFirstResponder()
     }
 
     override func viewDidLayoutSubviews() {
