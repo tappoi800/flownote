@@ -214,8 +214,22 @@ enum InkGeometry {
     /// extent in that direction), so hand jitter is ignored.
     /// Simulated: zigzags and wavy scratch-outs 3-7, drifting loops 5, a circle 2, a straight line 0.
     static func swingCount(_ points: [CGPoint], step: CGFloat, minSwing: CGFloat) -> Int {
+        let profile = swingProfile(points, step: step, minSwing: minSwing)
+        return profile.across + profile.along
+    }
+
+    struct SwingProfile {
+        /// Reversals across / along the main direction of travel.
+        var across = 0
+        var along = 0
+        /// Extent of the stroke along / across the main direction of travel.
+        var extentAlong: CGFloat = 0
+        var extentAcross: CGFloat = 0
+    }
+
+    static func swingProfile(_ points: [CGPoint], step: CGFloat, minSwing: CGFloat) -> SwingProfile {
         let path = evenlySpaced(points, step: step)
-        guard path.count >= 4 else { return 0 }
+        guard path.count >= 4 else { return SwingProfile() }
         let n = CGFloat(path.count)
         let mx = path.reduce(0) { $0 + $1.x } / n
         let my = path.reduce(0) { $0 + $1.y } / n
@@ -247,7 +261,9 @@ enum InkGeometry {
             }
             return count
         }
-        return reversals(across) + reversals(along)
+        return SwingProfile(across: reversals(across), along: reversals(along),
+                            extentAlong: (along.max() ?? 0) - (along.min() ?? 0),
+                            extentAcross: (across.max() ?? 0) - (across.min() ?? 0))
     }
 
     /// How many times the stroke crosses the centre lines of the other strokes.
@@ -324,11 +340,26 @@ enum InkGeometry {
     ///   length is within the band the scribble sweeps). A neighbouring character that the end of
     ///   the scribble only grazes keeps its strokes.
     /// - Returns nil if the stroke is not a scribble.
+    ///
+    /// Two more conditions keep deliberate drawing (a sine curve traced over an axis, a wavy line)
+    /// from being taken for a scribble:
+    /// - speed: the stroke is drawn at least `minSpeed` canvas units per second (scribbling is fast);
+    /// - density: for zigzag-like strokes, the spacing between swings is at most `maxSpacing` times
+    ///   the swing height (a scratch-out packs its swings tightly; a sine curve's spacing is about
+    ///   its height). Back and forth on one place (reversals along the stroke) is exempt.
     static func scribbleTargets(_ scribble: InkStroke, others: [InkStroke], minSwings: Int, minInkCrossings: Int,
-                                minCoverage: CGFloat, step: CGFloat) -> [InkStroke]? {
-        guard length(scribble.points) > step * 6 else { return nil }
-        let swings = swingCount(scribble.points, step: step, minSwing: step)
+                                minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
+                                minSpeed: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
+        let total = length(scribble.points)
+        guard total > step * 6 else { return nil }
+        let profile = swingProfile(scribble.points, step: step, minSwing: step)
+        let swings = profile.across + profile.along
         guard swings >= minSwings else { return nil }
+        guard total / CGFloat(max(duration, 0.001)) >= minSpeed else { return nil }
+        if profile.across > profile.along {
+            let spacing = profile.extentAlong / CGFloat(profile.across + 1)
+            guard spacing <= maxSpacing * max(profile.extentAcross, step) else { return nil }
+        }
 
         let reach = scribbleReach(scribble.points, swings: swings, step: step, minReach: 3 * step)
         let path = evenlySpaced(scribble.points, step: max(reach / 3, step))

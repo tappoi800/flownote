@@ -5,7 +5,8 @@ name: Build and check on iPad simulator
 #   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
 #   2a-before-scribble.png the demo wave plus a line to its right and a small dot
 #   2b-scribbled.png      after a wavy scratch-out over the wave (grazing the line) and loops round
-#                         the dot: wave and dot erased, the grazed line kept
+#                         the dot, and a sine curve over an x axis: wave and dot erased, the grazed
+#                         line and the axis kept
 #   2c-lasso.png          lasso, cut, paste (block), scale, rotate, place; lasso a line, move it; recolour
 #                         it red, duplicate, move the copy; lasso the pasted wave and delete it
 #   2d-block.png          the pasted block still selected: frame, corner handles, rotate arrow, menu
@@ -197,6 +198,7 @@ jobs:
               "wave (must be erased)": ((784, 333, 1284, 453), "gone"),
               "grazed line (must stay)": ((1314, 383, 1594, 403), "kept"),
               "dot (must be erased)": ((994, 713, 1034, 753), "gone"),
+              "x axis under a sine curve (must stay)": ((814, 1030, 1374, 1037), "kept"),
           }
           failed = False
           for name, (box, expect) in regions.items():
