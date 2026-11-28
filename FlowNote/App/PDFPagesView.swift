@@ -4,8 +4,8 @@ import UIKit
 ///
 /// It is backed by a CATiledLayer, so when the canvas zooms in, the visible tiles are
 /// redrawn from the vector PDF at the new resolution instead of stretching a bitmap.
-/// The view itself is never resized: NoteViewController scales it with a transform that
-/// mirrors the canvas zoom, and the tiled layer picks the matching level of detail.
+/// The view itself is never resized: NoteViewController scales and moves it with the canvas's
+/// zoom and scroll offset, and the tiled layer picks the matching level of detail.
 final class PDFPagesView: UIView {
     override class var layerClass: AnyClass { CATiledLayer.self }
 

@@ -5,7 +5,8 @@ import UIKit
 ///
 /// PKCanvasView is itself the zooming scroll view. That is what keeps the ink sharp at any
 /// zoom (PencilKit re-renders strokes for the current zoom, like the Notes app). The PDF
-/// pages live in a subview behind the ink and follow the same zoom.
+/// pages are drawn in a separate view behind the transparent canvas and follow its
+/// scroll position and zoom.
 ///
 /// - Apple Pencil draws; fingers only scroll and pinch-zoom (`drawingPolicy = .pencilOnly`).
 /// - Tools come from the standard PKToolPicker.
@@ -18,6 +19,7 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     private let canvasView = PKCanvasView()
     private let toolPicker = PKToolPicker()
     private lazy var pagesView = PDFPagesView(layout: layout)
+    private let pagesContainer = UIView()
 
     /// Zoom scale at which the content width equals the window width. Changes on rotation
     /// and when the window is resized (Split View, Stage Manager).
@@ -39,12 +41,19 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         canvasView.showsVerticalScrollIndicator = true
         canvasView.contentInsetAdjustmentBehavior = .never
         canvasView.tool = PKInkingTool(.pen, color: .black, width: 2)
-        view.addSubview(canvasView)
 
+        // The PDF sits in its own layer *behind* the transparent canvas (a sibling, not a
+        // subview), so the ink is always on top. It follows the canvas's scroll and zoom.
+        pagesContainer.frame = view.bounds
+        pagesContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pagesContainer.clipsToBounds = true
+        pagesContainer.isUserInteractionEnabled = false
         // Scale around the top-left corner so the transform maps unzoomed points to zoomed ones.
         pagesView.layer.anchorPoint = .zero
         pagesView.layer.position = .zero
-        canvasView.insertSubview(pagesView, at: 0)
+        pagesContainer.addSubview(pagesView)
+        view.addSubview(pagesContainer)
+        view.addSubview(canvasView)
 
         toolPicker.addObserver(canvasView)
         toolPicker.setVisible(true, forFirstResponder: canvasView)
@@ -97,13 +106,26 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         if canvasView.contentSize != size {
             canvasView.contentSize = size
         }
+        followCanvas()
+    }
+
+    /// Place the PDF exactly under the canvas content: same zoom, same scroll position.
+    private func followCanvas() {
+        let zoom = canvasView.zoomScale
+        let offset = canvasView.contentOffset
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         pagesView.transform = CGAffineTransform(scaleX: zoom, y: zoom)
-        canvasView.sendSubviewToBack(pagesView)
+        pagesView.layer.position = CGPoint(x: -offset.x, y: -offset.y)
+        CATransaction.commit()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        pagesView.transform = CGAffineTransform(scaleX: canvasView.zoomScale, y: canvasView.zoomScale)
-        canvasView.sendSubviewToBack(pagesView)
+        followCanvas()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        followCanvas()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -120,6 +142,7 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "FlowNoteDemoInk") {
             canvasView.drawing = Self.demoDrawing(near: layout.pages.first?.frame ?? .zero)
+            print("FlowNote: demo ink strokes = \(canvasView.drawing.strokes.count)")
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1, let first = layout.pages.first?.frame {
