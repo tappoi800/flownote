@@ -2,8 +2,9 @@ name: Build and check on iPad simulator
 
 # Builds the app for the iPad simulator, launches it, and saves screenshots as an artifact:
 #   1-launch.png          the bundled PDF right after launch (portrait)
-#   2-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
-#   3-landscape.png       after rotating the simulator (best effort)
+#   2-ink.png             sample strokes drawn on page 1 (ink must be visible on top of the PDF)
+#   3-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
+#   4-landscape.png       after rotating the simulator (best effort)
 # This workflow uses no secrets.
 
 on:
@@ -87,10 +88,16 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/1-launch.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch --stdout="$PWD/shots/demo-ink.log" "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
+          sleep 10
+          assert_running "demo ink"
+          xcrun simctl io "$UDID" screenshot shots/2-ink.png
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 6
           sleep 12
           assert_running "zoomed with demo ink"
-          xcrun simctl io "$UDID" screenshot shots/2-zoomed-ink.png
+          xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote
@@ -100,7 +107,7 @@ jobs:
                     -e 'tell application "System Events" to key code 123 using command down' || echo "::warning::could not rotate the simulator"
           sleep 8
           assert_running "after rotation"
-          xcrun simctl io "$UDID" screenshot shots/3-landscape.png
+          xcrun simctl io "$UDID" screenshot shots/4-landscape.png
 
       - name: Upload screenshots
         if: ${{ always() }}
