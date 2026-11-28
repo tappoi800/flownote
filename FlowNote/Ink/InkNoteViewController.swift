@@ -51,7 +51,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var appliedDebugOptions = false
 
     // Tools and history
-    private var tool: Tool = .pen
+    private var tool: Tool = .pen {
+        // Switching tools puts any lasso selection down.
+        didSet { if tool != oldValue, selection != nil { commitSelection() } }
+    }
     private let toolSwitch = UISegmentedControl(items: ["ペン", "消しゴム", "投げ縄"])
     private var penColor = InkColors.all[0].rgb
     private var colorButtons: [UIButton] = []
@@ -84,12 +87,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let eraserCursor = CAShapeLayer()
 
     // Tuning (page units: 1000 = width of the widest page)
-    private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 2, identifier: "penWidth")
+    private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 1.2, identifier: "penWidth")
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
-    private let inkCrossSlider = TuningSlider(title: "インク横切り", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleInkCrossings")
+    private let inkCrossSlider = TuningSlider(title: "インク横切り", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
-    private let scribbleAreaSlider = TuningSlider(title: "範囲内の割合", range: 0.3...1, value: 0.6, format: "%.2f", identifier: "scribbleArea")
+    private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.5, format: "%.2f", identifier: "scribbleArea")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -472,22 +475,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             inkView.prediction = []
             inkView.live = nil
             let step = 2 * canvasUnitsPerPageUnit
-            if tool == .pen, InkGeometry.isScribbleOverInk(stroke, others: inkView.strokes,
-                                             minSwings: Int(swingsSlider.value.rounded()),
-                                             minInkCrossings: Int(inkCrossSlider.value.rounded()), step: step) {
-                // A scribble: erase the scribble itself, every stroke it touches, and every stroke
-                // that lies mostly inside the scribbled area (its convex hull, widened by half the
-                // pen width), so small untouched strokes of a character go too.
-                let hull = InkGeometry.convexHull(stroke.points)
-                // Widen the area by a quarter of the scribble's smaller extent, so the tops and
-                // bottoms of characters that a flat, wavy scratch-out only partly covers go too.
-                let extent = stroke.bounds
-                let margin = stroke.width / 2 + min(extent.width, extent.height) * 0.25
-                let minInside = CGFloat(scribbleAreaSlider.value)
-                let targets = inkView.strokes.filter {
-                    InkGeometry.touches(stroke, $0)
-                        || InkGeometry.fractionInside($0, hull: hull, margin: margin) >= minInside
-                }
+            // Scribble-erase (pen only): erase the strokes the scratch-out paints over; the
+            // scribble itself is not kept.
+            if tool == .pen,
+               let targets = InkGeometry.scribbleTargets(stroke, others: inkView.strokes,
+                                                         minSwings: Int(swingsSlider.value.rounded()),
+                                                         minInkCrossings: Int(inkCrossSlider.value.rounded()),
+                                                         minCoverage: CGFloat(scribbleAreaSlider.value), step: step) {
                 if !targets.isEmpty {
                     pushUndo(inkView.strokes)
                     let ids = Set(targets.map(ObjectIdentifier.init))
@@ -605,21 +599,47 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateOverlay()
     }
 
+    /// The selection's strokes as they look now, centred on (0, 0), for the clipboard.
+    private func clipboardCopy(of selection: InkSelection) -> [InkStroke] {
+        let placed = selection.placedStrokes()
+        var box = CGRect.null
+        for s in placed { box = box.union(s.bounds) }
+        return placed.map { $0.transformed(CGAffineTransform(translationX: -box.midX, y: -box.midY)) }
+    }
+
+    /// Remove the selection for good (cut / delete). One undo step.
+    private func removeSelection() {
+        guard let selection else { return }
+        if !selection.isNew {
+            pushUndo(selection.snapshot)  // the strokes are already out of the list
+        }
+        self.selection = nil
+    }
+
     private func selectionAction(_ action: SelectionOverlay.Action) {
         switch action {
+        case .color(let rgb):
+            guard let selection else { return }
+            selection.recolor(rgb)
+            inkView.selection = selection.render
         case .transform:
             selection?.mode = .block
         case .cut:
             guard let selection else { return }
-            // Keep the strokes as they look now, centred on (0, 0).
-            let placed = selection.placedStrokes()
-            var box = CGRect.null
-            for s in placed { box = box.union(s.bounds) }
-            clipboard = placed.map { $0.transformed(CGAffineTransform(translationX: -box.midX, y: -box.midY)) }
-            if !selection.isNew {
-                pushUndo(selection.snapshot)  // the strokes are already out of the list
-            }
-            self.selection = nil
+            clipboard = clipboardCopy(of: selection)
+            removeSelection()
+        case .copy:
+            guard let selection else { return }
+            clipboard = clipboardCopy(of: selection)
+        case .duplicate:
+            // The original is put down where it is; a copy, slightly offset, becomes the selection.
+            guard let selection else { return }
+            let offset = 20 * canvasUnitsPerPageUnit
+            let copies = selection.placedStrokes().map { $0.transformed(CGAffineTransform(translationX: offset, y: offset)) }
+            commitSelection()
+            self.selection = InkSelection(mode: .block, strokes: copies, outline: [], snapshot: inkView.strokes, isNew: true)
+        case .delete:
+            removeSelection()
         case .paste:
             overlay.hidePaste()
             guard let point = pasteCanvasPoint, !clipboard.isEmpty else { return }
@@ -814,18 +834,45 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                      to: CGPoint(x: selection.frameCenter.x, y: selection.frameCenter.y + 420))
             }
             commitSelection()
+            // 4. Lasso the line again, make it red, duplicate it and move the copy to the right.
+            lasso(CGRect(x: page.minX + 200, y: page.minY + 665, width: 260, height: 30))
+            selectionAction(.color(InkColors.all[2].rgb))
+            selectionAction(.duplicate)
+            if let selection {
+                drag(.move, from: selection.frameCenter,
+                     to: CGPoint(x: selection.frameCenter.x + 160, y: selection.frameCenter.y + 40))
+            }
+            commitSelection()
+            // 5. Lasso the pasted wave and delete it.
+            lasso(CGRect(x: page.minX + 150, y: page.minY + 380, width: 420, height: 230))
+            selectionAction(.delete)
         }
-        if defaults.bool(forKey: "FlowNoteDemoScribble") {
-            // A wavy scratch-out across the demo stroke: it must be detected and erase it.
-            let points = (0...520).map { i -> CGPoint in
-                let x = CGFloat(i) / 2
-                return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
+        let scribbleDemo = defaults.bool(forKey: "FlowNoteDemoScribble")
+        if scribbleDemo || defaults.bool(forKey: "FlowNoteDemoScribbleSetup") {
+            func draw(_ points: [CGPoint], at t0: Double) {
+                handle(.down, [.init(location: points[0], time: t0)])
+                for (i, p) in points.enumerated().dropFirst() {
+                    handle(.move, [.init(location: p, time: t0 + Double(i) / 240)])
+                }
+                handle(.up, [.init(location: points.last!, time: t0 + Double(points.count) / 240)])
             }
-            handle(.down, [.init(location: points[0], time: 10)])
-            for (i, p) in points.enumerated().dropFirst() {
-                handle(.move, [.init(location: p, time: 10 + Double(i) / 240)])
+            // Setup: a line whose left end the wavy scratch-out will only graze (must stay), and a
+            // small dot (must be erased by scribbling round it).
+            draw((0...150).map { CGPoint(x: page.minX + 470 + CGFloat($0), y: page.minY + 160) }, at: 40)
+            draw([CGPoint(x: page.minX + 330, y: page.minY + 330), CGPoint(x: page.minX + 332, y: page.minY + 332)], at: 42)
+            if scribbleDemo {
+                // A wavy scratch-out across the demo wave: erases the wave, not the grazed line.
+                draw((0...520).map { i -> CGPoint in
+                    let x = CGFloat(i) / 2
+                    return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
+                }, at: 50)
+                // Small loops round the dot (drifting a little): erases the dot.
+                draw((0...320).map { i -> CGPoint in
+                    let a = CGFloat(i) / 80 * 2 * .pi
+                    let drift = CGFloat(i) / 80 * 1.5
+                    return CGPoint(x: page.minX + 331 + cos(a) * 9 + drift, y: page.minY + 331 + sin(a) * 9)
+                }, at: 60)
             }
-            handle(.up, [.init(location: points.last!, time: 10 + Double(points.count) / 240)])
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1 {
