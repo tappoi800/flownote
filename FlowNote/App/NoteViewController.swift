@@ -185,14 +185,15 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     ///   so a screenshot shows whether ink and PDF line up.
     /// - `-FlowNoteZoom <factor>`: start zoomed in on the top-left corner of page 1.
     /// - `-FlowNoteFingerDraws YES`: let a finger draw, so UI tests can make a real stroke.
-    /// - `-FlowNoteSlowAnimations YES`: run animations 10x slower so a test can catch the bounce.
     /// - `-FlowNoteDiagnostics YES`: write layout notes to Documents/flownote-diagnostics.txt.
     private func applyDebugOptionsIfNeeded() {
         guard !appliedDebugOptions, fitScale > 0 else { return }
         appliedDebugOptions = true
         let defaults = UserDefaults.standard
-        if defaults.bool(forKey: "FlowNoteSlowAnimations") {
-            view.window?.layer.speed = 0.1
+        if defaults.bool(forKey: "FlowNoteFingerDraws") {
+            // A wide pen: on the CI simulator, synthetic strokes around 2 pt wide do not render.
+            toolPicker.selectedTool = PKInkingTool(.pen, color: .black, width: 8)
+            canvasView.tool = toolPicker.selectedTool
         }
         if defaults.bool(forKey: "FlowNoteDemoInk"), let first = layout.pages.first?.frame {
             canvasView.drawing = Self.demoDrawing(page: first)

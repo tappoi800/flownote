@@ -28,6 +28,7 @@ final class FlowNoteUITests: XCTestCase {
     /// A finger stands in for the Pencil (`-FlowNoteFingerDraws YES`), so this is a real stroke.
     func testNewStrokeLeavesExistingInkUntouched() {
         let app = launch(["-FlowNoteDemoInk", "YES", "-FlowNoteZoom", "2.37", "-FlowNoteFingerDraws", "YES"])
+        sleep(10) // the CI simulator renders zoomed PDF tiles slowly; wait until they are all drawn
         screenshot("stroke-before")
 
         let window = app.windows.firstMatch
@@ -38,16 +39,15 @@ final class FlowNoteUITests: XCTestCase {
         screenshot("stroke-after")
     }
 
-    /// Issue 2: pinching out past the minimum zoom bounces back; during the bounce the ink must
-    /// stay exactly on the PDF. Animations run 10x slower so the bounce can be captured.
+    /// Issue 2: pinching out past the minimum zoom bounces back; during the pinch and the bounce
+    /// the ink must stay exactly on the PDF. XCUITest waits for animations to finish before a
+    /// screenshot, so the workflow records the screen as video and extracts the in-between frames.
     func testBounceKeepsInkOnPDF() {
-        let app = launch(["-FlowNoteDemoInk", "YES", "-FlowNoteSlowAnimations", "YES"])
+        let app = launch(["-FlowNoteDemoInk", "YES"])
+        sleep(4)
         screenshot("bounce-0-rest")
-        app.windows.firstMatch.pinch(withScale: 0.5, velocity: -1)
-        screenshot("bounce-1")
-        screenshot("bounce-2")
-        screenshot("bounce-3")
-        sleep(6)
-        screenshot("bounce-4-settled")
+        app.windows.firstMatch.pinch(withScale: 0.4, velocity: -2)
+        sleep(4)
+        screenshot("bounce-9-settled")
     }
 }
