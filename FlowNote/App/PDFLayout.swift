@@ -2,22 +2,31 @@ import CoreGraphics
 import Foundation
 import PDFKit
 
-/// Lays the pages of a PDF out in one vertical column, in PDF points (1 pt = 1 canvas unit at zoom 1).
+/// Lays the pages of a PDF out in one vertical column, in canvas units.
+///
+/// The layout is scaled so the whole column is exactly `width` canvas units wide. The view
+/// controller passes the window width, so "page width fits the window" is canvas zoom 1.0:
+/// at rest PencilKit renders committed ink at exactly the screen's resolution.
 /// Pages keep their own size, so mixed page sizes stay in proportion to each other.
 struct PDFLayout {
     struct Page {
         let ref: CGPDFPage
-        /// Where the page sits in the canvas content, in unzoomed points.
+        /// Where the page sits in the canvas content, in canvas units (zoom 1).
         let frame: CGRect
+        /// The page size in PDF points (after its /Rotate is applied).
+        let pointSize: CGSize
     }
 
+    /// Margins in PDF points (scaled with everything else).
     static let margin: CGFloat = 32
     static let gap: CGFloat = 32
 
     let pages: [Page]
     let contentSize: CGSize
+    /// Canvas units per PDF point.
+    let scale: CGFloat
 
-    init(document: PDFDocument) {
+    init(document: PDFDocument, width: CGFloat, pixel: CGFloat) {
         var sizes: [(CGPDFPage, CGSize)] = []
         for index in 0..<document.pageCount {
             guard let ref = document.page(at: index)?.pageRef else { continue }
@@ -27,27 +36,37 @@ struct PDFLayout {
             sizes.append((ref, size))
         }
 
-        // Whole-point content width and page origins, so that at the zoom levels the view
-        // controller picks, page edges land on device pixels.
-        let maxWidth = (sizes.map(\.1.width).max() ?? 612).rounded(.up)
-        let contentWidth = maxWidth + Self.margin * 2
-        var y = Self.margin
+        let maxWidth = sizes.map(\.1.width).max() ?? 612
+        let columnWidth = maxWidth + Self.margin * 2
+        let scale = width / columnWidth
+        // Page origins land on device pixels.
+        func snap(_ v: CGFloat) -> CGFloat { (v / pixel).rounded() * pixel }
+
+        var y = Self.margin * scale
         var pages: [Page] = []
         for (ref, size) in sizes {
-            let x = ((contentWidth - size.width) / 2).rounded()
-            pages.append(Page(ref: ref, frame: CGRect(x: x, y: y, width: size.width, height: size.height)))
-            y = (y + size.height + Self.gap).rounded(.up)
+            let w = size.width * scale
+            let h = size.height * scale
+            let frame = CGRect(x: snap((width - w) / 2), y: snap(y), width: w, height: h)
+            pages.append(Page(ref: ref, frame: frame, pointSize: size))
+            y = frame.maxY + Self.gap * scale
         }
         self.pages = pages
-        self.contentSize = CGSize(width: contentWidth, height: max(y - Self.gap + Self.margin, Self.margin * 2))
+        self.scale = scale
+        self.contentSize = CGSize(width: width, height: snap(y - Self.gap * scale + Self.margin * scale))
     }
 
     /// The test PDF that ships inside the app bundle.
-    static func bundled() -> PDFLayout {
+    static func bundledDocument() -> PDFDocument {
         guard let url = Bundle.main.url(forResource: "Sample", withExtension: "pdf"),
               let document = PDFDocument(url: url) else {
             fatalError("Sample.pdf is missing from the app bundle")
         }
-        return PDFLayout(document: document)
+        return document
+    }
+
+    /// Width of the page column in PDF points (used for the legacy "1 unit = 1 PDF point" mode).
+    static func naturalWidth(of document: PDFDocument) -> CGFloat {
+        1 / PDFLayout(document: document, width: 1, pixel: 1e-6).scale
     }
 }
