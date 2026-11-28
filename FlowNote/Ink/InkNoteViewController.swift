@@ -63,8 +63,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // Tuning (page units: 1000 = width of the widest page)
     private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 2, identifier: "penWidth")
-    private let crossingsSlider = TuningSlider(title: "ゴシゴシ交差", range: 3...15, value: 6, format: "%.0f", identifier: "scribbleCrossings")
-    private let scribbleSlider = TuningSlider(title: "ゴシゴシ重なり", range: 1.5...4, value: 2.3, format: "%.2f", identifier: "scribble")
+    private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
+    private let inkCrossSlider = TuningSlider(title: "インク横切り", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleInkCrossings")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "範囲内の割合", range: 0.3...1, value: 0.6, format: "%.2f", identifier: "scribbleArea")
@@ -189,7 +189,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateHistoryButtons()
 
         let toolbar = makePanel([toolSwitch, undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, crossingsSlider, scribbleSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -365,14 +365,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let dirty = Array(stroke.points[min(start, stroke.points.count - 1)...]) + inkView.prediction
             inkView.prediction = []
             inkView.live = nil
-            let cell = Self.scribbleCell * canvasUnitsPerPageUnit
-            if InkGeometry.isScribble(stroke, minCrossings: Int(crossingsSlider.value.rounded()),
-                                      minPasses: CGFloat(scribbleSlider.value), cell: cell) {
+            let step = 2 * canvasUnitsPerPageUnit
+            if InkGeometry.isScribbleOverInk(stroke, others: inkView.strokes,
+                                             minSwings: Int(swingsSlider.value.rounded()),
+                                             minInkCrossings: Int(inkCrossSlider.value.rounded()), step: step) {
                 // A scribble: erase the scribble itself, every stroke it touches, and every stroke
                 // that lies mostly inside the scribbled area (its convex hull, widened by half the
                 // pen width), so small untouched strokes of a character go too.
                 let hull = InkGeometry.convexHull(stroke.points)
-                let margin = stroke.width / 2
+                // Widen the area by a quarter of the scribble's smaller extent, so the tops and
+                // bottoms of characters that a flat, wavy scratch-out only partly covers go too.
+                let extent = stroke.bounds
+                let margin = stroke.width / 2 + min(extent.width, extent.height) * 0.25
                 let minInside = CGFloat(scribbleAreaSlider.value)
                 let targets = inkView.strokes.filter {
                     InkGeometry.touches(stroke, $0)
@@ -491,6 +495,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 handle(.move, [.init(location: p, time: Double(i) / 240)])
             }
             handle(.up, [.init(location: points.last!, time: Double(points.count) / 240)])
+        }
+        if defaults.bool(forKey: "FlowNoteDemoScribble") {
+            // A wavy scratch-out across the demo stroke: it must be detected and erase it.
+            let points = (0...520).map { i -> CGPoint in
+                let x = CGFloat(i) / 2
+                return CGPoint(x: page.minX + 210 + x, y: page.minY + 160 + sin(x / 7) * 28)
+            }
+            handle(.down, [.init(location: points[0], time: 10)])
+            for (i, p) in points.enumerated().dropFirst() {
+                handle(.move, [.init(location: p, time: 10 + Double(i) / 240)])
+            }
+            handle(.up, [.init(location: points.last!, time: 10 + Double(points.count) / 240)])
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1 {
