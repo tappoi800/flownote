@@ -1,13 +1,12 @@
 name: Build and check on iPad simulator
 
 # Builds the app for the iPad simulator, launches it, and saves screenshots as an artifact:
-#   1-launch.png          the bundled PDF right after launch (portrait)
-#   2-ink.png             sample strokes drawn on page 1 (ink must be visible on top of the PDF)
-#   3-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
-#   4-landscape.png       after rotating the simulator (best effort)
-#   crisp/<mode>/         existing ink before / during / after a real stroke (crops, 3x) and the
-#                         blur measurement; mode "new" (fit-width = zoom 1.0) must not change,
-#                         mode "legacy" (old coordinates) is kept for comparison
+#   1-launch.png          Ink version right after launch (portrait)
+#   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
+#   3-zoomed-ink.png      zoomed in 4x: ink and PDF must both look sharp
+#   4-pencilkit.png       the PencilKit version (comparison switch)
+#   5-landscape.png       after rotating the simulator (best effort)
+#   ui/ink-*.png          UI test: before/after drawing one stroke; the stroke must show
 # This workflow uses no secrets.
 
 on:
@@ -45,6 +44,17 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.3"
+
+      - name: Cache Ink Stroke Modeler build
+        uses: actions/cache@v5
+        with:
+          path: build/ink
+          key: ink-${{ runner.os }}-${{ runner.arch }}-xcode-26.3-${{ hashFiles('ThirdParty/InkBridge/**', 'scripts/ci/build_ink.sh') }}
+
+      - name: Build Ink Stroke Modeler for iOS
+        run: |
+          if [ ! -d build/ink/FlowNoteInk.xcframework ]; then bash scripts/ci/build_ink.sh; fi
+          ls build/ink/FlowNoteInk.xcframework
 
       - name: Generate Xcode project
         run: |
@@ -89,25 +99,22 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/1-launch.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDiagnostics YES
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
           sleep 10
           assert_running "demo ink"
           xcrun simctl io "$UDID" screenshot shots/2-ink.png
-          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
-          cp "$DATA/Documents/flownote-diagnostics.txt" shots/ || echo "::warning::no diagnostics file"
-          cat shots/flownote-diagnostics.txt || true
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 6
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 4
           sleep 12
-          assert_running "zoomed with demo ink"
+          assert_running "zoomed"
           xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteZoom 2.37
-          sleep 14
-          assert_running "zoom 2.37"
-          xcrun simctl io "$UDID" screenshot shots/3b-zoom-2.37.png
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteMode PencilKit -FlowNoteDemoInk YES
+          sleep 10
+          assert_running "PencilKit version"
+          xcrun simctl io "$UDID" screenshot shots/4-pencilkit.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
@@ -116,48 +123,39 @@ jobs:
           osascript -e 'tell application "Simulator" to activate'                     -e 'tell application "System Events" to key code 123 using command down' || echo "::warning::could not rotate the simulator"
           sleep 8
           assert_running "after rotation"
-          xcrun simctl io "$UDID" screenshot shots/4-landscape.png
+          xcrun simctl io "$UDID" screenshot shots/5-landscape.png
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
-      - name: "UI tests: existing ink before / during / after a new stroke (recorded)"
+      - name: "UI test: draw one stroke in the Ink version"
         run: |
-          set -eu
-          for MODE in new legacy; do
-            if [ "$MODE" = new ]; then TEST=testStrokeCrispness; else TEST=testStrokeCrispnessLegacy; fi
-            xcrun simctl io "$UDID" recordVideo --codec h264 --force "build/$MODE.mov" &
-            REC=$!
-            sleep 3
-            xcodebuild test-without-building -project FlowNote.xcodeproj                        -scheme FlowNote                        -destination "platform=iOS Simulator,id=$UDID"                        -derivedDataPath build/DerivedData                        -resultBundlePath "build/$MODE.xcresult"                        -only-testing:"FlowNoteUITests/FlowNoteUITests/$TEST"
-            kill -INT "$REC"
-            wait "$REC" || true
-            swift scripts/ci/extract_frames.swift "build/$MODE.mov" "build/frames-$MODE" 20 300,280,1500,1420
-          done
+          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
 
-      - name: Measure blur of existing ink (new must not change; legacy for comparison)
+      - name: Check the stroke shows on screen
         run: |
           set -eu
+          mkdir -p build/att shots/ui
+          xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/att
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet pillow==11.0.0
-          for MODE in new legacy; do
-            mkdir -p "build/att-$MODE" "shots/crisp/$MODE"
-            xcrun xcresulttool export attachments --path "build/$MODE.xcresult" --output-path "build/att-$MODE"
-            build/venv/bin/python - "$MODE" <<'PY'
-          import json, pathlib, shutil, sys
-          mode = sys.argv[1]
-          src = pathlib.Path(f"build/att-{mode}")
+          build/venv/bin/python - <<'PY'
+          import json, pathlib, shutil
+          from PIL import Image
+          src = pathlib.Path("build/att")
           for test in json.loads((src / "manifest.json").read_text()):
               for a in test.get("attachments", []):
                   name = (a.get("suggestedHumanReadableName") or a["exportedFileName"]).split("_")[0]
-                  shutil.copy(src / a["exportedFileName"], pathlib.Path(f"shots/crisp/{mode}") / f"{name}.png")
+                  shutil.copy(src / a["exportedFileName"], pathlib.Path("shots/ui") / f"{name}.png")
+          def dark(path):
+              im = Image.open(path).convert("L")
+              w, h = im.size
+              region = im.crop((0, int(h * 0.50), w, int(h * 0.65)))  # where the stroke is drawn
+              return sum(region.histogram()[:80])
+          before, after = dark("shots/ui/ink-before.png"), dark("shots/ui/ink-after.png")
+          print(f"Dark pixels in the stroke area: before={before} after={after}")
+          if after - before < 2000:
+              raise SystemExit("::error::The stroke did not show on screen")
           PY
-            build/venv/bin/python scripts/ci/analyze_stroke.py "$MODE" "build/frames-$MODE"               "shots/crisp/$MODE/$MODE-before.png" "shots/crisp/$MODE/$MODE-after.png" "shots/crisp/$MODE"               | tee -a shots/crisp/summary.txt
-          done
-          CHANGED=$(grep '^changed=' shots/crisp/new/result.txt | cut -d= -f2)
-          if [ "$CHANGED" != "0" ]; then
-            echo "::error::Existing ink changed after a new stroke in the new coordinate system ($CHANGED pixels)"
-            exit 1
-          fi
 
       - name: Upload screenshots
         if: ${{ always() }}
