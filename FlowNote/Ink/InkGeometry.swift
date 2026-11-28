@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Geometry for erasing: the partial eraser, scribble detection and "does this touch that".
 /// Everything is in canvas units (the same units the strokes are stored in).
