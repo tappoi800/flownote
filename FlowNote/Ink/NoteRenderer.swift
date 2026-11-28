@@ -7,7 +7,17 @@ struct RenderUniforms {
     var viewportPx: SIMD2<Float>
     var originPx: SIMD2<Float>
     var scalePx: Float
-    var pad: Float = 0
+    var radiusScale: Float = 1
+    var m0 = SIMD2<Float>(1, 0)
+    var m1 = SIMD2<Float>(0, 1)
+    var m2 = SIMD2<Float>(0, 0)
+
+    mutating func setModel(_ t: CGAffineTransform) {
+        m0 = SIMD2(Float(t.a), Float(t.b))
+        m1 = SIMD2(Float(t.c), Float(t.d))
+        m2 = SIMD2(Float(t.tx), Float(t.ty))
+        radiusScale = Float(sqrt(abs(t.a * t.d - t.b * t.c)))
+    }
 }
 
 /// Layout shared with InkShaders.metal (`QuadVertex`).
@@ -43,6 +53,9 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
     private let solidPipeline: MTLRenderPipelineState
     private let sampler: MTLSamplerState
     private let store: InkGPUStore
+    private var selectionBuffer: MTLBuffer?
+    private var selectionCount = 0
+    private var selectionVersion = -1
     private(set) var needsRender = true
     private(set) var lastTransform: CanvasTransform?
 
@@ -178,6 +191,24 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
                 // Point the shader at this stroke's segments (works on every GPU, unlike baseInstance).
                 encoder.setVertexBufferOffset(range.start * stride, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: range.count)
+            }
+        }
+        // The lasso selection, with its move / scale / rotation applied by the shader.
+        if let selection = scene.selection {
+            if selection.version != selectionVersion {
+                selectionVersion = selection.version
+                let segments = selection.strokes.flatMap { InkGPUStore.segments(of: $0) }
+                selectionCount = segments.count
+                selectionBuffer = segments.isEmpty ? nil : device.makeBuffer(
+                    bytes: segments, length: segments.count * MemoryLayout<GPUSegment>.stride, options: .storageModeShared)
+            }
+            if let selectionBuffer, selectionCount > 0 {
+                var selectionUniforms = uniforms
+                selectionUniforms.setModel(selection.transform)
+                encoder.setVertexBytes(&selectionUniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+                encoder.setVertexBuffer(selectionBuffer, offset: 0, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: selectionCount)
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             }
         }
         if let live = scene.live {
