@@ -27,19 +27,23 @@ final class InkStroke {
     }
 }
 
-/// Draws all ink in screen space, on top of the scroll view, at the screen's resolution.
+/// Draws the ink inside the zooming content, on top of the PDF, in canvas coordinates.
+///
+/// Because it is a subview of the same content view as the PDF, UIScrollView moves and scales
+/// it together with the PDF in every frame, including zoom animations and the bounce back.
+///
+/// It covers a region around the visible area (not the whole document, which would need a
+/// huge bitmap when zoomed in). The view controller calls `configure(region:scale:)` when the
+/// visible area leaves that region and when a zoom ends; the ink is then redrawn at
+/// `screen scale x zoom`, i.e. at the screen's resolution for the current zoom.
 ///
 /// Committed strokes and the stroke being written go through the very same drawing code
 /// (Core Graphics, opaque black, round caps and joins), so lifting the Pencil changes nothing
-/// about how a stroke looks; only the provisional prediction at the tip is removed. The view
-/// follows the scroll view's zoom and offset and redraws, so ink is always rendered at the
-/// current zoom, never scaled from a bitmap.
-final class InkOverlayView: UIView {
+/// about how a stroke looks; only the provisional prediction at the tip is removed.
+final class InkCanvasView: UIView {
     var strokes: [InkStroke] = []
     var live: InkStroke?
     var prediction: [CGPoint] = []
-    private(set) var zoom: CGFloat = 1
-    private(set) var offset: CGPoint = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -47,16 +51,16 @@ final class InkOverlayView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = false
         contentMode = .redraw
+        layer.zPosition = 1 // above the PDF pages
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Follow the scroll view (call on every scroll / zoom change).
-    func follow(zoom: CGFloat, offset: CGPoint) {
-        guard zoom != self.zoom || offset != self.offset else { return }
-        self.zoom = zoom
-        self.offset = offset
+    /// Cover `region` (canvas units) and render it at `scale` pixels per canvas unit.
+    func configure(region: CGRect, scale: CGFloat) {
+        if frame != region { frame = region }
+        if contentScaleFactor != scale { contentScaleFactor = scale }
         setNeedsDisplay()
     }
 
@@ -65,11 +69,9 @@ final class InkOverlayView: UIView {
         guard let first = points.first else { return }
         var box = CGRect(origin: first, size: .zero)
         for p in points.dropFirst() { box = box.union(CGRect(origin: p, size: .zero)) }
-        let screen = CGRect(
-            x: box.minX * zoom - offset.x, y: box.minY * zoom - offset.y,
-            width: box.width * zoom, height: box.height * zoom
-        )
-        setNeedsDisplay(screen.insetBy(dx: -(width * zoom / 2 + 2), dy: -(width * zoom / 2 + 2)))
+        let margin = width / 2 + 2 / max(contentScaleFactor, 1)
+        let local = box.offsetBy(dx: -frame.minX, dy: -frame.minY).insetBy(dx: -margin, dy: -margin)
+        setNeedsDisplay(local)
     }
 
     override func draw(_ rect: CGRect) {
@@ -81,11 +83,10 @@ final class InkOverlayView: UIView {
         ctx.setStrokeColor(UIColor.black.cgColor)
         ctx.setAlpha(1)
         ctx.setBlendMode(.normal)
+        // Draw in canvas units.
+        ctx.translateBy(x: -frame.minX, y: -frame.minY)
+        let visible = rect.offsetBy(dx: frame.minX, dy: frame.minY)
 
-        let visible = CGRect(
-            x: (rect.minX + offset.x) / zoom, y: (rect.minY + offset.y) / zoom,
-            width: rect.width / zoom, height: rect.height / zoom
-        )
         for stroke in strokes {
             let margin = stroke.width / 2 + 1
             guard stroke.bounds.insetBy(dx: -margin, dy: -margin).intersects(visible) else { continue }
@@ -98,14 +99,13 @@ final class InkOverlayView: UIView {
 
     private func draw(_ points: [CGPoint], width: CGFloat, in ctx: CGContext) {
         guard let first = points.first else { return }
-        func screen(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * zoom - offset.x, y: p.y * zoom - offset.y) }
-        ctx.setLineWidth(width * zoom)
+        ctx.setLineWidth(width)
         ctx.beginPath()
-        ctx.move(to: screen(first))
+        ctx.move(to: first)
         if points.count == 1 {
-            ctx.addLine(to: screen(first)) // a dot, drawn by the round cap
+            ctx.addLine(to: first) // a dot, drawn by the round cap
         } else {
-            for p in points.dropFirst() { ctx.addLine(to: screen(p)) }
+            for p in points.dropFirst() { ctx.addLine(to: p) }
         }
         ctx.strokePath()
     }
