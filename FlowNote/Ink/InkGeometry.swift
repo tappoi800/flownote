@@ -342,21 +342,25 @@ enum InkGeometry {
     ///   the scribble only grazes keeps its strokes.
     /// - Returns nil if the stroke is not a scribble.
     ///
+    /// The shape is measured on the raw input (`raw`), not on the smoothed stroke: smoothing
+    /// flattens fast back-and-forth movement, which is exactly what a scribble is.
+    ///
     /// Two more conditions keep deliberate drawing (a sine curve traced over an axis, a wavy line)
     /// from being taken for a scribble:
-    /// - speed: the stroke is drawn at least `minSpeed` canvas units per second (scribbling is fast);
+    /// - pace: at least `minSwingsPerSecond` reversals per second (scribbling is quick; this does
+    ///   not depend on the size of the scribble or on the zoom);
     /// - density: for zigzag-like strokes, the spacing between swings is at most `maxSpacing` times
     ///   the swing height (a scratch-out packs its swings tightly; a sine curve's spacing is about
     ///   its height). Back and forth on one place (reversals along the stroke) is exempt.
-    static func scribbleTargets(_ scribble: InkStroke, others: [InkStroke], minSwings: Int, minInkCrossings: Int,
-                                minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
-                                minSpeed: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
-        let total = length(scribble.points)
-        guard total > step * 6 else { return nil }
-        let profile = swingProfile(scribble.points, step: step, minSwing: step)
+    static func scribbleTargets(_ scribble: InkStroke, raw: [CGPoint], others: [InkStroke], minSwings: Int,
+                                minInkCrossings: Int, minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
+                                minSwingsPerSecond: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
+        let shape = raw.count >= 2 ? raw : scribble.points
+        guard length(shape) > step * 6 else { return nil }
+        let profile = swingProfile(shape, step: step, minSwing: step)
         let swings = profile.across + profile.along
         guard swings >= minSwings else { return nil }
-        guard total / CGFloat(max(duration, 0.001)) >= minSpeed else { return nil }
+        guard CGFloat(swings) / CGFloat(max(duration, 0.001)) >= minSwingsPerSecond else { return nil }
         if profile.across > profile.along {
             let spacing = profile.extentAlong / CGFloat(profile.across + 1)
             guard spacing <= maxSpacing * max(profile.extentAcross, step) else { return nil }
@@ -379,7 +383,9 @@ enum InkGeometry {
             return (stroke, c)
         }
         let enclosesSmallStroke = covered.contains { stroke, c in c >= 0.9 && isSmall(stroke) }
-        guard enclosesSmallStroke || inkCrossings(scribble, others: nearby, step: step) >= minInkCrossings else { return nil }
+        let rawStroke = InkStroke(width: scribble.width)
+        rawStroke.points = shape
+        guard enclosesSmallStroke || inkCrossings(rawStroke, others: nearby, step: step) >= minInkCrossings else { return nil }
 
         return covered.filter { $0.1 >= minCoverage }.map(\.0)
     }
