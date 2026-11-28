@@ -350,6 +350,9 @@ enum InkGeometry {
     /// - It erases only strokes it runs over at least once AND that are mostly painted
     ///   (`minCoverage` of their length lies within the band between its passes). A stroke the
     ///   scribble never touches is never erased, and a neighbour it only grazes keeps its strokes.
+    ///   Exception: a dot no bigger than the band, lying wholly between two passes, is erased too
+    ///   (a loopy scratch-out may miss a 「、」 by a hair). This only applies to a real scribble,
+    ///   which already had to run over ink, so circling a dot alone erases nothing.
     /// - Returns nil if the stroke is not a scribble.
     ///
     /// The shape is measured on the raw input (`raw`), not on the smoothed stroke: smoothing
@@ -387,9 +390,13 @@ enum InkGeometry {
         var targets: [InkStroke] = []
         for stroke in others where stroke.bounds.insetBy(dx: -stroke.width, dy: -stroke.width).intersects(box) {
             let n = passes(over: stroke, path: path, radius: (stroke.width + scribble.width) / 2 + step)
-            guard n > 0 else { continue }
+            // A dot (「、」, a full stop) no bigger than the painted band may sit between two
+            // passes without being touched; it goes if it lies wholly in the band.
+            let isDot = hypot(stroke.bounds.width, stroke.bounds.height) <= reach + step
+            guard n > 0 || isDot else { continue }
             totalPasses += n
-            if coverage(of: stroke, by: path, reach: reach) >= minCoverage { targets.append(stroke) }
+            let c = coverage(of: stroke, by: path, reach: reach)
+            if n > 0 ? c >= minCoverage : c >= 0.9 { targets.append(stroke) }
         }
         guard totalPasses >= minInkPasses else { return nil }
         return targets
