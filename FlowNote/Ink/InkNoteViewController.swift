@@ -904,10 +904,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     let drift = CGFloat(i) / 480 * 1.5
                     return CGPoint(x: page.minX + 326 + cos(a) * 6 + drift, y: page.minY + 331 + sin(a) * 6)
                 }, at: 60, rate: 500)
-                // Four quick loops over the small character (crossing its bar, not its inner strokes).
-                draw((0...400).map { i -> CGPoint in
+                // Six quick loops over the small character (crossing its bar, not its inner strokes).
+                draw((0...600).map { i -> CGPoint in
                     let a = CGFloat(i) / 100 * 2 * .pi
-                    return CGPoint(x: page.minX + 600 + cos(a) * 16 + CGFloat(i) / 200,
+                    return CGPoint(x: page.minX + 600 + cos(a) * 16 + CGFloat(i) / 300,
                                    y: page.minY + 400 + sin(a) * 14)
                 }, at: 62, rate: 800)
                 // The word circled quickly (about 1.3 turns) without touching it: nothing is erased.
