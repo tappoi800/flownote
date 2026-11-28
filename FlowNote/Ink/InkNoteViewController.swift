@@ -14,12 +14,17 @@ import UIKit
 ///   visible area moves out of the drawn region, it is redrawn at the screen's resolution for the
 ///   current zoom. The stroke being written and committed strokes use the same drawing code.
 /// - Apple Pencil draws; fingers scroll and pinch-zoom only.
-/// - No palette, eraser or undo in this version, and nothing is saved.
-final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
+/// - Erasing (prototype UI): a scribble over strokes erases every stroke it touches; the eraser
+///   tool cuts out the touched part of strokes (Goodnotes-style). Pen/eraser switch, undo/redo,
+///   Apple Pencil double-tap toggles the tool. Tuning sliders in the bottom-left corner.
+/// - Nothing is saved.
+final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPencilInteractionDelegate {
     static let maxZoomFactor: CGFloat = 8
-    /// Pen width in page units (1000 = width of the widest page).
-    static let widthRange: ClosedRange<Float> = 0.5...8
-    static let defaultWidth: Float = 2
+    /// Grid cell for scribble detection, in page units.
+    static let scribbleCell: CGFloat = 8
+    static let maxUndo = 200
+
+    enum Tool { case pen, eraser }
 
     private let document = PDFLayout.bundledDocument()
     private let scrollView = UIScrollView()
@@ -31,9 +36,25 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
 
     private let modeler = InkModeler()
     private let input = PencilStrokeRecognizer(target: nil, action: nil)
-    private let widthSlider = UISlider()
-    private let widthLabel = UILabel()
     private var appliedDebugOptions = false
+
+    // Tools and history
+    private var tool: Tool = .pen
+    private let toolSwitch = UISegmentedControl(items: ["ペン", "消しゴム"])
+    private let undoButton = UIButton(type: .system)
+    private let redoButton = UIButton(type: .system)
+    private var undoStack: [[InkStroke]] = []
+    private var redoStack: [[InkStroke]] = []
+    private var eraserSnapshot: [InkStroke]?
+    private var eraserChanged = false
+    private var lastEraserCenter: CGPoint?
+    private let eraserCursor = CAShapeLayer()
+
+    // Tuning (page units: 1000 = width of the widest page)
+    private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 2, identifier: "penWidth")
+    private let scribbleSlider = TuningSlider(title: "ゴシゴシ判定", range: 1.5...4, value: 2.3, format: "%.2f", identifier: "scribble")
+    private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
+    private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 4, format: "%.0f", identifier: "eraseExtra")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -52,6 +73,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         view.addSubview(scrollView)
         scrollView.addSubview(contentView)
         contentView.addSubview(inkView)
+        eraserCursor.fillColor = UIColor.systemGray.withAlphaComponent(0.12).cgColor
+        eraserCursor.strokeColor = UIColor.systemGray.cgColor
+        eraserCursor.zPosition = 2
+        eraserCursor.isHidden = true
+        contentView.layer.addSublayer(eraserCursor)
 
         // Fingers scroll and zoom; the Pencil draws.
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -65,7 +91,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         }
         scrollView.addGestureRecognizer(input)
 
-        setUpWidthControl()
+        setUpControls()
+        let pencil = UIPencilInteraction()
+        pencil.delegate = self
+        view.addInteraction(pencil)
     }
 
     override func viewDidLayoutSubviews() {
@@ -77,42 +106,80 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
         applyDebugOptionsIfNeeded()
     }
 
-    // MARK: - Width slider
+    // MARK: - Controls (prototype)
 
-    private func setUpWidthControl() {
-        widthSlider.minimumValue = Self.widthRange.lowerBound
-        widthSlider.maximumValue = Self.widthRange.upperBound
-        widthSlider.value = Self.defaultWidth
-        widthSlider.addTarget(self, action: #selector(widthChanged), for: .valueChanged)
-        widthSlider.accessibilityIdentifier = "penWidth"
-        widthLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        widthLabel.textAlignment = .right
-        widthChanged()
+    private func setUpControls() {
+        toolSwitch.selectedSegmentIndex = 0
+        toolSwitch.addTarget(self, action: #selector(toolSwitched), for: .valueChanged)
+        toolSwitch.accessibilityIdentifier = "toolSwitch"
+        undoButton.setImage(UIImage(systemName: "arrow.uturn.backward"), for: .normal)
+        undoButton.addTarget(self, action: #selector(undo), for: .touchUpInside)
+        undoButton.accessibilityLabel = "取り消し"
+        redoButton.setImage(UIImage(systemName: "arrow.uturn.forward"), for: .normal)
+        redoButton.addTarget(self, action: #selector(redo), for: .touchUpInside)
+        redoButton.accessibilityLabel = "やり直し"
+        [undoButton, redoButton].forEach { $0.widthAnchor.constraint(equalToConstant: 36).isActive = true }
+        updateHistoryButtons()
 
-        let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-        panel.layer.cornerRadius = 12
-        panel.clipsToBounds = true
-        let stack = UIStackView(arrangedSubviews: [widthLabel, widthSlider])
-        stack.spacing = 10
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        panel.contentView.addSubview(stack)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(panel)
+        let toolbar = makePanel([toolSwitch, undoButton, redoButton], axis: .horizontal)
+        let tuning = makePanel([widthSlider, scribbleSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        view.addSubview(toolbar)
+        view.addSubview(tuning)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: panel.contentView.bottomAnchor, constant: -6),
-            widthLabel.widthAnchor.constraint(equalToConstant: 40),
-            widthSlider.widthAnchor.constraint(equalToConstant: 200),
-            panel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            panel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            toolbar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            toolbar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            tuning.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            tuning.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
     }
 
-    @objc private func widthChanged() {
-        widthLabel.text = String(format: "%.1f", widthSlider.value)
+    @objc private func toolSwitched() {
+        tool = toolSwitch.selectedSegmentIndex == 1 ? .eraser : .pen
+    }
+
+    private func toggleTool() {
+        tool = tool == .pen ? .eraser : .pen
+        toolSwitch.selectedSegmentIndex = tool == .eraser ? 1 : 0
+    }
+
+    // Apple Pencil double-tap toggles pen / eraser.
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        toggleTool()
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        toggleTool()
+    }
+
+    // MARK: - Undo / redo (snapshots of the stroke list; strokes are never mutated in place)
+
+    private func pushUndo(_ snapshot: [InkStroke]) {
+        undoStack.append(snapshot)
+        if undoStack.count > Self.maxUndo { undoStack.removeFirst() }
+        redoStack.removeAll()
+        updateHistoryButtons()
+    }
+
+    @objc private func undo() {
+        guard inkView.live == nil, let previous = undoStack.popLast() else { return }
+        redoStack.append(inkView.strokes)
+        inkView.strokes = previous
+        inkView.setNeedsDisplay()
+        updateHistoryButtons()
+    }
+
+    @objc private func redo() {
+        guard inkView.live == nil, let next = redoStack.popLast() else { return }
+        undoStack.append(inkView.strokes)
+        inkView.strokes = next
+        inkView.setNeedsDisplay()
+        updateHistoryButtons()
+    }
+
+    private func updateHistoryButtons() {
+        undoButton.isEnabled = !undoStack.isEmpty
+        redoButton.isEnabled = !redoStack.isEmpty
     }
 
     // MARK: - Layout (fit-width = zoom 1.0)
@@ -138,7 +205,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
 
         if abs(factor - 1) > 0.0001 {
             // Window width changed (rotation, Split View): keep the ink on the same spot of the page.
-            inkView.strokes.forEach { $0.scale(by: factor) }
+            // Strokes are shared between the current list and the undo/redo snapshots: scale each once.
+            var seen = Set<ObjectIdentifier>()
+            let all = inkView.strokes + undoStack.flatMap { $0 } + redoStack.flatMap { $0 } + (eraserSnapshot ?? [])
+            for stroke in all where seen.insert(ObjectIdentifier(stroke)).inserted {
+                stroke.scale(by: factor)
+            }
         }
 
         scrollView.minimumZoomScale = 1
@@ -258,6 +330,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
     }
 
     private func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        if (tool == .eraser && inkView.live == nil) || eraserSnapshot != nil {
+            handleEraser(phase, samples)
+            return
+        }
         switch phase {
         case .down:
             guard let first = samples.first else { return }
@@ -282,6 +358,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
             let dirty = Array(stroke.points[min(start, stroke.points.count - 1)...]) + inkView.prediction
             inkView.prediction = []
             inkView.live = nil
+            let cell = Self.scribbleCell * canvasUnitsPerPageUnit
+            if InkGeometry.isScribble(stroke, threshold: CGFloat(scribbleSlider.value), cell: cell) {
+                // A scribble: erase every stroke it touches, and the scribble itself.
+                let targets = inkView.strokes.filter { InkGeometry.touches(stroke, $0) }
+                if !targets.isEmpty {
+                    pushUndo(inkView.strokes)
+                    let ids = Set(targets.map(ObjectIdentifier.init))
+                    inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
+                }
+                inkView.setNeedsDisplay()
+                return
+            }
+            pushUndo(inkView.strokes)
             inkView.strokes.append(stroke)
             inkView.invalidate(dirty, width: stroke.width)
         case .cancel:
@@ -292,6 +381,72 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate {
                 inkView.invalidate(dirty, width: stroke.width)
             }
         }
+    }
+
+    // MARK: - Eraser
+
+    private func handleEraser(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        let radius = CGFloat(eraserSizeSlider.value) / 2 * canvasUnitsPerPageUnit
+        switch phase {
+        case .down:
+            guard let first = samples.first else { return }
+            eraserSnapshot = inkView.strokes
+            eraserChanged = false
+            lastEraserCenter = first.location
+            erase(at: first.location, radius: radius)
+        case .move:
+            for sample in samples {
+                // Fill the gap between input samples so fast movements still erase continuously.
+                let from = lastEraserCenter ?? sample.location
+                let distance = hypot(sample.location.x - from.x, sample.location.y - from.y)
+                let steps = max(Int((distance / max(radius / 2, 0.5)).rounded(.up)), 1)
+                for k in 1...steps {
+                    let t = CGFloat(k) / CGFloat(steps)
+                    erase(at: CGPoint(x: from.x + (sample.location.x - from.x) * t,
+                                      y: from.y + (sample.location.y - from.y) * t), radius: radius)
+                }
+                lastEraserCenter = sample.location
+            }
+        case .up, .cancel:
+            if eraserChanged, let snapshot = eraserSnapshot {
+                pushUndo(snapshot)
+            }
+            eraserSnapshot = nil
+            lastEraserCenter = nil
+            eraserCursor.isHidden = true
+        }
+    }
+
+    private func erase(at center: CGPoint, radius: CGFloat) {
+        let extra = CGFloat(eraseExtraSlider.value) * canvasUnitsPerPageUnit
+        var result: [InkStroke] = []
+        var changed = false
+        var widest: CGFloat = 0
+        for stroke in inkView.strokes {
+            if let pieces = InkGeometry.erase(stroke, center: center, radius: radius, extra: extra) {
+                result += pieces
+                changed = true
+                widest = max(widest, stroke.width)
+            } else {
+                result.append(stroke)
+            }
+        }
+        if changed {
+            inkView.strokes = result
+            eraserChanged = true
+            inkView.invalidate([center], width: 2 * (radius + extra + widest) + 2)
+        }
+        showEraserCursor(at: center, radius: radius)
+    }
+
+    private func showEraserCursor(at center: CGPoint, radius: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        eraserCursor.isHidden = false
+        eraserCursor.lineWidth = 1 / scrollView.zoomScale
+        eraserCursor.path = CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                                     width: radius * 2, height: radius * 2), transform: nil)
+        CATransaction.commit()
     }
 
     /// Redraw the new part of the live stroke, the old prediction and the new prediction.
