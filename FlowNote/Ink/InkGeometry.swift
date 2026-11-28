@@ -197,6 +197,97 @@ enum InkGeometry {
         return isScribble(stroke, threshold: minPasses, cell: cell)
     }
 
+    // MARK: - Scribble over existing ink (the rule in use)
+
+    /// Points about `step` apart along the stroke.
+    static func evenlySpaced(_ points: [CGPoint], step: CGFloat) -> [CGPoint] {
+        var out: [CGPoint] = []
+        for p in resample(points, step: step / 4) where out.last.map({ hypot(p.x - $0.x, p.y - $0.y) >= step }) ?? true {
+            out.append(p)
+        }
+        return out
+    }
+
+    /// How many times the stroke swings back and forth: reversals across its main direction of
+    /// travel (zigzag, wavy scratch-out, loops) plus reversals along it (back and forth on one
+    /// place). A reversal counts once the stroke has come back at least `minSwing` (or 15% of its
+    /// extent in that direction), so hand jitter is ignored.
+    /// Simulated: zigzags and wavy scratch-outs 3-7, drifting loops 5, a circle 2, a straight line 0.
+    static func swingCount(_ points: [CGPoint], step: CGFloat, minSwing: CGFloat) -> Int {
+        let path = evenlySpaced(points, step: step)
+        guard path.count >= 4 else { return 0 }
+        let n = CGFloat(path.count)
+        let mx = path.reduce(0) { $0 + $1.x } / n
+        let my = path.reduce(0) { $0 + $1.y } / n
+        var sxx: CGFloat = 0, syy: CGFloat = 0, sxy: CGFloat = 0
+        for p in path {
+            sxx += (p.x - mx) * (p.x - mx)
+            syy += (p.y - my) * (p.y - my)
+            sxy += (p.x - mx) * (p.y - my)
+        }
+        let angle = 0.5 * atan2(2 * sxy, sxx - syy)  // main direction of travel
+        let along = path.map { ($0.x - mx) * cos(angle) + ($0.y - my) * sin(angle) }
+        let across = path.map { -($0.x - mx) * sin(angle) + ($0.y - my) * cos(angle) }
+
+        func reversals(_ values: [CGFloat]) -> Int {
+            guard let lo = values.min(), let hi = values.max() else { return 0 }
+            let h = max(minSwing, (hi - lo) * 0.15)
+            var count = 0
+            var direction = 0
+            var extreme = values[0]
+            for v in values.dropFirst() {
+                switch direction {
+                case 0:
+                    if v - extreme >= h { direction = 1; extreme = v } else if extreme - v >= h { direction = -1; extreme = v }
+                case 1:
+                    if v > extreme { extreme = v } else if extreme - v >= h { count += 1; direction = -1; extreme = v }
+                default:
+                    if v < extreme { extreme = v } else if v - extreme >= h { count += 1; direction = 1; extreme = v }
+                }
+            }
+            return count
+        }
+        return reversals(across) + reversals(along)
+    }
+
+    /// How many times the stroke crosses the centre lines of the other strokes.
+    static func inkCrossings(_ stroke: InkStroke, others: [InkStroke], step: CGFloat) -> Int {
+        let path = evenlySpaced(stroke.points, step: step)
+        guard path.count >= 2 else { return 0 }
+        func side(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> CGFloat {
+            (c.y - a.y) * (b.x - a.x) - (b.y - a.y) * (c.x - a.x)
+        }
+        let box = stroke.bounds
+        var count = 0
+        for other in others where other.points.count >= 2 && other.bounds.intersects(box.insetBy(dx: -1, dy: -1)) {
+            let q = other.points
+            for i in 0..<(path.count - 1) {
+                let a = path[i], b = path[i + 1]
+                let minX = min(a.x, b.x), maxX = max(a.x, b.x), minY = min(a.y, b.y), maxY = max(a.y, b.y)
+                for j in 0..<(q.count - 1) {
+                    let c = q[j], d = q[j + 1]
+                    if max(c.x, d.x) >= minX, min(c.x, d.x) <= maxX, max(c.y, d.y) >= minY, min(c.y, d.y) <= maxY,
+                       (side(a, b, c) > 0) != (side(a, b, d) > 0),
+                       (side(c, d, a) > 0) != (side(c, d, b) > 0) {
+                        count += 1
+                    }
+                }
+            }
+        }
+        return count
+    }
+
+    /// The rule in use: a stroke is a scribble when it swings back and forth at least `minSwings`
+    /// times AND crosses existing ink at least `minInkCrossings` times. Writing happens on empty
+    /// paper, so ordinary characters (even 「あ」 with its loop) do not cross ink and are never
+    /// taken for scribbles, which lets the shape test be generous.
+    static func isScribbleOverInk(_ stroke: InkStroke, others: [InkStroke], minSwings: Int, minInkCrossings: Int,
+                                  step: CGFloat) -> Bool {
+        guard length(stroke.points) > step * 8 else { return false }
+        guard swingCount(stroke.points, step: step, minSwing: step) >= minSwings else { return false }
+        return inkCrossings(stroke, others: others, step: step) >= minInkCrossings
+    }
+
     // MARK: - Scribbled area
 
     /// Convex hull (counter-clockwise, Andrew's monotone chain).
