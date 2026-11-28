@@ -1,124 +1,57 @@
 import CoreGraphics
-import simd
 
-/// A lasso selection (Goodnotes-style).
+/// A lasso selection: circle strokes, move them, put them down. Nothing else (for now).
 ///
-/// - `.lasso` (state A): made by circling strokes. Shown as the dashed lasso outline; can only
-///   be moved. Menu: colour, transform, cut, duplicate, delete.
-/// - `.block` (state B): reached only via "transform", paste or duplicate. Shown with a
-///   rectangular frame, corner handles (uniform scale from the opposite corner) and a rotation
-///   handle. Menu: cut, copy, duplicate, delete.
-///
-/// The selected strokes are taken out of the committed list while selected (so erasing cannot
-/// touch them) and drawn with `transform`. Committing bakes the transform into the points and
-/// widths (canvas units) and puts the strokes back.
+/// The selected strokes are taken out of the committed list while selected (so the eraser and
+/// scribble-erase cannot touch them) and drawn with `offset`. Placing them bakes the offset into
+/// the points (canvas units) and puts them back. Taking, moving and placing is one undo step.
 final class InkSelection {
-    enum Mode { case lasso, block }
-    enum Handle: Equatable {
-        case move
-        case corner(Int)  // 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left (local frame)
-        case rotate
-    }
+    /// Every selection gets its own id, so the renderer never reuses another selection's strokes.
+    private static var nextID = 0
+    let id: Int
 
-    var mode: Mode
     /// Selected strokes in their original coordinates.
-    var strokes: [InkStroke]
-    /// Applied on top of the original coordinates.
-    var transform: CGAffineTransform = .identity
-    /// The lasso outline in original coordinates (state A).
+    let strokes: [InkStroke]
+    /// The lasso outline in original coordinates.
     let outline: [CGPoint]
     /// The full stroke list before the selection was taken (for undo / cancel).
     let snapshot: [InkStroke]
-    /// True for pasted / duplicated selections (they are not in `snapshot`).
-    let isNew: Bool
-    private(set) var colorChanged = false
-    private(set) var version = 0
+    /// How far the selection has been moved, in canvas units.
+    var offset: CGPoint = .zero
 
-    init(mode: Mode, strokes: [InkStroke], outline: [CGPoint], snapshot: [InkStroke], isNew: Bool) {
-        self.mode = mode
+    init(strokes: [InkStroke], outline: [CGPoint], snapshot: [InkStroke]) {
+        Self.nextID += 1
+        id = Self.nextID
         self.strokes = strokes
         self.outline = outline
         self.snapshot = snapshot
-        self.isNew = isNew
     }
 
-    var isModified: Bool { isNew || colorChanged || transform != .identity }
+    var transform: CGAffineTransform { CGAffineTransform(translationX: offset.x, y: offset.y) }
+    var isMoved: Bool { offset != .zero }
 
     var render: SelectionRender {
-        SelectionRender(strokes: strokes, transform: transform, version: version)
+        SelectionRender(strokes: strokes, transform: transform, version: id)
     }
 
-    func recolor(_ color: SIMD3<Float>) {
-        strokes = strokes.map { $0.transformed(.identity, color: color) }
-        colorChanged = true
-        version += 1
-    }
-
-    /// The strokes as they should be committed.
+    /// The strokes as they should be put back.
     func placedStrokes() -> [InkStroke] {
         strokes.map { $0.transformed(transform) }
     }
 
-    // MARK: - Geometry
+    /// The lasso outline where it is shown now (canvas units).
+    var shownOutline: [CGPoint] { outline.map { CGPoint(x: $0.x + offset.x, y: $0.y + offset.y) } }
 
-    /// Frame of the selected strokes in original coordinates (padded by half the widest stroke).
-    var localFrame: CGRect {
-        var box = CGRect.null
-        var widest: CGFloat = 0
-        for s in strokes {
-            box = box.union(s.bounds)
-            widest = max(widest, s.width)
-        }
-        if box.isNull { return .zero }
-        let pad = widest / 2 + 4
-        return box.insetBy(dx: -pad, dy: -pad)
-    }
-
-    /// Corners of the (possibly rotated) frame in canvas units: TL, TR, BR, BL.
-    var frameCorners: [CGPoint] {
-        let r = localFrame
-        return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
-                CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)].map { $0.applying(transform) }
-    }
-
-    var frameCenter: CGPoint {
-        CGPoint(x: localFrame.midX, y: localFrame.midY).applying(transform)
-    }
-
-    /// The lasso outline as shown now (canvas units).
-    var shownOutline: [CGPoint] { outline.map { $0.applying(transform) } }
-
-    /// Position of the rotation handle: above the middle of the top edge, `offset` canvas units out.
-    func rotationHandle(offset: CGFloat) -> CGPoint {
-        let c = frameCorners
-        let top = CGPoint(x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2)
-        let center = frameCenter
-        let dx = top.x - center.x, dy = top.y - center.y
-        let len = max(hypot(dx, dy), 0.001)
-        return CGPoint(x: top.x + dx / len * offset, y: top.y + dy / len * offset)
-    }
-
-    /// Screen-space bounding box helper: all points that make up the selection's visuals.
-    var visualPoints: [CGPoint] { mode == .lasso ? shownOutline : frameCorners }
-
-    /// What a touch at `p` (canvas units) would grab; `tolerance` is the touch slop in canvas units.
-    func hit(_ p: CGPoint, tolerance: CGFloat, handleOffset: CGFloat) -> Handle? {
-        if mode == .block {
-            let r = rotationHandle(offset: handleOffset)
-            if hypot(p.x - r.x, p.y - r.y) <= tolerance { return .rotate }
-            for (i, c) in frameCorners.enumerated() where hypot(p.x - c.x, p.y - c.y) <= tolerance {
-                return .corner(i)
-            }
-            let local = p.applying(transform.inverted())
-            return localFrame.insetBy(dx: -tolerance / 2, dy: -tolerance / 2).contains(local) ? .move : nil
-        }
+    /// True if a touch at `p` (canvas units) grabs the selection: inside the outline or within
+    /// `tolerance` of it.
+    func contains(_ p: CGPoint, tolerance: CGFloat) -> Bool {
         let shape = shownOutline
-        if InkSelection.polygonContains(shape, p) { return .move }
+        if Self.polygonContains(shape, p) { return true }
         for i in 0..<shape.count {
             let a = shape[i], b = shape[(i + 1) % shape.count]
-            if InkGeometry.distance(from: p, toSegment: a, b) <= tolerance / 2 { return .move }
+            if InkGeometry.distance(from: p, toSegment: a, b) <= tolerance { return true }
         }
-        return nil
+        return false
     }
 
     // MARK: - Picking strokes with a lasso
