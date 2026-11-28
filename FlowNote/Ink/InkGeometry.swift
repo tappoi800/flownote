@@ -370,7 +370,8 @@ enum InkGeometry {
     ///
     /// - It is a scribble when it swings back and forth at least `minSwings` times AND its line
     ///   actually runs over existing ink at least `minInkPasses` times in all, or it goes round
-    ///   some stroke at least `minTurnsRound` (2) times, touching it or not. Circling a word once
+    ///   some stroke at least `minTurnsRound` (2) times, touching it or not (only when
+    ///   `scribbleByTurns`, the 「2周で消す」 switch). Circling a word once
     ///   is not a scribble, and writing on empty paper is never one.
     /// - Only once it is a scribble does it decide what to erase: the strokes it paints, i.e. that
     ///   lie near its line or inside its loops / between its passes (see `coverage`).
@@ -396,7 +397,8 @@ enum InkGeometry {
 
     static func scribbleTargets(_ scribble: InkStroke, raw: [CGPoint], others: [InkStroke], minSwings: Int,
                                 minInkPasses: Int, minCoverage: CGFloat, step: CGFloat, duration: TimeInterval,
-                                minSwingsPerSecond: CGFloat, maxSpacing: CGFloat) -> [InkStroke]? {
+                                minSwingsPerSecond: CGFloat, maxSpacing: CGFloat,
+                                scribbleByTurns: Bool = true) -> [InkStroke]? {
         let shape = raw.count >= 2 ? raw : scribble.points
         guard length(shape) > step * 6 else { return nil }
         let profile = swingProfile(shape, step: step, minSwing: step)
@@ -438,7 +440,7 @@ enum InkGeometry {
         }
         // Going round something several times is only ever done to scratch it out, touching or
         // not; circling a word once (about 1-1.5 turns) is not.
-        guard totalPasses >= minInkPasses || mostTurns >= minTurnsRound else { return nil }
+        guard totalPasses >= minInkPasses || (scribbleByTurns && mostTurns >= minTurnsRound) else { return nil }
         return targets
     }
 
