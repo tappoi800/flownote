@@ -1,32 +1,40 @@
+import PDFKit
 import PencilKit
 import UIKit
 
 /// The whole app: the bundled PDF with a PencilKit canvas on top.
 ///
-/// PKCanvasView is itself the zooming scroll view. That is what keeps the ink sharp at any
-/// zoom (PencilKit re-renders strokes for the current zoom, like the Notes app). The PDF
-/// pages are inserted at the very back of the canvas's own zooming content view, so PDF and
-/// ink share one coordinate system and UIScrollView moves them together — including during
-/// the rubber-band bounce. Nothing has to "follow" the canvas.
+/// Coordinate system: one canvas unit is one screen point when the page column fits the window
+/// width, so the resting zoom is exactly 1.0. PencilKit renders committed ink at the canvas
+/// zoom; at 1.0 that is the screen's own resolution, so ink stays as crisp after the Pencil
+/// lifts as it was while drawing. When the window width changes (rotation, Split View, Stage
+/// Manager) the layout and the existing ink are rescaled so fit-width stays at zoom 1.0.
 ///
-/// Zoom and scroll position are snapped to device pixels when a gesture ends, so the
-/// content does not rest on half pixels.
+/// PKCanvasView is itself the zooming scroll view. The PDF pages are inserted at the very back
+/// of the canvas's own zooming content view, so PDF and ink move together. Zoom and scroll
+/// position are snapped to device pixels when a gesture ends.
 ///
 /// - Apple Pencil draws; fingers only scroll and pinch-zoom (`drawingPolicy = .pencilOnly`).
-/// - Tools come from the standard PKToolPicker.
+/// - Default tool: monoline pen (constant width). Other tools come from the standard PKToolPicker.
 /// - Nothing is saved: the ink lives only as long as the window.
 final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     /// How far you can zoom in, relative to "page width fits the window".
     static let maxZoomFactor: CGFloat = 8
+    static let defaultTool = PKInkingTool(.monoline, color: .black, width: 2)
 
-    private let layout = PDFLayout.bundled()
+    private let document = PDFLayout.bundledDocument()
     private let canvasView = PKCanvasView()
     private let toolPicker = PKToolPicker()
-    private lazy var pagesView = PDFPagesView(layout: layout)
+    private var layout: PDFLayout?
+    private var pagesView: PDFPagesView?
 
-    /// Zoom scale at which the content width equals the window width. Changes on rotation
-    /// and when the window is resized (Split View, Stage Manager).
-    private var fitScale: CGFloat = 0
+    /// Window width the current layout was built for.
+    private var layoutWidth: CGFloat = 0
+    /// Zoom at which the page column fits the window width (1.0 except in legacy mode).
+    private var fitScale: CGFloat = 1
+    /// CI comparison only (`-FlowNoteLegacyUnits YES`): the previous coordinate system,
+    /// 1 canvas unit = 1 PDF point, where fit-width is a zoom like 1.139 instead of 1.0.
+    private let legacyUnits = UserDefaults.standard.bool(forKey: "FlowNoteLegacyUnits")
     private var appliedDebugOptions = false
     private var diagnostics: [String] = []
 
@@ -47,11 +55,10 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         canvasView.isOpaque = false
         canvasView.alwaysBounceVertical = true
         canvasView.contentInsetAdjustmentBehavior = .never
-        canvasView.tool = PKInkingTool(.pen, color: .black, width: 2)
         view.addSubview(canvasView)
 
-        pagesView.frame = CGRect(origin: .zero, size: layout.contentSize)
-
+        toolPicker.selectedTool = Self.defaultTool
+        canvasView.tool = Self.defaultTool
         toolPicker.addObserver(canvasView)
         toolPicker.setVisible(true, forFirstResponder: canvasView)
     }
@@ -63,33 +70,68 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        updateZoomRange()
+        let width = canvasView.bounds.width
+        if width > 0, abs(width - layoutWidth) > 0.01 {
+            relayout(forWidth: width)
+        }
         attachPagesView()
         applyDebugOptionsIfNeeded()
     }
 
+    // MARK: - Layout in canvas units
+
+    private func relayout(forWidth width: CGFloat) {
+        let unitWidth = legacyUnits ? PDFLayout.naturalWidth(of: document) : width
+        // How much one old canvas unit grows when the window width changes.
+        let factor = (legacyUnits || layoutWidth == 0) ? 1 : width / layoutWidth
+        let hadLayout = layout != nil
+        let relativeZoom = hadLayout ? canvasView.zoomScale / fitScale : 1
+        let offsetInUnits = hadLayout
+            ? CGPoint(x: canvasView.contentOffset.x / canvasView.zoomScale, y: canvasView.contentOffset.y / canvasView.zoomScale)
+            : .zero
+
+        if abs(factor - 1) > 0.0001, !canvasView.drawing.strokes.isEmpty {
+            // Rescale the existing ink into the new units. Undo history refers to the old
+            // units, so it is cleared (only happens on rotation / window resizing).
+            let undo = canvasView.undoManager
+            undo?.disableUndoRegistration()
+            canvasView.drawing = canvasView.drawing.transformed(using: CGAffineTransform(scaleX: factor, y: factor))
+            undo?.enableUndoRegistration()
+            undo?.removeAllActions()
+        }
+
+        let newLayout = PDFLayout(document: document, width: unitWidth, pixel: pixel)
+        layout = newLayout
+        layoutWidth = width
+        fitScale = width / unitWidth
+
+        pagesView?.removeFromSuperview()
+        let pages = PDFPagesView(layout: newLayout)
+        pages.frame = CGRect(origin: .zero, size: newLayout.contentSize)
+        pagesView = pages
+
+        canvasView.minimumZoomScale = fitScale
+        canvasView.maximumZoomScale = fitScale * Self.maxZoomFactor
+        canvasView.zoomScale = snappedZoom(fitScale * min(max(relativeZoom, 1), Self.maxZoomFactor))
+        updateContentSize()
+        let zoom = canvasView.zoomScale
+        canvasView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * zoom, y: offsetInUnits.y * factor * zoom))
+        note("relayout width=\(width) unitWidth=\(unitWidth) fit=\(fitScale) zoom=\(zoom) factor=\(factor)")
+    }
+
     // MARK: - PDF inside the canvas content
 
-    /// The view that the canvas scales when zooming (the one ink is drawn in).
+    /// The view that the canvas scales when zooming: a plain UIView holding PencilKit's
+    /// attachment view (found by inspecting the hierarchy on iOS 26).
     private func zoomContentView() -> UIView? {
-        let selector = #selector(UIScrollViewDelegate.viewForZooming(in:))
-        if canvasView.responds(to: selector),
-           let view = canvasView.perform(selector, with: canvasView)?.takeUnretainedValue() as? UIView,
-           view !== pagesView {
-            note("zoom view via viewForZooming: \(type(of: view))")
-            return view
-        }
-        // Fallback: the subview the scroll view has scaled to the current zoom.
-        let zoom = canvasView.zoomScale
-        if abs(zoom - 1) > 0.001,
-           let view = canvasView.subviews.first(where: { abs($0.transform.a - zoom) < 0.0001 && $0 !== pagesView }) {
-            note("zoom view via transform match: \(type(of: view))")
-            return view
-        }
-        return nil
+        let plain = canvasView.subviews.filter { type(of: $0) == UIView.self }
+        return plain.first { candidate in
+            candidate.subviews.contains { String(describing: type(of: $0)).contains("Attachment") }
+        } ?? plain.first
     }
 
     private func attachPagesView() {
+        guard let pagesView else { return }
         if let parent = pagesView.superview {
             if parent.subviews.first !== pagesView {
                 parent.sendSubviewToBack(pagesView)
@@ -101,34 +143,16 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
             return
         }
         content.insertSubview(pagesView, at: 0)
-        note("pages view inserted; content subviews: \(content.subviews.map { String(describing: type(of: $0)) })")
+        note("pages view inserted into \(type(of: content)); siblings: \(content.subviews.map { String(describing: type(of: $0)) })")
     }
 
     // MARK: - Zoom
 
-    private func updateZoomRange() {
-        let width = canvasView.bounds.width
-        guard width > 0 else { return }
-        let newFit = width / layout.contentSize.width
-        guard abs(newFit - fitScale) > 0.0001 else { return }
-
-        // Keep the same zoom relative to "fit width" across rotation / window resizing,
-        // and keep the same spot of the document at the top of the window.
-        let relativeZoom = fitScale > 0 ? canvasView.zoomScale / fitScale : 1
-        let topInDocument = fitScale > 0 ? canvasView.contentOffset.y / canvasView.zoomScale : 0
-
-        fitScale = newFit
-        canvasView.minimumZoomScale = newFit
-        canvasView.maximumZoomScale = newFit * Self.maxZoomFactor
-        canvasView.zoomScale = snappedZoom(newFit * min(max(relativeZoom, 1), Self.maxZoomFactor))
-        updateContentSize()
-        canvasView.contentOffset = snapped(CGPoint(x: canvasView.contentOffset.x, y: topInDocument * canvasView.zoomScale))
-    }
-
-    /// A zoom at which the whole-point content width is a whole number of device pixels,
-    /// kept inside the allowed range.
+    /// A zoom at which the content width is a whole number of device pixels, inside the allowed
+    /// range. Fit-width (1.0) maps to itself.
     private func snappedZoom(_ zoom: CGFloat) -> CGFloat {
-        let widthInPixels = layout.contentSize.width / pixel
+        guard let layout else { return zoom }
+        let widthInPixels = (layout.contentSize.width / pixel).rounded()
         let snapped = (zoom * widthInPixels).rounded() / widthInPixels
         return min(max(snapped, canvasView.minimumZoomScale), canvasView.maximumZoomScale)
     }
@@ -146,6 +170,7 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
 
     /// Only touch contentSize when it really changes; resetting it re-lays-out the canvas.
     private func updateContentSize() {
+        guard let layout else { return }
         let zoom = canvasView.zoomScale
         let size = CGSize(width: layout.contentSize.width * zoom, height: layout.contentSize.height * zoom)
         let current = canvasView.contentSize
@@ -162,8 +187,9 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        // Settle on a pixel-aligned zoom; PencilKit then re-renders the ink at this zoom.
         let zoom = snappedZoom(scale)
-        if abs(zoom - canvasView.zoomScale) > 0.00001 {
+        if abs(zoom - canvasView.zoomScale) > 0.000001 {
             canvasView.zoomScale = zoom
         }
         updateContentSize()
@@ -181,22 +207,23 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
     // MARK: - Checks used by CI (simulator screenshots / UI tests); inert in normal use
 
     /// Launch arguments used only by CI:
-    /// - `-FlowNoteDemoInk YES`: add sample strokes, including one tracing the edge of page 1,
-    ///   so a screenshot shows whether ink and PDF line up.
-    /// - `-FlowNoteZoom <factor>`: start zoomed in on the top-left corner of page 1.
+    /// - `-FlowNoteDemoInk YES`: add sample strokes, including one tracing the edge of page 1.
+    /// - `-FlowNoteZoom <factor>`: start zoomed in (relative to fit-width) on page 1's top-left corner.
     /// - `-FlowNoteFingerDraws YES`: let a finger draw, so UI tests can make a real stroke.
+    /// - `-FlowNoteLegacyUnits YES`: the old coordinate system, for before/after comparison.
     /// - `-FlowNoteDiagnostics YES`: write layout notes to Documents/flownote-diagnostics.txt.
     private func applyDebugOptionsIfNeeded() {
-        guard !appliedDebugOptions, fitScale > 0 else { return }
+        guard !appliedDebugOptions, let layout else { return }
         appliedDebugOptions = true
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "FlowNoteFingerDraws") {
             // A wide pen: on the CI simulator, synthetic strokes around 2 pt wide do not render.
-            toolPicker.selectedTool = PKInkingTool(.pen, color: .black, width: 8)
-            canvasView.tool = toolPicker.selectedTool
+            let wide = PKInkingTool(.monoline, color: .black, width: 8)
+            toolPicker.selectedTool = wide
+            canvasView.tool = wide
         }
         if defaults.bool(forKey: "FlowNoteDemoInk"), let first = layout.pages.first?.frame {
-            canvasView.drawing = Self.demoDrawing(page: first)
+            canvasView.drawing = Self.demoDrawing(page: first, unit: layout.scale)
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1, let first = layout.pages.first?.frame {
@@ -205,7 +232,6 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
             let zoom = canvasView.zoomScale
             canvasView.contentOffset = snapped(CGPoint(x: (first.minX - 12) * zoom, y: (first.minY - 12) * zoom))
         }
-        attachPagesView()
         if defaults.bool(forKey: "FlowNoteDiagnostics") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.writeDiagnostics() }
         }
@@ -217,11 +243,11 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
 
     private func writeDiagnostics() {
         var lines = diagnostics
-        lines.append("zoom=\(canvasView.zoomScale) fit=\(fitScale) offset=\(canvasView.contentOffset) contentSize=\(canvasView.contentSize) pixel=\(pixel)")
-        lines.append("pagesView.superview=\(pagesView.superview.map { String(describing: type(of: $0)) } ?? "nil")")
+        lines.append("zoom=\(canvasView.zoomScale) fit=\(fitScale) offset=\(canvasView.contentOffset) contentSize=\(canvasView.contentSize) pixel=\(pixel) tool=\(String(describing: canvasView.tool))")
+        lines.append("pagesView.superview=\(pagesView?.superview.map { String(describing: type(of: $0)) } ?? "nil")")
         func dump(_ v: UIView, _ depth: Int) {
-            guard depth < 4 else { return }
-            lines.append(String(repeating: "  ", count: depth) + "\(type(of: v)) frame=\(v.frame) bounds=\(v.bounds) transform.a=\(v.transform.a) layer=\(type(of: v.layer))")
+            guard depth < 3 else { return }
+            lines.append(String(repeating: "  ", count: depth) + "\(type(of: v)) frame=\(v.frame) bounds=\(v.bounds) transform.a=\(v.transform.a)")
             v.subviews.forEach { dump($0, depth + 1) }
         }
         dump(canvasView, 0)
@@ -229,19 +255,22 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         try? lines.joined(separator: "\n").write(to: dir.appendingPathComponent("flownote-diagnostics.txt"), atomically: true, encoding: .utf8)
     }
 
-    private static func demoDrawing(page: CGRect) -> PKDrawing {
+    /// Sample strokes on page 1. Sizes are given in PDF points and converted with `unit`
+    /// (canvas units per PDF point), so the strokes cover the same part of the page in both
+    /// coordinate systems.
+    private static func demoDrawing(page: CGRect, unit: CGFloat) -> PKDrawing {
         func stroke(_ points: [CGPoint], color: UIColor, width: CGFloat) -> PKStroke {
             let strokePoints = points.enumerated().map { index, point in
                 PKStrokePoint(
                     location: point,
                     timeOffset: TimeInterval(index) * 0.01,
-                    size: CGSize(width: width, height: width),
+                    size: CGSize(width: width * unit, height: width * unit),
                     opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2
                 )
             }
             return PKStroke(ink: PKInk(.pen, color: color), path: PKStrokePath(controlPoints: strokePoints, creationDate: Date()))
         }
-        // Trace the page edge with points about 1 pt apart, like real Pencil input.
+        // Trace the page edge with points about 1 unit apart, like real Pencil input.
         func edge(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
             let n = max(Int(hypot(b.x - a.x, b.y - a.y)), 1)
             return (0...n).map { i in
@@ -258,8 +287,9 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         // Synthetic strokes thinner than about 2 pt are not rendered by PencilKit (seen in CI),
         // so the demo uses wider ones. Real Pencil input is not affected by this.
         func wave(_ y: CGFloat, amplitude: CGFloat, period: CGFloat) -> [CGPoint] {
-            (0..<200).map { i in
-                CGPoint(x: page.minX + 200 + CGFloat(i), y: page.minY + y + sin(CGFloat(i) / period) * amplitude)
+            (0..<Int(200 * unit)).map { i in
+                let x = CGFloat(i) / unit
+                return CGPoint(x: page.minX + (200 + x) * unit, y: page.minY + (y + sin(x / period) * amplitude) * unit)
             }
         }
         return PKDrawing(strokes: [

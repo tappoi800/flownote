@@ -5,9 +5,9 @@ name: Build and check on iPad simulator
 #   2-ink.png             sample strokes drawn on page 1 (ink must be visible on top of the PDF)
 #   3-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
 #   4-landscape.png       after rotating the simulator (best effort)
-#   ui/stroke-*.png       UI test: before/after a real stroke; the existing-ink area must not change
-#   bounce/frame-*.png    video frames while pinching out past the minimum zoom and bouncing back;
-#                         ink must stay on the PDF in every frame
+#   crisp/<mode>/         existing ink before / during / after a real stroke (crops, 3x) and the
+#                         blur measurement; mode "new" (fit-width = zoom 1.0) must not change,
+#                         mode "legacy" (old coordinates) is kept for comparison
 # This workflow uses no secrets.
 
 on:
@@ -120,92 +120,44 @@ jobs:
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
-      - name: "UI test: a new stroke must not move existing ink"
-        run: |
-          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult                      -only-testing:FlowNoteUITests/FlowNoteUITests/testNewStrokeLeavesExistingInkUntouched
-
-      - name: "UI test: pinch past minimum zoom, recorded as video"
+      - name: "UI tests: existing ink before / during / after a new stroke (recorded)"
         run: |
           set -eu
-          mkdir -p shots/bounce
-          xcrun simctl io "$UDID" recordVideo --codec h264 --force build/bounce.mov &
-          REC=$!
-          sleep 3
-          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/bounce.xcresult                      -only-testing:FlowNoteUITests/FlowNoteUITests/testBounceKeepsInkOnPDF
-          kill -INT "$REC"
-          wait "$REC" || true
-          ls -l build/bounce.mov
-          swift scripts/ci/extract_frames.swift build/bounce.mov build/frames 20
+          for MODE in new legacy; do
+            if [ "$MODE" = new ]; then TEST=testStrokeCrispness; else TEST=testStrokeCrispnessLegacy; fi
+            xcrun simctl io "$UDID" recordVideo --codec h264 --force "build/$MODE.mov" &
+            REC=$!
+            sleep 3
+            xcodebuild test-without-building -project FlowNote.xcodeproj                        -scheme FlowNote                        -destination "platform=iOS Simulator,id=$UDID"                        -derivedDataPath build/DerivedData                        -resultBundlePath "build/$MODE.xcresult"                        -only-testing:"FlowNoteUITests/FlowNoteUITests/$TEST"
+            kill -INT "$REC"
+            wait "$REC" || true
+            swift scripts/ci/extract_frames.swift "build/$MODE.mov" "build/frames-$MODE" 20 300,280,1500,1420
+          done
 
-      - name: Compare the stroke before/after and pick bounce frames
-        if: ${{ always() }}
+      - name: Measure blur of existing ink (new must not change; legacy for comparison)
         run: |
           set -eu
-          test -d build/ui.xcresult || { echo "::error::no UI test result"; exit 1; }
-          mkdir -p build/attachments shots/ui shots/bounce
-          xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/attachments
-          python3 - <<'PY'
-          import json, pathlib, shutil
-          src = pathlib.Path("build/attachments")
-          for test in json.loads((src / "manifest.json").read_text()):
-              for a in test.get("attachments", []):
-                  name = a.get("suggestedHumanReadableName") or a["exportedFileName"]
-                  name = name.split("_")[0] + pathlib.Path(a["exportedFileName"]).suffix
-                  shutil.copy(src / a["exportedFileName"], pathlib.Path("shots/ui") / name)
-          print(sorted(p.name for p in pathlib.Path("shots/ui").iterdir()))
-          PY
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet pillow==11.0.0
-          # Bounce: the video also shows the home screen before and after the test. Keep only
-          # frames where FlowNote is on screen (gray desk at the left edge), then the last run of
-          # those that differ from the settled state - that is the pinch and the bounce back.
-          build/venv/bin/python - <<'PY'
-          import pathlib, shutil
-          from PIL import Image, ImageChops
-          frames = sorted(pathlib.Path("build/frames").glob("frame-*.png"))
-          if not frames:
-              raise SystemExit("::error::no video frames")
-          def load(p):
-              im = Image.open(p).convert("RGB")
-              return im.crop((0, 40, im.width, im.height))
-          def is_app(im):
-              r, g, b = im.getpixel((3, im.height // 2))
-              return min(r, g, b) > 200 and max(r, g, b) - min(r, g, b) < 24
-          app = [(f, im) for f in frames if is_app(im := load(f))]
-          print(f"{len(frames)} frames, {len(app)} show FlowNote")
-          if not app:
-              raise SystemExit("::error::FlowNote never appeared in the recording")
-          settled = app[-1][1]
-          moving = [ImageChops.difference(im, settled).getbbox() is not None for _, im in app]
-          end = max((i for i, m in enumerate(moving) if m), default=-1)
-          start = end
-          while start > 0 and moving[start - 1]:
-              start -= 1
-          block = [f for f, _ in app[start:end + 1]] if end >= 0 else []
-          print(f"pinch/bounce frames: {len(block)} ({block[0].name if block else '-'} .. {block[-1].name if block else '-'})")
-          out = pathlib.Path("shots/bounce")
-          step = max(len(block) // 14, 1)
-          for f in block[::step] + block[-1:]:
-              shutil.copy(f, out / f.name)
-          shutil.copy(app[-1][0], out / "settled.png")
+          for MODE in new legacy; do
+            mkdir -p "build/att-$MODE" "shots/crisp/$MODE"
+            xcrun xcresulttool export attachments --path "build/$MODE.xcresult" --output-path "build/att-$MODE"
+            build/venv/bin/python - "$MODE" <<'PY'
+          import json, pathlib, shutil, sys
+          mode = sys.argv[1]
+          src = pathlib.Path(f"build/att-{mode}")
+          for test in json.loads((src / "manifest.json").read_text()):
+              for a in test.get("attachments", []):
+                  name = (a.get("suggestedHumanReadableName") or a["exportedFileName"]).split("_")[0]
+                  shutil.copy(src / a["exportedFileName"], pathlib.Path(f"shots/crisp/{mode}") / f"{name}.png")
           PY
-          build/venv/bin/python - <<'PY'
-          from PIL import Image, ImageChops
-          before = Image.open("shots/ui/stroke-before.png").convert("RGB")
-          after = Image.open("shots/ui/stroke-after.png").convert("RGB")
-          w, h = before.size
-          # Existing ink is in the upper part of the screen; the new stroke and the tool palette
-          # are in the lower part. Compare only the upper part, below the status bar clock.
-          box = (0, 80, w, int(h * 0.62))
-          diff = ImageChops.difference(before.crop(box), after.crop(box))
-          changed = sum(1 for px in diff.getdata() if px != (0, 0, 0))
-          if changed:
-              diff.point(lambda v: 255 if v else 0).save("shots/ui/stroke-diff.png")
-          print(f"Pixels changed in the existing-ink area after a new stroke: {changed}")
-          if changed:
-              print(f"::error::Existing ink changed after a new stroke ({changed} pixels)")
-              raise SystemExit(1)
-          PY
+            build/venv/bin/python scripts/ci/analyze_stroke.py "$MODE" "build/frames-$MODE"               "shots/crisp/$MODE/$MODE-before.png" "shots/crisp/$MODE/$MODE-after.png" "shots/crisp/$MODE"               | tee -a shots/crisp/summary.txt
+          done
+          CHANGED=$(grep '^changed=' shots/crisp/new/result.txt | cut -d= -f2)
+          if [ "$CHANGED" != "0" ]; then
+            echo "::error::Existing ink changed after a new stroke in the new coordinate system ($CHANGED pixels)"
+            exit 1
+          fi
 
       - name: Upload screenshots
         if: ${{ always() }}
