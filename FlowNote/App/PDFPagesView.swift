@@ -45,7 +45,10 @@ final class PDFPagesView: UIView {
             // PDF space has its origin at the bottom left; UIKit at the top left.
             ctx.translateBy(x: frame.minX, y: frame.maxY)
             ctx.scaleBy(x: 1, y: -1)
-            let target = CGRect(origin: .zero, size: frame.size)
+            // Scale PDF points to canvas units. (getDrawingTransform never scales up, so the
+            // scaling is applied here and getDrawingTransform only handles /Rotate.)
+            ctx.scaleBy(x: frame.width / page.pointSize.width, y: frame.height / page.pointSize.height)
+            let target = CGRect(origin: .zero, size: page.pointSize)
             ctx.concatenate(page.ref.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
             ctx.interpolationQuality = .high
             ctx.setRenderingIntent(.defaultIntent)
