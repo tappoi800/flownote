@@ -169,12 +169,15 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         let redWave = (0..<200).map { i -> CGPoint in
             CGPoint(x: 140 + CGFloat(i), y: 60 + sin(CGFloat(i) / 8) * 18)
         }
-        let blueWave = (0..<200).map { i -> CGPoint in
-            CGPoint(x: 140 + CGFloat(i), y: 110 + sin(CGFloat(i) / 5) * 10)
+        func line(_ y: CGFloat) -> [CGPoint] {
+            (0..<200).map { i in CGPoint(x: 140 + CGFloat(i), y: y + sin(CGFloat(i) / 5) * 6) }
         }
         return PKDrawing(strokes: [
             stroke(redWave, color: .systemRed, width: 2.5),
-            stroke(blueWave, color: .systemBlue, width: 1),
+            stroke(line(100), color: .systemBlue, width: 2.5),
+            stroke(line(120), color: .black, width: 1),
+            stroke(line(140), color: .black, width: 4),
+            stroke(line(160), color: .systemGreen, width: 1.5),
         ])
     }
 }
