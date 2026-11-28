@@ -3,11 +3,18 @@ using namespace metal;
 
 // Shared by every pass. All positions are in drawable pixels, origin top-left, y down.
 struct Uniforms {
-    float2 viewportPx;  // drawable size in pixels
-    float2 originPx;    // where canvas (0, 0) is, in pixels
-    float scalePx;      // pixels per canvas unit (zoom x screen scale)
-    float pad;
+    float2 viewportPx;   // drawable size in pixels
+    float2 originPx;     // where canvas (0, 0) is, in pixels
+    float scalePx;       // pixels per canvas unit (zoom x screen scale)
+    float radiusScale;   // stroke width factor of the model transform (lasso scaling)
+    float2 m0;           // model transform (CGAffineTransform a, b)
+    float2 m1;           //                 (c, d)
+    float2 m2;           //                 (tx, ty)
 };
+
+static float2 model(float2 p, constant Uniforms &u) {
+    return u.m0 * p.x + u.m1 * p.y + u.m2;
+}
 
 static float4 toClip(float2 p, constant Uniforms &u) {
     return float4(p.x / u.viewportPx.x * 2.0 - 1.0, 1.0 - p.y / u.viewportPx.y * 2.0, 0.0, 1.0);
@@ -19,12 +26,13 @@ static float4 toClip(float2 p, constant Uniforms &u) {
 // ends) of constant radius: the quad around it is expanded in pixel space and the fragment shader
 // computes the exact distance to the segment, so edges are anti-aliased at the current zoom and
 // screen resolution, and caps and joins are round. Ink is black; segments are combined with MIN
-// blending on (1 - coverage), so overlapping capsules never darken or thicken joints.
+// blending on 1 - coverage x (1 - colour), so overlapping capsules of a stroke never darken or
+// thicken joints (black ink is plain 1 - coverage).
 // The stroke being written and committed strokes use exactly this shader.
 
 struct Segment {
     float4 ab;  // a.xy, b.xy in canvas units
-    float4 r;   // r.x = radius in canvas units
+    float4 r;   // r.x = radius in canvas units, r.yzw = colour
 };
 
 struct InkOut {
@@ -32,6 +40,7 @@ struct InkOut {
     float2 a [[flat]];
     float2 b [[flat]];
     float radius [[flat]];
+    float3 color [[flat]];
 };
 
 vertex InkOut ink_vertex(uint vid [[vertex_id]],
@@ -39,9 +48,9 @@ vertex InkOut ink_vertex(uint vid [[vertex_id]],
                          const device Segment *segments [[buffer(0)]],
                          constant Uniforms &u [[buffer(1)]]) {
     Segment s = segments[iid];
-    float2 A = s.ab.xy * u.scalePx + u.originPx;
-    float2 B = s.ab.zw * u.scalePx + u.originPx;
-    float R = s.r.x * u.scalePx;
+    float2 A = model(s.ab.xy, u) * u.scalePx + u.originPx;
+    float2 B = model(s.ab.zw, u) * u.scalePx + u.originPx;
+    float R = s.r.x * u.radiusScale * u.scalePx;
     float2 d = B - A;
     float len = length(d);
     float2 dir = len > 1e-4 ? d / len : float2(1.0, 0.0);
@@ -59,6 +68,7 @@ vertex InkOut ink_vertex(uint vid [[vertex_id]],
     o.a = A;
     o.b = B;
     o.radius = R;
+    o.color = s.r.yzw;
     return o;
 }
 
@@ -72,8 +82,8 @@ fragment float4 ink_fragment(InkOut in [[stage_in]]) {
     if (coverage <= 0.0) {
         discard_fragment();
     }
-    float v = 1.0 - coverage;  // black ink, combined with MIN blending
-    return float4(v, v, v, 1.0);
+    float3 v = 1.0 - coverage * (1.0 - in.color);  // combined with MIN blending
+    return float4(v, 1.0);
 }
 
 // MARK: - PDF tiles and page backgrounds
