@@ -172,12 +172,12 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         func line(_ y: CGFloat) -> [CGPoint] {
             (0..<200).map { i in CGPoint(x: 140 + CGFloat(i), y: y + sin(CGFloat(i) / 5) * 6) }
         }
+        // Synthetic strokes thinner than about 2 pt are not rendered by PencilKit (seen in CI),
+        // so the demo uses wider ones. Real Pencil input is not affected by this.
         return PKDrawing(strokes: [
             stroke(redWave, color: .systemRed, width: 2.5),
             stroke(line(100), color: .systemBlue, width: 2.5),
-            stroke(line(120), color: .black, width: 1),
             stroke(line(140), color: .black, width: 4),
-            stroke(line(160), color: .systemGreen, width: 1.5),
         ])
     }
 }
