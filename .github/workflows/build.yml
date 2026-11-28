@@ -6,7 +6,8 @@ name: Build and check on iPad simulator
 #   3-zoomed-ink.png      zoomed in 6x with sample strokes: ink and PDF must both look sharp
 #   4-landscape.png       after rotating the simulator (best effort)
 #   ui/stroke-*.png       UI test: before/after a real stroke; the existing-ink area must not change
-#   ui/bounce-*.png       UI test: pinching out past the minimum zoom; ink must stay on the PDF
+#   bounce/frame-*.png    video frames while pinching out past the minimum zoom and bouncing back;
+#                         ink must stay on the PDF in every frame
 # This workflow uses no secrets.
 
 on:
@@ -113,16 +114,29 @@ jobs:
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
-      - name: UI tests (stroke before/after, bounce)
+      - name: "UI test: a new stroke must not move existing ink"
         run: |
-          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
+          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult                      -only-testing:FlowNoteUITests/FlowNoteUITests/testNewStrokeLeavesExistingInkUntouched
 
-      - name: Export UI test screenshots and compare the stroke before/after
+      - name: "UI test: pinch past minimum zoom, recorded as video"
+        run: |
+          set -eu
+          mkdir -p shots/bounce
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force build/bounce.mov &
+          REC=$!
+          sleep 3
+          xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/bounce.xcresult                      -only-testing:FlowNoteUITests/FlowNoteUITests/testBounceKeepsInkOnPDF
+          kill -INT "$REC"
+          wait "$REC" || true
+          ls -l build/bounce.mov
+          swift scripts/ci/extract_frames.swift build/bounce.mov build/frames 20
+
+      - name: Compare the stroke before/after and pick bounce frames
         if: ${{ always() }}
         run: |
           set -eu
           test -d build/ui.xcresult || { echo "::error::no UI test result"; exit 1; }
-          mkdir -p build/attachments shots/ui
+          mkdir -p build/attachments shots/ui shots/bounce
           xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/attachments
           python3 - <<'PY'
           import json, pathlib, shutil
@@ -136,6 +150,31 @@ jobs:
           PY
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet pillow==11.0.0
+          # Bounce: keep the last run of frames that differ from the final (settled) frame —
+          # that is the pinch and the bounce back.
+          build/venv/bin/python - <<'PY'
+          import pathlib, shutil
+          from PIL import Image, ImageChops
+          frames = sorted(pathlib.Path("build/frames").glob("frame-*.png"))
+          if not frames:
+              raise SystemExit("::error::no video frames")
+          def body(p):
+              im = Image.open(p).convert("RGB")
+              return im.crop((0, 40, im.width, im.height))
+          final = body(frames[-1])
+          moving = [ImageChops.difference(body(f), final).getbbox() is not None for f in frames]
+          end = max((i for i, m in enumerate(moving) if m), default=-1)
+          start = end
+          while start > 0 and moving[start - 1]:
+              start -= 1
+          block = frames[start:end + 1] if end >= 0 else []
+          print(f"{len(frames)} frames, pinch/bounce frames: {start}..{end} ({len(block)})")
+          step = max(len(block) // 12, 1)
+          out = pathlib.Path("shots/bounce")
+          for f in block[::step] + block[-1:]:
+              shutil.copy(f, out / f.name)
+          shutil.copy(frames[-1], out / "settled.png")
+          PY
           build/venv/bin/python - <<'PY'
           from PIL import Image, ImageChops
           before = Image.open("shots/ui/stroke-before.png").convert("RGB")
