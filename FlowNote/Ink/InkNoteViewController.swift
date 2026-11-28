@@ -56,16 +56,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var penColor = InkColors.all[0].rgb
     private var colorButtons: [UIButton] = []
 
-    // Lasso: circle strokes, move them, put them down (nothing else for now)
+    // Lasso: circle, move, transform block, cut and paste
     private let overlay = SelectionOverlay()
     private var selection: InkSelection? {
         didSet { inkView.selection = selection?.render }
     }
     private var lassoPoints: [CGPoint]?
-    private var pencilMoving = false
-    private var moveStart: (point: CGPoint, offset: CGPoint)?
+    private var clipboard: [InkStroke] = []
+    private var pasteCanvasPoint: CGPoint?
+    private var pencilManipulating = false
+    private enum Manipulation {
+        case move(start: CGPoint, startTransform: CGAffineTransform)
+        case scale(anchor: CGPoint, startDistance: CGFloat, startTransform: CGAffineTransform)
+        case rotate(center: CGPoint, startAngle: CGFloat, startTransform: CGAffineTransform)
+    }
+    private var manipulation: Manipulation?
     private let selectionPan = UIPanGestureRecognizer()
     private let tapToCommit = UITapGestureRecognizer()
+    private let longPressToPaste = UILongPressGestureRecognizer()
     private let undoButton = UIButton(type: .system)
     private let redoButton = UIButton(type: .system)
     private var undoStack: [[InkStroke]] = []
@@ -132,6 +140,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         overlay.view.frame = view.bounds
         overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(overlay.view)
+        overlay.onAction = { [weak self] action in self?.selectionAction(action) }
 
         // Fingers: a drag that starts on the selection moves it (any other drag scrolls as
         // before); a tap elsewhere puts it down.
@@ -144,6 +153,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         tapToCommit.allowedTouchTypes = fingers
         tapToCommit.addTarget(self, action: #selector(tappedCanvas(_:)))
         scrollView.addGestureRecognizer(tapToCommit)
+        // Finger long-press shows "paste" when something was cut.
+        longPressToPaste.allowedTouchTypes = fingers
+        longPressToPaste.addTarget(self, action: #selector(longPressed(_:)))
+        scrollView.addGestureRecognizer(longPressToPaste)
 
         setUpControls()
         let pencil = UIPencilInteraction()
@@ -183,8 +196,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private func updateOverlay() {
         let t = canvasTransform()
-        overlay.update(lasso: lassoPoints, outline: selection?.shownOutline,
-                       toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) })
+        overlay.update(lasso: lassoPoints, selection: selection,
+                       toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
+                       handleOffset: 30 / max(t.scale, 0.01))
     }
 
     /// Where canvas (0, 0) is in the Metal view and the points per canvas unit, as currently shown
@@ -336,7 +350,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // Window width changed (rotation, Split View): keep the ink on the same spot of the page.
             // Strokes are shared between the current list and the undo/redo snapshots: scale each once.
             var seen = Set<ObjectIdentifier>()
-            let all = inkView.strokes + undoStack.flatMap { $0 } + redoStack.flatMap { $0 } + (eraserSnapshot ?? [])
+            let all = inkView.strokes + undoStack.flatMap { $0 } + redoStack.flatMap { $0 } + (eraserSnapshot ?? []) + clipboard
             for stroke in all where seen.insert(ObjectIdentifier(stroke)).inserted {
                 stroke.scale(by: factor)
             }
@@ -402,22 +416,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
-        // A selection: the Pencil grabs it when touching it, and puts it down when touching elsewhere.
+        // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
+        // touching elsewhere.
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
-            if let selection, selection.contains(first.location, tolerance: touchTolerance) {
-                moveStart = (first.location, selection.offset)
-                pencilMoving = true
+            overlay.hidePaste()
+            if let selection, let handle = selection.hit(first.location, tolerance: touchTolerance, handleOffset: handleOffset) {
+                beginManipulation(handle, at: first.location)
+                pencilManipulating = true
                 return
             }
             if selection != nil { commitSelection() }
         }
-        if pencilMoving {
+        if pencilManipulating {
             switch phase {
             case .move:
-                if let last = samples.last { moveSelection(to: last.location) }
+                if let last = samples.last { updateManipulation(to: last.location) }
             case .up, .cancel:
-                moveStart = nil
-                pencilMoving = false
+                manipulation = nil
+                pencilManipulating = false
             case .down:
                 break
             }
@@ -495,8 +511,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // MARK: - Lasso
 
-    /// Touch slop in canvas units (constant on screen).
-    private var touchTolerance: CGFloat { 16 / scrollView.zoomScale }
+    /// Touch slop and rotation-handle distance in canvas units (constant on screen).
+    private var touchTolerance: CGFloat { 18 / scrollView.zoomScale }
+    private var handleOffset: CGFloat { 30 / scrollView.zoomScale }
 
     private func handleLasso(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         switch phase {
@@ -522,30 +539,59 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let snapshot = inkView.strokes
         let ids = Set(picked.map(ObjectIdentifier.init))
         inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
-        selection = InkSelection(strokes: picked, outline: lasso, snapshot: snapshot)
+        selection = InkSelection(mode: .lasso, strokes: picked, outline: lasso, snapshot: snapshot, isNew: false)
     }
 
-    private func moveSelection(to point: CGPoint) {
-        guard let selection, let moveStart else { return }
-        selection.offset = CGPoint(x: moveStart.offset.x + point.x - moveStart.point.x,
-                                   y: moveStart.offset.y + point.y - moveStart.point.y)
+    private func beginManipulation(_ handle: InkSelection.Handle, at point: CGPoint) {
+        guard let selection else { return }
+        let t = selection.transform
+        switch handle {
+        case .move:
+            manipulation = .move(start: point, startTransform: t)
+        case .corner(let index):
+            let anchor = selection.frameCorners[(index + 2) % 4]
+            let corner = selection.frameCorners[index]
+            manipulation = .scale(anchor: anchor, startDistance: max(hypot(corner.x - anchor.x, corner.y - anchor.y), 0.001),
+                                  startTransform: t)
+        case .rotate:
+            let c = selection.frameCenter
+            manipulation = .rotate(center: c, startAngle: atan2(point.y - c.y, point.x - c.x), startTransform: t)
+        }
+    }
+
+    private func updateManipulation(to point: CGPoint) {
+        guard let selection, let manipulation else { return }
+        func about(_ c: CGPoint, _ m: CGAffineTransform) -> CGAffineTransform {
+            CGAffineTransform(translationX: -c.x, y: -c.y).concatenating(m).concatenating(CGAffineTransform(translationX: c.x, y: c.y))
+        }
+        switch manipulation {
+        case let .move(start, t0):
+            selection.transform = t0.concatenating(CGAffineTransform(translationX: point.x - start.x, y: point.y - start.y))
+        case let .scale(anchor, d0, t0):
+            // Uniform scale from the opposite corner; stroke widths follow (renderer and placing).
+            let s = max(hypot(point.x - anchor.x, point.y - anchor.y) / d0, 0.05)
+            selection.transform = t0.concatenating(about(anchor, CGAffineTransform(scaleX: s, y: s)))
+        case let .rotate(c, a0, t0):
+            let angle = atan2(point.y - c.y, point.x - c.x) - a0
+            selection.transform = t0.concatenating(about(c, CGAffineTransform(rotationAngle: angle)))
+        }
         inkView.selection = selection.render
         updateOverlay()
     }
 
-    /// Put the selection down where it is: the move is baked into the points. Taking the
-    /// selection, moving it and putting it down is one undo step.
+    /// Put the selection down where it is: its transform is baked into points and widths. Taking
+    /// the selection, changing it and putting it down is one undo step.
     private func commitSelection() {
         guard let selection else { return }
-        if selection.isMoved {
+        if selection.isModified {
             pushUndo(selection.snapshot)
             inkView.strokes += selection.placedStrokes()
         } else {
             inkView.strokes = selection.snapshot
         }
         self.selection = nil
-        moveStart = nil
-        pencilMoving = false
+        manipulation = nil
+        pencilManipulating = false
         updateOverlay()
     }
 
@@ -554,9 +600,39 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard let selection else { return }
         inkView.strokes = selection.snapshot
         self.selection = nil
-        moveStart = nil
-        pencilMoving = false
+        manipulation = nil
+        pencilManipulating = false
         updateOverlay()
+    }
+
+    private func selectionAction(_ action: SelectionOverlay.Action) {
+        switch action {
+        case .transform:
+            selection?.mode = .block
+        case .cut:
+            guard let selection else { return }
+            // Keep the strokes as they look now, centred on (0, 0).
+            let placed = selection.placedStrokes()
+            var box = CGRect.null
+            for s in placed { box = box.union(s.bounds) }
+            clipboard = placed.map { $0.transformed(CGAffineTransform(translationX: -box.midX, y: -box.midY)) }
+            if !selection.isNew {
+                pushUndo(selection.snapshot)  // the strokes are already out of the list
+            }
+            self.selection = nil
+        case .paste:
+            overlay.hidePaste()
+            guard let point = pasteCanvasPoint, !clipboard.isEmpty else { return }
+            if selection != nil { commitSelection() }
+            paste(at: point)
+        }
+        updateOverlay()
+    }
+
+    /// Paste the clipboard centred on `point` as a transformable block.
+    private func paste(at point: CGPoint) {
+        let copies = clipboard.map { $0.transformed(CGAffineTransform(translationX: point.x, y: point.y)) }
+        selection = InkSelection(mode: .block, strokes: copies, outline: [], snapshot: inkView.strokes, isNew: true)
     }
 
     // MARK: - Finger gestures for the selection
@@ -565,26 +641,41 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard gestureRecognizer === selectionPan else { return true }
         // Only a drag that starts on the selection moves it; anything else scrolls as before.
         guard let selection else { return false }
-        return selection.contains(gestureRecognizer.location(in: contentView), tolerance: touchTolerance)
+        return selection.hit(gestureRecognizer.location(in: contentView), tolerance: touchTolerance,
+                             handleOffset: handleOffset) != nil
     }
 
     @objc private func selectionPanned(_ pan: UIPanGestureRecognizer) {
         let p = pan.location(in: contentView)
         switch pan.state {
         case .began:
-            if let selection { moveStart = (p, selection.offset) }
+            overlay.hidePaste()
+            if let selection, let handle = selection.hit(p, tolerance: touchTolerance, handleOffset: handleOffset) {
+                beginManipulation(handle, at: p)
+            }
         case .changed:
-            moveSelection(to: p)
+            updateManipulation(to: p)
         default:
-            moveStart = nil
+            manipulation = nil
         }
     }
 
     @objc private func tappedCanvas(_ tap: UITapGestureRecognizer) {
+        overlay.hidePaste()
         guard let selection else { return }
-        if !selection.contains(tap.location(in: contentView), tolerance: touchTolerance) {
+        if selection.hit(tap.location(in: contentView), tolerance: touchTolerance, handleOffset: handleOffset) == nil {
             commitSelection()
         }
+    }
+
+    @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began, !clipboard.isEmpty else { return }
+        pasteCanvasPoint = press.location(in: contentView)
+        overlay.showPaste(at: press.location(in: view))
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        overlay.hidePaste()
     }
 
     // MARK: - Eraser
@@ -681,26 +772,48 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             handle(.up, [.init(location: points.last!, time: Double(points.count) / 240)])
         }
         if defaults.bool(forKey: "FlowNoteDemoLasso") {
-            // Two lasso moves in a row: a second stroke (a straight line under the wave) is drawn,
-            // then the wave is lassoed and moved down-right and put down, then the line is lassoed
-            // and moved down and put down. Both must end up moved, with nothing left behind.
+            // Lasso, cut, paste as a block, scale and rotate it, place it; then a second selection
+            // (a straight line under the wave) is lassoed, moved and placed. Nothing may be left at
+            // the original places.
             let line = (0...200).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 260) }
             handle(.down, [.init(location: line[0], time: 30)])
             handle(.move, line.dropFirst().enumerated().map { .init(location: $1, time: 30 + Double($0 + 1) / 240) })
             handle(.up, [.init(location: line.last!, time: 31)])
 
-            func lassoAndMove(_ rect: CGRect, by delta: CGPoint) {
-                let lasso = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
-                             CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
-                selectStrokes(in: lasso)
-                guard let selection else { return }
-                let start = CGPoint(x: rect.midX, y: rect.midY)
-                moveStart = (start, selection.offset)
-                moveSelection(to: CGPoint(x: start.x + delta.x, y: start.y + delta.y))
-                commitSelection()
+            func lasso(_ rect: CGRect) {
+                selectStrokes(in: [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                                   CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)])
             }
-            lassoAndMove(CGRect(x: page.minX + 200, y: page.minY + 125, width: 280, height: 70), by: CGPoint(x: 120, y: 250))
-            lassoAndMove(CGRect(x: page.minX + 200, y: page.minY + 245, width: 260, height: 30), by: CGPoint(x: 0, y: 330))
+            func drag(_ handle: InkSelection.Handle, from a: CGPoint, to b: CGPoint) {
+                beginManipulation(handle, at: a)
+                updateManipulation(to: b)
+                manipulation = nil
+            }
+            // 1. Lasso the wave and cut it.
+            lasso(CGRect(x: page.minX + 200, y: page.minY + 125, width: 280, height: 70))
+            selectionAction(.cut)
+            // 2. Paste it lower down as a block, scale it up 1.5x from a corner and rotate it 20 degrees.
+            paste(at: CGPoint(x: page.minX + 340, y: page.minY + 480))
+            if let block = selection {
+                let corners = block.frameCorners
+                let anchor = corners[0], corner = corners[2]
+                drag(.corner(2), from: corner,
+                     to: CGPoint(x: anchor.x + (corner.x - anchor.x) * 1.5, y: anchor.y + (corner.y - anchor.y) * 1.5))
+                let c = block.frameCenter
+                let r = block.rotationHandle(offset: handleOffset)
+                let angle = atan2(r.y - c.y, r.x - c.x) + .pi / 9
+                let radius = hypot(r.x - c.x, r.y - c.y)
+                drag(.rotate, from: r, to: CGPoint(x: c.x + cos(angle) * radius, y: c.y + sin(angle) * radius))
+            }
+            if defaults.bool(forKey: "FlowNoteDemoKeepBlock") { return }  // screenshot of the block
+            commitSelection()
+            // 3. A second, separate selection: lasso the line and move it down.
+            lasso(CGRect(x: page.minX + 200, y: page.minY + 245, width: 260, height: 30))
+            if let selection {
+                drag(.move, from: selection.frameCenter,
+                     to: CGPoint(x: selection.frameCenter.x, y: selection.frameCenter.y + 420))
+            }
+            commitSelection()
         }
         if defaults.bool(forKey: "FlowNoteDemoScribble") {
             // A wavy scratch-out across the demo stroke: it must be detected and erase it.
