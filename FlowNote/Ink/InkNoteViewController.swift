@@ -100,6 +100,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
+    /// On: going round a stroke twice or more is a scribble even without touching it.
+    private let turnsToggle = TuningToggle(title: "2周で消す", isOn: true, identifier: "scribbleTurns")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -263,7 +265,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             colorButtons.append(b)
         }
         let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -495,7 +497,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                                          minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
                                                          duration: last.time - strokeStartTime,
                                                          minSwingsPerSecond: CGFloat(speedSlider.value),
-                                                         maxSpacing: CGFloat(densitySlider.value)),
+                                                         maxSpacing: CGFloat(densitySlider.value),
+                                                         scribbleByTurns: turnsToggle.isOn),
                !targets.isEmpty {
                 pushUndo(inkView.strokes)
                 let ids = Set(targets.map(ObjectIdentifier.init))
