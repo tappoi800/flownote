@@ -13,7 +13,9 @@ targets:
   FlowNote:
     type: application
     platform: iOS
-    scheme: {}
+    scheme:
+      testTargets:
+        - FlowNoteUITests
     sources:
       - path: FlowNote
     settings:
@@ -27,4 +29,18 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+  FlowNoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: FlowNoteUITests
+    dependencies:
+      - target: FlowNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tappoi800.flownote.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        TEST_TARGET_NAME: FlowNote
         CODE_SIGN_STYLE: Automatic
