@@ -876,6 +876,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             draw([CGPoint(x: page.minX + 330, y: page.minY + 330), CGPoint(x: page.minX + 332, y: page.minY + 332)], at: 42)
             // An x axis (must stay when a sine curve is drawn over it).
             draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 480) }, at: 44)
+            // A dot between two passes of the scratch-out, never touched by it (must be erased).
+            draw([CGPoint(x: page.minX + 300, y: page.minY + 146), CGPoint(x: page.minX + 301.5, y: page.minY + 147.5)], at: 45)
             // A short stroke just above the scratch-out that it never touches (must stay).
             draw((0...23).map { CGPoint(x: page.minX + 440, y: page.minY + 95 + CGFloat($0)) }, at: 46)
             // A "word" of three short strokes that will only be circled (must stay).
