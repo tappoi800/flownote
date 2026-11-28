@@ -88,7 +88,7 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/1-launch.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          xcrun simctl launch --stdout="$PWD/shots/demo-ink.log" "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
           sleep 10
           assert_running "demo ink"
           xcrun simctl io "$UDID" screenshot shots/2-ink.png

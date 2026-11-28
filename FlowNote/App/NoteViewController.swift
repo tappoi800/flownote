@@ -142,14 +142,13 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "FlowNoteDemoInk") {
             canvasView.drawing = Self.demoDrawing(near: layout.pages.first?.frame ?? .zero)
-            print("FlowNote: demo ink strokes = \(canvasView.drawing.strokes.count)")
         }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1, let first = layout.pages.first?.frame {
             canvasView.zoomScale = fitScale * min(CGFloat(factor), Self.maxZoomFactor)
             syncContent()
             let zoom = canvasView.zoomScale
-            canvasView.contentOffset = CGPoint(x: (first.minX + 40) * zoom, y: (first.minY + 90) * zoom)
+            canvasView.contentOffset = CGPoint(x: (first.minX + 195) * zoom, y: (first.minY + 150) * zoom)
         }
     }
 
@@ -166,16 +165,16 @@ final class NoteViewController: UIViewController, PKCanvasViewDelegate {
             }
             return PKStroke(ink: PKInk(.pen, color: color), path: PKStrokePath(controlPoints: strokePoints, creationDate: Date()))
         }
-        let spiral = (0..<240).map { i -> CGPoint in
-            let t = CGFloat(i) / 20
-            return CGPoint(x: 60 + cos(t) * t * 4, y: 60 + sin(t) * t * 4)
-        }
-        let wave = (0..<200).map { i -> CGPoint in
+        // Points about 1 pt apart, like real Pencil input.
+        let redWave = (0..<200).map { i -> CGPoint in
             CGPoint(x: 140 + CGFloat(i), y: 60 + sin(CGFloat(i) / 8) * 18)
         }
+        let blueWave = (0..<200).map { i -> CGPoint in
+            CGPoint(x: 140 + CGFloat(i), y: 110 + sin(CGFloat(i) / 5) * 10)
+        }
         return PKDrawing(strokes: [
-            stroke(spiral, color: .systemBlue, width: 1.5),
-            stroke(wave, color: .systemRed, width: 2.5),
+            stroke(redWave, color: .systemRed, width: 2.5),
+            stroke(blueWave, color: .systemBlue, width: 1),
         ])
     }
 }
