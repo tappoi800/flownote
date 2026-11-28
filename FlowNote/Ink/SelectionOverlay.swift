@@ -23,7 +23,7 @@ final class PassthroughView: UIView {
 /// menu and the paste button. Positions are recomputed every frame from canvas units with the
 /// same transform the Metal renderer uses. Only the menu and paste buttons take touches.
 final class SelectionOverlay {
-    enum Action { case transform, cut, paste }
+    enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, delete, paste }
 
     let view = PassthroughView()
     var onAction: ((Action) -> Void)?
@@ -33,6 +33,7 @@ final class SelectionOverlay {
     private let handlesLayer = CAShapeLayer()
     private let rotateIcon = UIImageView(image: UIImage(systemName: "arrow.clockwise.circle.fill"))
     private let menu = UIStackView()
+    private let colorRow = UIStackView()
     private var menuPanel = UIView()  // replaced in init
     private let pasteButton = UIButton(type: .system)
     private var menuMode: InkSelection.Mode?
@@ -62,7 +63,24 @@ final class SelectionOverlay {
 
         menu.axis = .horizontal
         menu.spacing = 2
-        menuPanel = makePanel([menu], axis: .horizontal)
+        colorRow.axis = .horizontal
+        colorRow.spacing = 12
+        colorRow.isHidden = true
+        for color in InkColors.all {
+            let b = UIButton(type: .system)
+            b.backgroundColor = color.ui
+            b.layer.cornerRadius = 13
+            b.accessibilityLabel = color.name
+            b.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            b.addAction(UIAction { [weak self] _ in self?.onAction?(.color(color.rgb)) }, for: .touchUpInside)
+            colorRow.addArrangedSubview(b)
+        }
+        let column = UIStackView(arrangedSubviews: [menu, colorRow])
+        column.axis = .vertical
+        column.spacing = 6
+        column.alignment = .center
+        menuPanel = makePanel([column], axis: .vertical)
         menuPanel.translatesAutoresizingMaskIntoConstraints = true  // positioned by frame
         menuPanel.isHidden = true
         view.addSubview(menuPanel)
@@ -81,14 +99,23 @@ final class SelectionOverlay {
 
     private func rebuildMenu(for mode: InkSelection.Mode) {
         menu.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let items: [(String, Action)] = mode == .lasso ? [("変形", .transform), ("カット", .cut)] : [("カット", .cut)]
+        colorRow.isHidden = true
+        let items: [(String, Action?)] = mode == .lasso
+            ? [("色", nil), ("変形", .transform), ("カット", .cut), ("複製", .duplicate), ("削除", .delete)]
+            : [("カット", .cut), ("コピー", .copy), ("複製", .duplicate), ("削除", .delete)]
         for (title, action) in items {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
             b.accessibilityIdentifier = "menu-\(title)"
             b.widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
-            b.addAction(UIAction { [weak self] _ in self?.onAction?(action) }, for: .touchUpInside)
+            b.addAction(UIAction { [weak self] _ in
+                if let action {
+                    self?.onAction?(action)
+                } else {
+                    self?.colorRow.isHidden.toggle()  // "色" shows the colour choices
+                }
+            }, for: .touchUpInside)
             menu.addArrangedSubview(b)
         }
         menuMode = mode

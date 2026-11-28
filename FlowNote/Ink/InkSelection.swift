@@ -1,12 +1,13 @@
 import CoreGraphics
+import simd
 
 /// A lasso selection (Goodnotes-style), built on one general transform.
 ///
 /// - `.lasso` (state A): made by circling strokes. Shown as the dashed lasso outline; can only be
-///   moved. Menu: transform, cut.
-/// - `.block` (state B): reached via "transform" or paste. Shown with a rectangular frame, corner
+///   moved. Menu: colour, transform, cut, duplicate, delete.
+/// - `.block` (state B): reached via "transform", paste or duplicate. Shown with a rectangular frame, corner
 ///   handles (uniform scale from the opposite corner; stroke widths scale too) and a rotation
-///   handle. Menu: cut.
+///   handle. Menu: cut, copy, duplicate, delete.
 ///
 /// The selected strokes are taken out of the committed list while selected (so the eraser and
 /// scribble-erase cannot touch them) and drawn by the renderer with `transform`. Placing bakes the
@@ -26,12 +27,15 @@ final class InkSelection {
 
     var mode: Mode
     /// Selected strokes in their original coordinates.
-    let strokes: [InkStroke]
+    private(set) var strokes: [InkStroke]
+    /// Bumped when the strokes change (recolouring), so the renderer re-uploads them.
+    private var revision = 0
+    private(set) var colorChanged = false
     /// The lasso outline in original coordinates (empty for pasted selections).
     let outline: [CGPoint]
     /// The full stroke list before the selection was taken (for undo / cancel).
     let snapshot: [InkStroke]
-    /// True for pasted selections (their strokes are not in `snapshot`).
+    /// True for pasted / duplicated selections (their strokes are not in `snapshot`).
     let isNew: Bool
     /// Applied on top of the original coordinates.
     var transform: CGAffineTransform = .identity
@@ -46,10 +50,17 @@ final class InkSelection {
         self.isNew = isNew
     }
 
-    var isModified: Bool { isNew || transform != .identity }
+    var isModified: Bool { isNew || colorChanged || transform != .identity }
 
     var render: SelectionRender {
-        SelectionRender(strokes: strokes, transform: transform, version: id)
+        // Unique per selection and per change of its strokes.
+        SelectionRender(strokes: strokes, transform: transform, version: id * 10_000 + revision)
+    }
+
+    func recolor(_ color: SIMD3<Float>) {
+        strokes = strokes.map { $0.transformed(.identity, color: color) }
+        colorChanged = true
+        revision += 1
     }
 
     /// The strokes as they should be put back (transform baked into points and widths).
