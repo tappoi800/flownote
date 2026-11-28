@@ -63,7 +63,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // Tuning (page units: 1000 = width of the widest page)
     private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 2, identifier: "penWidth")
-    private let scribbleSlider = TuningSlider(title: "ゴシゴシ判定", range: 1.5...4, value: 1.85, format: "%.2f", identifier: "scribble")
+    private let crossingsSlider = TuningSlider(title: "ゴシゴシ交差", range: 3...15, value: 6, format: "%.0f", identifier: "scribbleCrossings")
+    private let scribbleSlider = TuningSlider(title: "ゴシゴシ重なり", range: 1.5...4, value: 2.3, format: "%.2f", identifier: "scribble")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "範囲内の割合", range: 0.3...1, value: 0.6, format: "%.2f", identifier: "scribbleArea")
@@ -188,7 +189,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateHistoryButtons()
 
         let toolbar = makePanel([toolSwitch, undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, scribbleSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, crossingsSlider, scribbleSlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -365,7 +366,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             inkView.prediction = []
             inkView.live = nil
             let cell = Self.scribbleCell * canvasUnitsPerPageUnit
-            if InkGeometry.isScribble(stroke, threshold: CGFloat(scribbleSlider.value), cell: cell) {
+            if InkGeometry.isScribble(stroke, minCrossings: Int(crossingsSlider.value.rounded()),
+                                      minPasses: CGFloat(scribbleSlider.value), cell: cell) {
                 // A scribble: erase the scribble itself, every stroke it touches, and every stroke
                 // that lies mostly inside the scribbled area (its convex hull, widened by half the
                 // pen width), so small untouched strokes of a character go too.

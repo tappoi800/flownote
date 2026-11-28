@@ -156,6 +156,47 @@ enum InkGeometry {
         return cells >= 4 && passes >= threshold
     }
 
+    /// How many times the stroke crosses itself. Loops that drift a little at each turn (a common
+    /// way of scribbling) cross each other many times: 3 loops about 6-7, 4 loops about 12. The
+    /// loop of 「あ」, a circle drawn twice or cursive "llll" cross only about 4 times.
+    static func selfIntersections(_ points: [CGPoint], step: CGFloat) -> Int {
+        // Resample to about `step` spacing so jitter does not add tiny crossings.
+        var path: [CGPoint] = []
+        for p in resample(points, step: step / 2) where path.last.map({ hypot(p.x - $0.x, p.y - $0.y) >= step }) ?? true {
+            path.append(p)
+        }
+        guard path.count >= 4 else { return 0 }
+        func side(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> CGFloat {
+            (c.y - a.y) * (b.x - a.x) - (b.y - a.y) * (c.x - a.x)
+        }
+        var count = 0
+        let n = path.count - 1
+        for i in 0..<n {
+            let a = path[i], b = path[i + 1]
+            let minX = min(a.x, b.x), maxX = max(a.x, b.x), minY = min(a.y, b.y), maxY = max(a.y, b.y)
+            // Skip neighbouring segments, which always touch.
+            var j = i + 3
+            while j < n {
+                let c = path[j], d = path[j + 1]
+                if max(c.x, d.x) >= minX, min(c.x, d.x) <= maxX, max(c.y, d.y) >= minY, min(c.y, d.y) <= maxY,
+                   (side(a, b, c) > 0) != (side(a, b, d) > 0),
+                   (side(c, d, a) > 0) != (side(c, d, b) > 0) {
+                    count += 1
+                }
+                j += 1
+            }
+        }
+        return count
+    }
+
+    /// A scribble either crosses itself at least `minCrossings` times (drifting loops) or passes
+    /// over the same spots at least `minPasses` times on average (back and forth on one place).
+    static func isScribble(_ stroke: InkStroke, minCrossings: Int, minPasses: CGFloat, cell: CGFloat) -> Bool {
+        guard length(stroke.points) > cell * 6 else { return false }
+        if selfIntersections(stroke.points, step: cell * 3 / 8) >= minCrossings { return true }
+        return isScribble(stroke, threshold: minPasses, cell: cell)
+    }
+
     // MARK: - Scribbled area
 
     /// Convex hull (counter-clockwise, Andrew's monotone chain).
