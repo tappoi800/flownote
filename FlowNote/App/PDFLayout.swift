@@ -27,14 +27,16 @@ struct PDFLayout {
             sizes.append((ref, size))
         }
 
-        let maxWidth = sizes.map(\.1.width).max() ?? 612
+        // Whole-point content width and page origins, so that at the zoom levels the view
+        // controller picks, page edges land on device pixels.
+        let maxWidth = (sizes.map(\.1.width).max() ?? 612).rounded(.up)
         let contentWidth = maxWidth + Self.margin * 2
         var y = Self.margin
         var pages: [Page] = []
         for (ref, size) in sizes {
-            let x = (contentWidth - size.width) / 2
+            let x = ((contentWidth - size.width) / 2).rounded()
             pages.append(Page(ref: ref, frame: CGRect(x: x, y: y, width: size.width, height: size.height)))
-            y += size.height + Self.gap
+            y = (y + size.height + Self.gap).rounded(.up)
         }
         self.pages = pages
         self.contentSize = CGSize(width: contentWidth, height: max(y - Self.gap + Self.margin, Self.margin * 2))
