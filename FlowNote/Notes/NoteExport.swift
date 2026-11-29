@@ -57,7 +57,7 @@ enum NoteExport {
     /// The note package as one zip file (`<title>.flownotez` content).
     static func archive(_ package: URL) throws -> Data {
         let fm = FileManager.default
-        let top = package.lastPathComponent
+        let top = NoteFormat.archiveFolder
         var entries: [(String, Data)] = []
         guard let walker = fm.enumerator(at: package, includingPropertiesForKeys: [.isDirectoryKey]) else {
             throw NoteFileError.io("ノートを読めません")

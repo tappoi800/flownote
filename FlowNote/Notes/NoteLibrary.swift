@@ -194,7 +194,8 @@ final class NoteLibrary {
         guard let top = files.first?.split(separator: "/").first.map(String.init) else { throw NoteFileError.notANote }
         let package = temporary.appendingPathComponent(top)
         var toc = try NoteFileStore.readTOC(at: package)
-        var title = package.deletingPathExtension().lastPathComponent
+        // The name: the title kept in the note (the folder inside the zip has a fixed ASCII name).
+        var title = toc.title.trimmingCharacters(in: .whitespaces)
         if title.isEmpty { title = name }
         if list().contains(where: { $0.id == toc.id }) {
             toc.id = UUID()
