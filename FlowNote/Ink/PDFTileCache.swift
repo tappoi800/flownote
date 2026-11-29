@@ -42,6 +42,21 @@ final class PDFTileCache {
         self.device = device
     }
 
+    /// Pages were inserted, moved or removed (sizes unchanged): tiles of pages that stay are kept
+    /// under their new index (`pageMap`: old index -> new index); nothing is drawn again.
+    func update(layout: PDFLayout, pageMap: [Int: Int]) {
+        self.layout = layout
+        generation += 1  // a tile being drawn for an old index is dropped
+        inFlight = nil
+        var kept: [Key: (texture: MTLTexture, lastUsed: Int)] = [:]
+        for (key, tile) in tiles {
+            guard let page = pageMap[key.page] else { continue }
+            kept[Key(page: page, level: key.level, x: key.x, y: key.y)] = tile
+        }
+        tiles = kept
+        wanted.removeAll()
+    }
+
     func reset(layout: PDFLayout) {
         self.layout = layout
         generation += 1

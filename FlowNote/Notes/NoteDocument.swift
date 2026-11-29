@@ -76,6 +76,8 @@ final class NoteDocument: NSObject {
     private var pdfs: [UUID: CGPDFDocument] = [:]
     /// Attachments added since the last save (written by the next save, kept here until then).
     private var pendingAttachments: [UUID: Data] = [:]
+    /// Which first page (and ink revision) the saved cover shows.
+    private var thumbnailKey = ""
 
     convenience init(url: URL) throws {
         try self.init(url: url, toc: NoteFileStore.readTOC(at: url))
@@ -96,6 +98,27 @@ final class NoteDocument: NSObject {
            let header = try? JSONDecoder().decode(VersionHeader.self, from: data),
            header.formatVersion < NoteFormat.currentVersion {
             tocDirty = true
+        }
+        // Attachments and templates no page uses (kept for undo before the note was closed) go.
+        pruneUnused()
+        // Notes from version 1 have no hash on their attachments: computed in the background.
+        let missing = toc.attachments.filter { $0.sha256 == nil }
+        if !missing.isEmpty {
+            let base = url
+            Self.saveQueue.async { [weak self] in
+                var hashes: [UUID: String] = [:]
+                for entry in missing {
+                    if let data = try? Data(contentsOf: base.appendingPathComponent(entry.file)) { hashes[entry.id] = Self.sha256(data) }
+                }
+                DispatchQueue.main.async {
+                    guard let self, !hashes.isEmpty else { return }
+                    for index in self.toc.attachments.indices {
+                        if let hash = hashes[self.toc.attachments[index].id] { self.toc.attachments[index].sha256 = hash }
+                    }
+                    self.tocDirty = true
+                    self.scheduleSave()
+                }
+            }
         }
         // Leftovers of an interrupted save.
         let snapshot = toc
@@ -178,6 +201,22 @@ final class NoteDocument: NSObject {
             guard let template = toc.template(background.template), let attachment = template.attachment else { return nil }
             return pdf(attachment)?.page(at: (template.page ?? 0) + 1)
         }
+    }
+
+    /// Where the page's PDF comes from (for drawing it on another thread).
+    private func pdfSource(_ index: Int) -> (url: URL, data: Data?, page: Int)? {
+        let background = toc.pages[index].background
+        var attachment: UUID?
+        var number = 0
+        if background.kind == .pdf {
+            attachment = background.attachment
+            number = background.page ?? 0
+        } else if let template = toc.template(background.template), template.attachment != nil {
+            attachment = template.attachment
+            number = template.page ?? 0
+        }
+        guard let attachment, let entry = toc.attachments.first(where: { $0.id == attachment }) else { return nil }
+        return (url.appendingPathComponent(entry.file), pendingAttachments[attachment], number)
     }
 
     /// Drawn paper of the page (template pages), if any.
@@ -346,6 +385,12 @@ final class NoteDocument: NSObject {
         }
     }
 
+    /// A new page like page `index` (same size) with the template `template`, ready to insert.
+    func preparePage(template: NoteTemplate, like index: Int) -> NotePage {
+        let model = toc.pages[min(max(index, 0), toc.pages.count - 1)]
+        return NotePage(id: UUID(), width: model.width, height: model.height, background: .template(adopt(template)), ink: nil)
+    }
+
     /// A new page with the template `template` and the given size.
     func insertPage(template: NoteTemplate, size: CGSize, at index: Int) {
         let id = adopt(template)
@@ -487,13 +532,32 @@ final class NoteDocument: NSObject {
             .union(self.toc.templates.filter { historyTemplates.contains($0.id) }.compactMap(\.attachment))
         toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
         let attachments = toc.attachments.compactMap { entry in pendingAttachments[entry.id].map { (entry.file, $0) } }
-        var thumbnail: Data?
-        if !toc.pages.isEmpty, dirty.contains(toc.pages[0].id) || tocDirty || !FileManager.default.fileExists(
-            atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path) {
-            thumbnail = NoteThumbnail.render(page: toc.pages[0], paper: paper(0), pdf: pdfPage(0), fitPDF: fitsPDF(0),
-                                             ink: ink(0), unitWidth: toc.unitWidth)
+        // The cover is drawn again only when the first page (or its ink) changed, and off the
+        // main thread: with the save, from its own copy of the PDF.
+        var makeThumbnail: (() -> Data?)?
+        if let first = toc.pages.first {
+            let key = "\(first.id.uuidString)-\(revisions[first.id] ?? 0)-\(first.background.template?.uuidString ?? "")"
+            let exists = FileManager.default.fileExists(atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path)
+            if key != thumbnailKey || !exists || (InkNoteViewController.legacyPageAdd && tocDirty) {
+                thumbnailKey = key
+                let ink = self.ink(0), paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
+                let pdfSource = pdfSource(0)
+                makeThumbnail = {
+                    let pdf = pdfSource.flatMap { source -> CGPDFPage? in
+                        let document: CGPDFDocument?
+                        switch source.data {
+                        case .some(let data): document = CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+                        case .none: document = CGPDFDocument(source.url as CFURL)
+                        }
+                        return document?.page(at: source.page + 1)
+                    }
+                    return NoteThumbnail.render(page: first, paper: paper, pdf: pdf, fitPDF: fit, ink: ink, unitWidth: unitWidth)
+                }
+            }
         }
-        return (NoteFileStore.Snapshot(toc: toc, pages: pages, attachments: attachments, thumbnail: thumbnail), written)
+        var snapshot = NoteFileStore.Snapshot(toc: toc, pages: pages, attachments: attachments, thumbnail: nil)
+        snapshot.makeThumbnail = makeThumbnail
+        return (snapshot, written)
     }
 
     private func finishSave(_ snapshot: NoteFileStore.Snapshot, written: [UUID: Int], error: Error?) {
@@ -519,7 +583,11 @@ final class NoteDocument: NSObject {
             saveAgain = true
             return
         }
-        let (snapshot, written) = makeSnapshot()
+        var (snapshot, written) = OpenTimings.measure("add: autosave, main-thread part") { makeSnapshot() }
+        if InkNoteViewController.legacyPageAdd, tocDirty, let make = snapshot.makeThumbnail {
+            // The old behaviour: the cover drawn on the main thread at every save of a changed list.
+            snapshot.thumbnail = OpenTimings.measure("add: autosave, cover drawn on the main thread (old)") { make() }
+        }
         let target = url
         saveInFlight = true
         // Finish writing even if the app goes to the background right now.
@@ -543,6 +611,30 @@ final class NoteDocument: NSObject {
                 }
             }
         }
+    }
+
+    /// Drops attachments and templates that no page uses (and no undo step can bring back).
+    private func pruneUnused() {
+        let historyPages = (undoStack + redoStack).compactMap(\.structure).flatMap { $0.before + $0.after }
+        let pages = toc.pages + historyPages
+        let templates = Set(pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
+        let keptTemplates = toc.templates.filter { templates.contains($0.id) }
+        let attachments = Set(pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union(keptTemplates.compactMap(\.attachment))
+        let keptAttachments = toc.attachments.filter { attachments.contains($0.id) }
+        if keptTemplates.count != toc.templates.count || keptAttachments.count != toc.attachments.count {
+            toc.templates = keptTemplates
+            toc.attachments = keptAttachments
+            tocDirty = true
+        }
+    }
+
+    /// The note is closing: the undo history goes, and with it what was kept only for undo.
+    func closeHistory() {
+        undoStack.removeAll()
+        redoStack.removeAll()
+        pruneUnused()
+        if tocDirty { scheduleSave() }
     }
 
     /// Saves on the calling (main) thread and waits; for tests, export and before a note is closed.

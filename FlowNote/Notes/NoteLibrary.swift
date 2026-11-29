@@ -266,6 +266,7 @@ final class NoteLibrary {
         if entry.users > 1 {
             openNotes[document.id] = (entry.document, entry.users - 1)
         } else {
+            document.closeHistory()
             document.save()
             document.stopPresenting()
             openNotes[document.id] = nil

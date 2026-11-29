@@ -166,6 +166,7 @@ extension RootViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 recorder.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    OpenTimings.reset()
                     recorder.mark()
                     if actions[i] == "menu" {
                         editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
@@ -176,6 +177,7 @@ extension RootViewController {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         var row = recorder.stop()
                         row["action"] = actions[i]
+                        row["mainThread"] = OpenTimings.snapshot.filter { $0.key.hasPrefix("add:") }.mapValues { $0 * 1000 }
                         results.append(row)
                         step(i + 1)
                     }
