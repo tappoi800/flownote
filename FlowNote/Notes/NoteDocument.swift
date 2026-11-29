@@ -90,20 +90,24 @@ final class NoteDocument: NSObject {
         // Leftovers of an interrupted save.
         let snapshot = toc
         Self.saveQueue.async { NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot) }
-        NSFileCoordinator.addFilePresenter(self)
+        // Registering with the file coordination service waits on it: done off the main thread so
+        // opening a note does not.
+        Self.presenterQueue.async { NSFileCoordinator.addFilePresenter(self) }
     }
 
     deinit {
-        stopPresenting()
+        // The registration block held this object until it ran, so it has run by now.
+        if presenting { Self.presenterQueue.sync { NSFileCoordinator.removeFilePresenter(self) } }
     }
 
+    private static let presenterQueue = DispatchQueue(label: "flownote.presenters", qos: .utility)
     private var presenting = true
 
-    /// The note is closed: stop following the file (keeps coordinated reads of it fast).
+    /// The note is closed: stop following the file.
     func stopPresenting() {
         guard presenting else { return }
         presenting = false
-        NSFileCoordinator.removeFilePresenter(self)
+        Self.presenterQueue.async { NSFileCoordinator.removeFilePresenter(self) }
     }
 
     private struct VersionHeader: Decodable { var formatVersion: Int }
