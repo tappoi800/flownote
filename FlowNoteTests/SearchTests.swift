@@ -142,9 +142,10 @@ final class SearchTests: XCTestCase {
     // MARK: - Speed, and the main thread stays free
 
     func testHundredPagesIndexTimeAndSearchSpeed() throws {
-        let pdf = Self.textPDF((1...100).map { n in
-            (n % 3 == 0 ? Self.slide : n % 2 == 0 ? Self.landscape : Self.a4),
-            (1...12).map { "第\(n)ページ \($0)行目 Lecture note text number \(n * 100 + $0) 日本語の文章です" })
+        let pdf = Self.textPDF((1...100).map { n -> (CGSize, [String]) in
+            let size = n % 3 == 0 ? Self.slide : n % 2 == 0 ? Self.landscape : Self.a4
+            let lines = (1...12).map { "第\(n)ページ \($0)行目 Lecture note text number \(n * 100 + $0) 日本語の文章です" }
+            return (size, lines)
         })
         let url = try library.create(title: "100ページ", pdf: pdf)
         var start = CACurrentMediaTime()
