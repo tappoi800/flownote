@@ -57,16 +57,19 @@ final class FrameHUD: NSObject {
 
     /// The editor reports each Metal draw (milliseconds).
     func noteDraw(_ ms: Double) {
-        if current != nil { current?.draw = max(current?.draw ?? 0, ms) }
+        guard var event = current else { return }
+        event.draw = max(event.draw, ms)
+        current = event
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         if link.targetTimestamp > link.timestamp { frameTime = link.targetTimestamp - link.timestamp }
         defer { last = link.timestamp }
-        guard current != nil, last > 0 else { return }
+        guard var event = current, last > 0 else { return }
         let gap = link.timestamp - last
-        current?.longest = max(current?.longest ?? 0, gap)
-        if gap > frameTime * 1.5 { current?.dropped += Int((gap / frameTime).rounded()) - 1 }
-        if let end = current?.end, CACurrentMediaTime() >= end { self.end() }
+        event.longest = max(event.longest, gap)
+        if gap > frameTime * 1.5 { event.dropped += Int((gap / frameTime).rounded()) - 1 }
+        current = event
+        if let end = event.end, CACurrentMediaTime() >= end { self.end() }
     }
 }
