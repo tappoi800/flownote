@@ -120,9 +120,12 @@ final class NoteDocument: NSObject {
                 }
             }
         }
-        // Leftovers of an interrupted save.
+        // Leftovers of an interrupted save; PDFs set aside more than 7 days ago go for good.
         let snapshot = toc
-        Self.saveQueue.async { NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot) }
+        Self.saveQueue.async {
+            NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot)
+            NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400)
+        }
         // Registering with the file coordination service waits on it: done off the main thread so
         // opening a note does not.
         Self.presenterQueue.async {
@@ -232,6 +235,44 @@ final class NoteDocument: NSObject {
     }
 
     // MARK: - Ink
+
+    /// The page's ink if it is in memory (or the page has none); nil when it must be read first.
+    func cachedInk(_ index: Int) -> [PageStroke]? {
+        let page = toc.pages[index]
+        if let cached = cache[page.id] { return cached }
+        return page.ink == nil ? [] : nil
+    }
+
+    private static let inkLoadQueue = DispatchQueue(label: "flownote.ink-load", qos: .userInitiated)
+
+    /// Tests: waits until every background ink read has finished.
+    static func waitForInkLoads() { inkLoadQueue.sync {} }
+    private var loading = Set<UUID>()
+
+    /// Reads and decodes the page's ink on a background queue; `done` runs on the main queue
+    /// once it is in memory (right away when it already is).
+    func loadInk(_ index: Int, done: @escaping () -> Void) {
+        let page = toc.pages[index]
+        guard cache[page.id] == nil, let file = page.ink else {
+            if cache[page.id] == nil { cache[page.id] = [] }
+            return done()
+        }
+        guard loading.insert(page.id).inserted else { return }
+        let base = url
+        FrameLog.shared.mark("線の読み込み開始 p\(index + 1)（裏）")
+        Self.inkLoadQueue.async { [weak self] in
+            let strokes = (try? NoteFileStore.readInk(at: base, file: file)) ?? []
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loading.remove(page.id)
+                if self.cache[page.id] == nil, self.toc.pages.contains(where: { $0.id == page.id && $0.ink == file }) {
+                    self.cache[page.id] = strokes
+                }
+                FrameLog.shared.mark("線の読み込み完了（裏） \(strokes.count)本")
+                done()
+            }
+        }
+    }
 
     /// The ink of page `index` (read from disk the first time).
     func ink(_ index: Int) -> [PageStroke] {
@@ -453,10 +494,17 @@ final class NoteDocument: NSObject {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Stores a PDF in the note once (the same PDF again gives the same attachment).
+    /// Stores a PDF in the note once (the same PDF again gives the same attachment; one that was
+    /// set aside as unused within the last 7 days is taken back).
     func attach(pdf data: Data) -> UUID {
         let hash = Self.sha256(data)
         if let existing = toc.attachments.first(where: { $0.sha256 == hash }) { return existing.id }
+        let base = url
+        if let restored = Self.saveQueue.sync(execute: { NoteFileStore.restoreUnused(sha256: hash, in: base) }) {
+            toc.attachments.append(restored)
+            touch()
+            return restored.id
+        }
         let id = UUID()
         toc.attachments.append(NoteAttachment(id: id, file: NoteFormat.attachmentFile(id), sha256: hash))
         pendingAttachments[id] = data
@@ -538,7 +586,7 @@ final class NoteDocument: NSObject {
         if let first = toc.pages.first {
             let key = "\(first.id.uuidString)-\(revisions[first.id] ?? 0)-\(first.background.template?.uuidString ?? "")"
             let exists = FileManager.default.fileExists(atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path)
-            if key != thumbnailKey || !exists || (InkNoteViewController.legacyPageAdd && tocDirty) {
+            if key != thumbnailKey || !exists {
                 thumbnailKey = key
                 let ink = self.ink(0), paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
                 let pdfSource = pdfSource(0)
@@ -583,11 +631,9 @@ final class NoteDocument: NSObject {
             saveAgain = true
             return
         }
-        var (snapshot, written) = OpenTimings.measure("add: autosave, main-thread part") { makeSnapshot() }
-        if InkNoteViewController.legacyPageAdd, tocDirty, let make = snapshot.makeThumbnail {
-            // The old behaviour: the cover drawn on the main thread at every save of a changed list.
-            snapshot.thumbnail = OpenTimings.measure("add: autosave, cover drawn on the main thread (old)") { make() }
-        }
+        let start = CACurrentMediaTime()
+        let (snapshot, written) = makeSnapshot()
+        FrameLog.shared.mark(String(format: "自動保存（メインスレッドの部分 %.1fms、書き込みは裏）", (CACurrentMediaTime() - start) * 1000))
         let target = url
         saveInFlight = true
         // Finish writing even if the app goes to the background right now.

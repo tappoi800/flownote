@@ -67,6 +67,7 @@ enum NoteExport {
             let isDirectory = (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard !isDirectory, !file.lastPathComponent.contains(".tmp-") else { continue }
             let relative = String(file.standardizedFileURL.path.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !relative.hasPrefix(NoteFileStore.unusedDirectory + "/") else { continue }  // set-aside PDFs stay home
             entries.append(("\(top)/\(relative)", try Data(contentsOf: file)))
         }
         entries.sort { $0.0 < $1.0 }

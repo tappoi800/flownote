@@ -89,4 +89,19 @@ final class InkScene {
         version &+= 1
         onChange?()
     }
+
+    /// These strokes were edited in place (moved with their page): only they are sent to the GPU again.
+    private(set) var editedStrokes = Set<ObjectIdentifier>()
+
+    func strokesEditedInPlace(_ strokes: [InkStroke]) {
+        guard !strokes.isEmpty else { return }
+        editedStrokes.formUnion(strokes.map(ObjectIdentifier.init))
+        version &+= 1
+        onChange?()
+    }
+
+    func takeEditedStrokes() -> Set<ObjectIdentifier> {
+        defer { editedStrokes.removeAll() }
+        return editedStrokes
+    }
 }

@@ -296,6 +296,7 @@ final class NoteStorageTests: XCTestCase {
         for page in [10, 50, 99, 0, 73, 25, 98, 1, 60, 40] {
             start = CACurrentMediaTime()
             editor.showPage(page)
+            editor.settleForTesting()  // background reads and the per-frame steps, all done
             jumps.append(CACurrentMediaTime() - start)
             XCTAssertTrue(editor.loadedPages.contains(page))
             XCTAssertLessThanOrEqual(editor.loadedPages.count, 1 + 2 * (InkNoteViewController.keepPages + 2))
