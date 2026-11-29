@@ -1,0 +1,81 @@
+import CoreGraphics
+import Foundation
+
+/// Searching notes with the index (never reads PDFs at search time).
+///
+/// A hit names the note page by its id, not its number, so page operations (insert, move,
+/// delete) never make a result point at the wrong page: the number is looked up when shown.
+enum NoteSearch {
+    struct Hit: Equatable {
+        var noteID: UUID
+        var pageID: UUID
+        /// The page's number when the search ran (look it up again by `pageID` before use).
+        var pageIndex: Int
+        /// The matching text with a little around it.
+        var snippet: String
+        /// Where to highlight: page points, top-left origin.
+        var rects: [CGRect]
+        var source: String
+    }
+
+    struct NoteResult {
+        var url: URL
+        var noteID: UUID
+        var title: String
+        var titleMatches: Bool
+        var hits: [Hit]
+    }
+
+    /// Hits in one note, in page order (several per page possible).
+    static func search(_ query: String, toc: NoteTOC) -> [Hit] {
+        let key = SearchIndex.normalize(query)
+        guard !key.isEmpty else { return [] }
+        var indexes: [UUID: SearchIndex.File] = [:]
+        for attachment in toc.attachments {
+            if let sha = attachment.sha256, let file = SearchIndex.load(sha) { indexes[attachment.id] = file }
+        }
+        var hits: [Hit] = []
+        for (index, page) in toc.pages.enumerated() {
+            guard page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
+                  let file = indexes[attachment], number < file.pages.count else { continue }
+            hits += matches(key, in: file.pages[number].lines, noteID: toc.id, pageID: page.id, pageIndex: index)
+            // (Handwriting text, when it exists, will be matched here too, from its own index keyed by page id.)
+        }
+        return hits
+    }
+
+    /// Matches within lines and across line breaks (the lines of a page joined without breaks).
+    private static func matches(_ key: String, in lines: [SearchIndex.Line], noteID: UUID, pageID: UUID, pageIndex: Int) -> [Hit] {
+        var joined = ""
+        var bounds: [(start: String.Index, end: String.Index)] = []
+        for line in lines {
+            let start = joined.endIndex
+            joined += line.key
+            bounds.append((start, joined.endIndex))
+        }
+        var hits: [Hit] = []
+        var from = joined.startIndex
+        while from < joined.endIndex, let range = joined.range(of: key, options: [], range: from..<joined.endIndex) {
+            let touched = bounds.indices.filter { bounds[$0].start < range.upperBound && range.lowerBound < bounds[$0].end }
+            let text = touched.map { lines[$0].text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: " ")
+            hits.append(Hit(noteID: noteID, pageID: pageID, pageIndex: pageIndex, snippet: String(text.prefix(80)),
+                            rects: touched.map { lines[$0].rect }, source: touched.first.map { lines[$0].source } ?? "pdf"))
+            from = range.upperBound
+        }
+        return hits
+    }
+
+    /// Every note in the library: by name and by content.
+    static func searchLibrary(_ query: String, library: NoteLibrary) -> [NoteResult] {
+        let key = SearchIndex.normalize(query)
+        guard !key.isEmpty else { return [] }
+        return library.list().compactMap { entry -> NoteResult? in
+            let toc = library.openDocument(entry.id)?.toc ?? (try? NoteFileStore.readTOC(at: entry.url))
+            guard let toc else { return nil }
+            let titleMatches = SearchIndex.normalize(entry.title).contains(key)
+            let hits = search(query, toc: toc)
+            guard titleMatches || !hits.isEmpty else { return nil }
+            return NoteResult(url: entry.url, noteID: toc.id, title: entry.title, titleMatches: titleMatches, hits: hits)
+        }
+    }
+}

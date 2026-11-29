@@ -48,7 +48,7 @@ final class RootViewController: UIViewController {
                         "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo"]
         isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
-            || defaults.bool(forKey: "FlowNoteAddPageTiming")
+            || defaults.bool(forKey: "FlowNoteAddPageTiming") || defaults.bool(forKey: "FlowNoteSearchTiming")
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -85,6 +85,9 @@ final class RootViewController: UIViewController {
             } else if defaults.bool(forKey: "FlowNoteAddPageTiming") {
                 select(nil)
                 runAddPageTiming()
+            } else if defaults.bool(forKey: "FlowNoteSearchTiming") {
+                select(nil)
+                runSearchTiming()
             } else {
                 openDemoNote()
             }
@@ -318,6 +321,12 @@ final class RootViewController: UIViewController {
                 guard let self, let editor else { return }
                 self.export(editor)
             }
+            editor.onSearch = { [weak self, weak editor] in
+                guard let self, let editor else { return }
+                let search = SearchViewController(scope: .note(editor.note))
+                search.onSelectHit = { [weak editor] hits, index in editor?.showSearchHits(hits, current: index) }
+                self.present(UINavigationController(rootViewController: search), animated: true)
+            }
             note.onDeletedOutside = { [weak self, weak note] in
                 guard let self, let note else { return }
                 while let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index) }
@@ -482,6 +491,16 @@ extension RootViewController: LibraryViewControllerDelegate {
     func library(_ library: LibraryViewController, importPDFAsNewNote url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         createNote(fromPDF: data, name: url.deletingPathExtension().lastPathComponent)
+    }
+
+    func libraryOpensSearch(_ library: LibraryViewController) {
+        let search = SearchViewController(scope: .library)
+        search.onSelectNote = { [weak self] url, hits, index in
+            guard let self else { return }
+            self.openNote(at: url)
+            if let index, let editor = self.ciEditor { editor.showSearchHits(hits, current: index) }
+        }
+        present(UINavigationController(rootViewController: search), animated: true)
     }
 
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?) {
