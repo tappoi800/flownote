@@ -1179,6 +1179,29 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         stroke("equilateral", polyline([P(270, 440), P(320, 540), P(220, 540), P(269, 443)]), hold: true, edit: CGPoint(x: 0, y: 12))
         stroke("isosceles", polyline([P(430, 450), P(520, 540), P(400, 540), P(429, 453)]), hold: true, edit: CGPoint(x: 28, y: 0))
 
+        // Row E: a narrow zigzag with rounded tips (must not grow past what was drawn); an L a few
+        // degrees off (sides snap horizontal / vertical); a triangle with a nearly level base (snaps
+        // level), whose apex is then moved above one end until it snaps to a right angle.
+        func rounded(_ v: [CGPoint]) -> [CGPoint] {  // Chaikin corner cutting, twice
+            var v = v
+            for _ in 0..<2 {
+                var out = [v[0]]
+                for k in 1..<v.count {
+                    let a = v[k - 1], b = v[k]
+                    out.append(CGPoint(x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y))
+                    out.append(CGPoint(x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y))
+                }
+                out.append(v[v.count - 1])
+                v = out
+            }
+            return v
+        }
+        stroke("narrow zigzag", polyline(rounded([P(600, 722), P(615, 800), P(630, 722), P(645, 800), P(660, 722),
+                                                  P(675, 800), P(690, 722)])), hold: true)
+        stroke("tilted L", polyline([P(460, 722), P(463, 800), P(560, 803)]), hold: true)
+        stroke("right triangle", polyline([P(300, 722), P(402, 820), P(220, 818), P(299, 725)]), hold: true,
+               edit: CGPoint(x: -78, y: 0))
+
         // Row D: scratch-outs stay scratch-outs (held or not; a held scratch-out is never turned into
         // a shape), a shape drawn across ink leaves the ink alone, and the same zigzag drawn fast
         // without holding is a scratch-out.
