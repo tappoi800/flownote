@@ -253,6 +253,12 @@ jobs:
               return [e["snap"] for e in events(case, "snap")]
           def close(a, b, tol):
               return abs(a - b) <= tol
+          def level(a):  # side direction in degrees is horizontal
+              return min(a % 180, 180 - a % 180) <= 0.01
+          def upright(a):
+              return abs(a % 180 - 90) <= 0.01
+          def axis(a):
+              return level(a) or upright(a)
           rec_rect = events("rectangle", "recognized")
           tri_eq = committed("equilateral").get("sides", [0, 1, 2])
           tri_is = sorted(committed("isosceles").get("sides", [0, 1, 2]))
@@ -273,6 +279,14 @@ jobs:
                   and max(tri_eq) - min(tri_eq) <= 0.05 * max(tri_eq),
               "triangle: snaps isosceles": committed("isosceles").get("kind") == "triangle" and "isosceles" in snaps("isosceles")
                   and (close(tri_is[0], tri_is[1], 0.05) or close(tri_is[1], tri_is[2], 0.05)),
+              "narrow zigzag: no taller than drawn": committed("narrow zigzag").get("kind") == "polyline"
+                  and committed("narrow zigzag").get("height", 999) <= 66 and committed("narrow zigzag").get("width", 999) <= 100,
+              "tilted L: sides snap horizontal / vertical": committed("tilted L").get("vertices") == 3
+                  and all(axis(a) for a in committed("tilted L").get("sideAngles", [45])),
+              "triangle: base snaps level when recognised": any(level(a) for a in (events("right triangle", "recognized") or [{}])[0].get("sideAngles", [])),
+              "triangle: apex moved until a right angle": "right angle" in snaps("right triangle")
+                  and any(level(a) for a in committed("right triangle").get("sideAngles", []))
+                  and any(upright(a) for a in committed("right triangle").get("sideAngles", [])),
               "scratch-out: not a shape": not events("scribble", "recognized"),
               "held scratch-out: not a shape": not events("held scribble", "recognized"),
               "zigzag held over ink: polyline with 13 vertices": committed("zigzag over ink").get("vertices") == 13,
