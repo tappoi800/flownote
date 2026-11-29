@@ -287,6 +287,10 @@ jobs:
               "triangle: apex moved until a right angle": "right angle" in snaps("right triangle")
                   and any(level(a) for a in committed("right triangle").get("sideAngles", []))
                   and any(upright(a) for a in committed("right triangle").get("sideAngles", [])),
+              "triangle: snaps right isosceles": "right isosceles" in snaps("right isosceles")
+                  and close(sorted(committed("right isosceles").get("sides", [0, 1, 2]))[0], sorted(committed("right isosceles").get("sides", [0, 1, 2]))[1], 0.05),
+              "triangle: no isosceles snap with the held vertex on the base": committed("base vertex").get("kind") == "triangle"
+                  and not any(x in snaps("base vertex") for x in ("isosceles", "right isosceles", "equilateral")),
               "scratch-out: not a shape": not events("scribble", "recognized"),
               "held scratch-out: not a shape": not events("held scribble", "recognized"),
               "zigzag held over ink: polyline with 13 vertices": committed("zigzag over ink").get("vertices") == 13,
