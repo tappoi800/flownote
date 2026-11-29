@@ -69,9 +69,13 @@ final class NoteDocument: NSObject {
     /// Attachments added since the last save (written by the next save, kept here until then).
     private var pendingAttachments: [UUID: Data] = [:]
 
-    init(url: URL) throws {
+    convenience init(url: URL) throws {
+        try self.init(url: url, toc: NoteFileStore.readTOC(at: url))
+    }
+
+    init(url: URL, toc: NoteTOC) throws {
         self.url = url
-        toc = try NoteFileStore.readTOC(at: url)
+        self.toc = toc
         id = toc.id
         super.init()
         for page in toc.pages {
