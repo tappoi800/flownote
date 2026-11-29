@@ -1,0 +1,293 @@
+import CoreGraphics
+import PDFKit
+import UIKit
+import XCTest
+@testable import FlowNote
+
+/// Pages, PDF import, templates, export, trash and saving at once. All data is generated here.
+final class NoteDataTests: XCTestCase {
+    private var root: URL!
+    private var library: NoteLibrary!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("NoteDataTests-\(UUID().uuidString)")
+        library = NoteLibrary(root: root)
+    }
+
+    override func tearDownWithError() throws {
+        NoteDocument.saveQueue.sync {}
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: library.trash)
+    }
+
+    // MARK: - Generated data
+
+    private func strokes(_ seed: Int, count: Int = 4) -> [PageStroke] {
+        (0..<count).map { i -> PageStroke in
+            var p: [Float] = []
+            for k in 0..<12 {
+                let x: Float = Float(seed * 13 + i * 7) + Float(k) * 9.37
+                let y: Float = 40 + Float(i) * 21.3 + sin(Float(k)) * 3.1
+                p.append(x)
+                p.append(y)
+            }
+            return PageStroke(p: p, w: 1.2, c: [0.05, 0.33, 0.85])
+        }
+    }
+
+    /// A PDF whose pages have different sizes and a line of text each (searchable).
+    private func makePDF(pages: Int, text: String = "FlowNoteSearchToken") -> Data {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        return renderer.pdfData { context in
+            for i in 0..<pages {
+                let size = CGSize(width: 400 + CGFloat(i) * 100, height: 500 + CGFloat(i) * 37)
+                context.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+                (text + " \(i + 1)").draw(at: CGPoint(x: 40, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+            }
+        }
+    }
+
+    private func reread(_ url: URL) throws -> NoteDocument {
+        NoteDocument.saveQueue.sync {}
+        return try NoteDocument(url: url)
+    }
+
+    // MARK: - Pages
+
+    func testPageOperationsSurviveSaving() throws {
+        let url = try library.createBlank(title: "ページ操作", pages: 3)
+        let note = try library.open(url)
+        note.apply([0: strokes(1), 2: strokes(3)], origin: nil)
+        let ids = note.toc.pages.map(\.id)
+
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[2]),  // grid
+                        size: CGSize(width: 842, height: 595), at: 1)
+        let inserted = note.toc.pages[1].id
+        note.movePage(from: 0, to: 3)        // page with strokes(1) to the end
+        note.duplicatePage(2)                 // copy of the page with strokes(3)
+        let copy = note.toc.pages[3].id
+        note.deletePage(1)                    // the original second blank page
+        try note.saveNow()
+
+        let back = try reread(url)
+        XCTAssertEqual(back.toc.pages.map(\.id), [inserted, ids[2], copy, ids[0]])
+        XCTAssertEqual(back.toc.pages[0].width, 842)
+        XCTAssertEqual(back.paper(0), .grid)
+        XCTAssertEqual(back.paper(1), .plain)
+        XCTAssertEqual(back.ink(0), [])
+        XCTAssertEqual(back.ink(1), strokes(3))
+        XCTAssertEqual(back.ink(2), strokes(3), "a duplicated page keeps the ink")
+        XCTAssertEqual(back.ink(3), strokes(1), "ink moves with its page")
+        library.close(note)
+    }
+
+    func testPartialPDFInsertReferencesTheRightPages() throws {
+        let url = try library.createBlank(title: "PDF挿入", pages: 2)
+        let note = try library.open(url)
+        let pdf = makePDF(pages: 4)
+        try note.insertPDF(pdf, pages: [1, 3], at: 1)
+        try note.insertPDF(pdf, pages: [0], at: 0)  // the same PDF again: no second copy
+        try note.saveNow()
+
+        let back = try reread(url)
+        XCTAssertEqual(back.pageCount, 5)
+        XCTAssertEqual(back.toc.pages.map(\.background.kind), [.pdf, .template, .pdf, .pdf, .template])
+        XCTAssertEqual(back.toc.pages.compactMap(\.background.page), [0, 1, 3])
+        XCTAssertEqual(back.toc.pages[2].width, 500)   // page 2 of the PDF: 400 + 100
+        XCTAssertEqual(back.toc.pages[3].width, 700)   // page 4: 400 + 300
+        XCTAssertEqual(back.toc.attachments.count, 1, "a PDF is stored once")
+        XCTAssertEqual(Set(back.toc.pages.compactMap(\.background.attachment)).count, 1)
+        XCTAssertEqual(back.pdfPage(3).map { PageArt.pdfSize($0).width }, 700)
+        library.close(note)
+    }
+
+    // MARK: - Templates
+
+    func testChangingTheTemplateCollectionDoesNotChangeNotes() throws {
+        let templates = TemplateLibrary(root: root.appendingPathComponent("templates"))
+        let item = try templates.importPDF(makePDF(pages: 1, text: "Template"), name: "自作")
+        let url = try library.createBlank(title: "テンプレート", pages: 1)
+        let note = try library.open(url)
+        note.insertPage(template: templates.noteTemplate(item), size: CGSize(width: 595, height: 842), at: 1)
+        note.insertPage(template: templates.noteTemplate(item), size: CGSize(width: 595, height: 842), at: 2)
+        try note.saveNow()
+        try templates.delete(item.id)
+
+        let back = try reread(url)
+        let defs = back.toc.templates.filter(\.isPDF)
+        XCTAssertEqual(defs.count, 1, "the template is defined once")
+        XCTAssertEqual(back.toc.pages[1].background.template, back.toc.pages[2].background.template)
+        XCTAssertEqual(defs.first?.source, item.id)
+        XCTAssertNotNil(back.pdfPage(1), "the note keeps its own copy of the PDF")
+        XCTAssertTrue(back.fitsPDF(1))
+        library.close(note)
+    }
+
+    func testVersion1NotesAreMigrated() throws {
+        let url = root.appendingPathComponent("旧形式.flownote")
+        try FileManager.default.createDirectory(at: url.appendingPathComponent("pages"), withIntermediateDirectories: true)
+        let page = UUID()
+        let v1 = """
+        {"format":"flownote","formatVersion":1,"id":"\(UUID().uuidString)","title":"旧形式","created":0,"modified":0,
+         "unitWidth":595,"attachments":[],
+         "pages":[{"id":"\(page.uuidString)","width":595,"height":842,
+                   "background":{"kind":"template","paper":{"pattern":"grid","spacing":14.17,"lineWidth":0.4,
+                     "lineColor":[0.62,0.71,0.82,1],"paperColor":[1,1,1,1],
+                     "marginTop":0,"marginBottom":0,"marginLeft":0,"marginRight":0}}}]}
+        """
+        try Data(v1.utf8).write(to: url.appendingPathComponent(NoteFormat.tocFile))
+        let note = try NoteDocument(url: url)
+        XCTAssertEqual(note.toc.formatVersion, 2)
+        XCTAssertEqual(note.toc.templates.count, 1)
+        XCTAssertEqual(note.paper(0), .grid)
+        try note.saveNow()
+        let disk = try JSONSerialization.jsonObject(with: Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile))) as! [String: Any]
+        XCTAssertEqual(disk["formatVersion"] as? Int, 2)
+    }
+
+    // MARK: - Export
+
+    private func operatorCount(_ op: String, in page: CGPDFPage) -> Int {
+        final class Box { var count = 0 }
+        let box = Box()
+        let table = CGPDFOperatorTableCreate()!
+        CGPDFOperatorTableSetCallback(table, op) { _, info in
+            Unmanaged<Box>.fromOpaque(info!).takeUnretainedValue().count += 1
+        }
+        let stream = CGPDFContentStreamCreateWithPage(page)
+        let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(box).toOpaque())
+        CGPDFScannerScan(scanner)
+        return box.count
+    }
+
+    private func hasImages(_ page: CGPDFPage) -> Bool {
+        guard let dict = page.dictionary else { return false }
+        var resources: CGPDFDictionaryRef?
+        var xobjects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources,
+              CGPDFDictionaryGetDictionary(resources, "XObject", &xobjects), let xobjects else { return false }
+        final class Flag { var image = false }
+        let flag = Flag()
+        CGPDFDictionaryApplyBlock(xobjects, { _, object, info in
+            var stream: CGPDFStreamRef?
+            if CGPDFObjectGetValue(object, .stream, &stream), let stream, let d = CGPDFStreamGetDictionary(stream) {
+                var subtype: UnsafePointer<CChar>?
+                if CGPDFDictionaryGetName(d, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image" {
+                    Unmanaged<Flag>.fromOpaque(info!).takeUnretainedValue().image = true
+                }
+            }
+            return true
+        }, Unmanaged.passUnretained(flag).toOpaque())
+        return flag.image
+    }
+
+    func testPDFExportKeepsInkAsVectorsAndTextSearchable() throws {
+        let url = try library.create(title: "書き出し", pdf: makePDF(pages: 2))
+        let note = try library.open(url)
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[1]),  // ruled
+                        size: CGSize(width: 595, height: 842), at: 2)
+        note.apply([0: strokes(1, count: 3), 1: strokes(2, count: 5), 2: strokes(3, count: 2)], origin: nil)
+
+        let same = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, width: .a4)))
+        XCTAssertEqual(same.pageCount, 3)
+        for i in 0..<3 {
+            XCTAssertEqual(same.page(at: i)!.bounds(for: .mediaBox).width, 595.28, accuracy: 0.01, "same width, page \(i + 1)")
+        }
+        XCTAssertFalse(same.findString("FlowNoteSearchToken", withOptions: []).isEmpty, "the original text stays searchable")
+        let cg = try XCTUnwrap(same.documentRef)
+        for (i, count) in [3, 5, 2].enumerated() {
+            let page = try XCTUnwrap(cg.page(at: i + 1))
+            XCTAssertGreaterThanOrEqual(operatorCount("S", in: page), count, "ink as stroked paths, page \(i + 1)")
+            XCTAssertFalse(hasImages(page), "no bitmaps, page \(i + 1)")
+        }
+
+        let original = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, pages: [1, 2], width: .original)))
+        XCTAssertEqual(original.pageCount, 2)
+        XCTAssertEqual(original.page(at: 0)!.bounds(for: .mediaBox).width, 500, accuracy: 0.01)
+        XCTAssertEqual(original.page(at: 1)!.bounds(for: .mediaBox).width, 595, accuracy: 0.01)
+        let widest = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, width: .widest)))
+        XCTAssertEqual(widest.page(at: 0)!.bounds(for: .mediaBox).width, 595, accuracy: 0.01)
+        library.close(note)
+    }
+
+    func testArchiveRoundTripIsIdentical() throws {
+        let url = try library.create(title: "アーカイブ", pdf: makePDF(pages: 2))
+        let note = try library.open(url)
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[3]), size: CGSize(width: 595, height: 842), at: 1)
+        note.apply([0: strokes(5), 1: strokes(6), 2: strokes(7)], origin: nil)
+        try note.saveNow()
+
+        let file = try library.exportArchive(url)
+        XCTAssertEqual(file.pathExtension, "flownotez")
+        let other = NoteLibrary(root: root.appendingPathComponent("other"))
+        let imported = try other.importArchive(Data(contentsOf: file), name: "x")
+        let back = try reread(imported)
+        XCTAssertEqual(back.toc, note.toc)
+        for i in 0..<note.pageCount { XCTAssertEqual(back.ink(i), note.ink(i)) }
+        for attachment in note.toc.attachments {
+            XCTAssertEqual(try Data(contentsOf: imported.appendingPathComponent(attachment.file)),
+                           try Data(contentsOf: url.appendingPathComponent(attachment.file)))
+        }
+        // Importing it again into the same library makes a separate copy, nothing is overwritten.
+        let copy = try other.importArchive(Data(contentsOf: file), name: "x")
+        XCTAssertNotEqual(try NoteFileStore.readTOC(at: copy).id, note.id)
+        library.close(note)
+    }
+
+    func testZipRejectsPathsOutsideTheTarget() throws {
+        let evil = Zip.write([("../escape.txt", Data("x".utf8))])
+        XCTAssertThrowsError(try Zip.extract(evil, to: root.appendingPathComponent("unzip")))
+    }
+
+    // MARK: - Saving
+
+    func testOldPageVersionsDoNotPileUp() throws {
+        let url = try library.createBlank(title: "版", pages: 3)
+        let note = try library.open(url)
+        for k in 0..<20 {
+            note.apply([k % 3: strokes(k)], origin: nil)
+            try note.saveNow()
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent("pages").path)
+        XCTAssertEqual(files.count, 3, "one file per page with ink, old versions removed")
+        let all = try FileManager.default.subpathsOfDirectory(atPath: url.path)
+        XCTAssertTrue(all.allSatisfy { !$0.contains(".tmp-") })
+        library.close(note)
+    }
+
+    func testGoingToTheBackgroundSavesAtOnce() throws {
+        let url = try library.createBlank(title: "即保存", pages: 2)
+        let note = try library.open(url)
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        // A stroke the editor has not handed over yet, and an ink change not yet autosaved.
+        editor.handle(.down, [.init(location: CGPoint(x: 200, y: 200), time: 1)])
+        for i in 1...20 { editor.handle(.move, [.init(location: CGPoint(x: 200 + CGFloat(i) * 10, y: 210), time: 1 + Double(i) / 240)]) }
+        editor.handle(.up, [.init(location: CGPoint(x: 400, y: 210), time: 1.2)])
+        note.apply([1: strokes(9)], origin: nil)
+
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        let back = try reread(url)
+        XCTAssertEqual(back.ink(0).count, 1, "the editor's stroke is saved")
+        XCTAssertEqual(back.ink(1), strokes(9))
+        library.close(note)
+    }
+
+    // MARK: - Recently deleted
+
+    func testDeletedNotesCanBeRestoredFor30Days() throws {
+        let url = try library.createBlank(title: "削除", pages: 1)
+        try library.delete(url)
+        XCTAssertTrue(library.list().isEmpty)
+        let entry = try XCTUnwrap(library.trashed().first)
+        try library.restore(entry)
+        XCTAssertEqual(library.list().map(\.title), ["削除"])
+
+        try library.delete(library.list()[0].url)
+        library.purgeTrash(now: Date().addingTimeInterval(29 * 86_400))
+        XCTAssertEqual(library.trashed().count, 1)
+        library.purgeTrash(now: Date().addingTimeInterval(31 * 86_400))
+        XCTAssertTrue(library.trashed().isEmpty)
+    }
+}
