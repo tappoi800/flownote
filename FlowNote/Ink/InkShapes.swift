@@ -85,7 +85,10 @@ enum InkShape {
         case let .line(a, b):
             return ["kind": kind, "angle": deg(atan2(b.y - a.y, b.x - a.x)), "length": r(hypot(b.x - a.x, b.y - a.y))]
         case let .polyline(v):
-            return ["kind": kind, "vertices": v.count]
+            let xs = v.map(\.x), ys = v.map(\.y)
+            return ["kind": kind, "vertices": v.count,
+                    "width": r((xs.max() ?? 0) - (xs.min() ?? 0)), "height": r((ys.max() ?? 0) - (ys.min() ?? 0)),
+                    "sideAngles": (1..<v.count).map { deg(atan2(v[$0].y - v[$0 - 1].y, v[$0].x - v[$0 - 1].x)) }]
         case let .circle(_, radius):
             return ["kind": kind, "radius": r(radius)]
         case let .ellipse(_, a, b, angle):
@@ -95,7 +98,8 @@ enum InkShape {
             return ["kind": kind, "angle": deg(angle), "width": r(abs(d.x)), "height": r(abs(d.y))]
         case let .triangle(v, _):
             let sides = (0..<3).map { r(hypot(v[$0].x - v[($0 + 1) % 3].x, v[$0].y - v[($0 + 1) % 3].y)) }
-            return ["kind": kind, "sides": sides]
+            let angles = (0..<3).map { deg(atan2(v[($0 + 1) % 3].y - v[$0].y, v[($0 + 1) % 3].x - v[$0].x)) }
+            return ["kind": kind, "sides": sides, "sideAngles": angles]
         }
     }
 
@@ -218,6 +222,25 @@ enum ShapeRecognizer {
         return l1.point(at: t)
     }
 
+    /// The same line turned to exactly horizontal / vertical when it is within `within` of it.
+    static func snapped(_ fit: LineFit, within: CGFloat) -> LineFit {
+        let angle = atan2(fit.direction.y, fit.direction.x)
+        let s = snapAngle(angle, within: within, period: .pi / 2)
+        guard s != angle else { return fit }
+        var result = fit
+        result.direction = CGPoint(x: cos(s), y: sin(s))
+        return result
+    }
+
+    /// Where two fitted sides meet. Nearly parallel sides (a narrow zigzag) meet far beyond the
+    /// corner that was drawn; then the corner is taken from the drawing instead (`near`, projected
+    /// onto both sides), so the shape never grows past what was drawn.
+    static func corner(_ l1: LineFit, _ l2: LineFit, near p: CGPoint, limit: CGFloat) -> CGPoint {
+        if let q = intersect(l1, l2), hypot(q.x - p.x, q.y - p.y) <= limit { return q }
+        let a = l1.point(at: l1.t(of: p)), b = l2.point(at: l2.t(of: p))
+        return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+    }
+
     /// Fits a line to the middle part of a side (the ends near the corners are rounded by hand).
     static func fitSide(_ points: [CGPoint]) -> LineFit? {
         let trim = points.count / 6
@@ -268,10 +291,11 @@ enum ShapeRecognizer {
         corners = dropStraightVertices(corners, in: points, closed: false, minTurn: 20 * .pi / 180)
         let segments = corners.count - 1
         guard (2...12).contains(segments) else { return nil }
+        let snap = 2 * tuning.angleSnapDegrees * .pi / 180
         var fits: [LineFit] = []
         for k in 0..<segments {
             let side = Array(points[corners[k]...corners[k + 1]])
-            guard side.count >= 2, let fit = fitSide(side) else { return nil }
+            guard side.count >= 2, let fit = fitSide(side).map({ snapped($0, within: snap) }) else { return nil }
             // Each part must itself be straight.
             guard let whole = fitLine(side), whole.maxDeviation <= max(tuning.lineTolerance * 2 * whole.length,
                                                                     tuning.cornerTolerance * size) else { return nil }
@@ -281,7 +305,10 @@ enum ShapeRecognizer {
         let firstFit = fits[0]
         vertices.append(firstFit.point(at: firstFit.t(of: points[0])))
         for k in 1..<fits.count {
-            vertices.append(intersect(fits[k - 1], fits[k]) ?? points[corners[k]])
+            let p = points[corners[k]]
+            let before = hypot(p.x - points[corners[k - 1]].x, p.y - points[corners[k - 1]].y)
+            let after = hypot(points[corners[k + 1]].x - p.x, points[corners[k + 1]].y - p.y)
+            vertices.append(corner(fits[k - 1], fits[k], near: p, limit: max(0.04 * size, 0.15 * min(before, after))))
         }
         let lastFit = fits[fits.count - 1]
         vertices.append(lastFit.point(at: lastFit.t(of: points[points.count - 1])))
@@ -342,12 +369,12 @@ enum ShapeRecognizer {
             for k in corners.indices {
                 let from = corners[k], to = corners[(k + 1) % corners.count]
                 let side = from < to ? Array(points[from...to]) : Array(points[from...]) + Array(points[...to])
-                if let fit = fitSide(side) { fits.append(fit) }
+                if let fit = fitSide(side) { fits.append(corners.count == 3 ? snapped(fit, within: snap) : fit) }
             }
             if fits.count == corners.count {
                 if corners.count == 3 {
                     var v: [CGPoint] = []
-                    for k in 0..<3 { v.append(intersect(fits[(k + 2) % 3], fits[k]) ?? points[corners[k]]) }
+                    for k in 0..<3 { v.append(corner(fits[(k + 2) % 3], fits[k], near: points[corners[k]], limit: 0.15 * size)) }
                     let moving = v.indices.min { hypot(v[$0].x - pen.x, v[$0].y - pen.y) < hypot(v[$1].x - pen.x, v[$1].y - pen.y) }!
                     candidates.append((.triangle(v, moving: moving), meanDistance(points, toPolygon: v, closed: true)))
                 } else {
@@ -406,6 +433,51 @@ struct ShapeEdit {
         original = shape
         penStart = pen
         current = shape
+    }
+
+    /// `p` moved so that the triangle `p a b` gets a right angle (at `p`, `a` or `b`), when one of
+    /// its angles is within `within` of 90°.
+    static func rightAngle(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint, within: CGFloat) -> CGPoint? {
+        func angle(at o: CGPoint, _ x: CGPoint, _ y: CGPoint) -> CGFloat {
+            let a1 = atan2(x.y - o.y, x.x - o.x), a2 = atan2(y.y - o.y, y.x - o.x)
+            var d = abs(a1 - a2)
+            if d > .pi { d = 2 * .pi - d }
+            return d
+        }
+        // At a fixed vertex: p onto the line through it perpendicular to the fixed side.
+        for (o, other) in [(a, b), (b, a)] where abs(angle(at: o, p, other) - .pi / 2) <= within {
+            let side = CGPoint(x: other.x - o.x, y: other.y - o.y)
+            let len = hypot(side.x, side.y)
+            guard len > 0 else { continue }
+            let n = CGPoint(x: -side.y / len, y: side.x / len)
+            let t = (p.x - o.x) * n.x + (p.y - o.y) * n.y
+            return CGPoint(x: o.x + n.x * t, y: o.y + n.y * t)
+        }
+        // At p: onto the circle with diameter ab (Thales).
+        if abs(angle(at: p, a, b) - .pi / 2) <= within {
+            let m = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let r = hypot(b.x - a.x, b.y - a.y) / 2
+            let d = hypot(p.x - m.x, p.y - m.y)
+            guard d > 0 else { return nil }
+            return CGPoint(x: m.x + (p.x - m.x) / d * r, y: m.y + (p.y - m.y) / d * r)
+        }
+        return nil
+    }
+
+    /// `p` moved so that its side to one of `from` is exactly horizontal or vertical, when it is
+    /// within `within` of that.
+    static func axisSide(_ p: CGPoint, from: [CGPoint], within: CGFloat) -> (CGPoint, String)? {
+        var best: (CGPoint, String, CGFloat)?
+        for o in from {
+            let angle = atan2(p.y - o.y, p.x - o.x)
+            let s = ShapeRecognizer.snapAngle(angle, within: within, period: .pi / 2)
+            guard s != angle else { continue }
+            let off = abs(s - angle)
+            let horizontal = Int((s / (.pi / 2)).rounded()) % 2 == 0
+            let q = horizontal ? CGPoint(x: p.x, y: o.y) : CGPoint(x: o.x, y: p.y)
+            if best == nil || off < best!.2 { best = (q, horizontal ? "horizontal" : "vertical", off) }
+        }
+        return best.map { ($0.0, $0.1) }
     }
 
     /// Updates the shape for the Pencil at `pen`. Returns true when a snap newly took hold.
@@ -491,6 +563,12 @@ struct ShapeEdit {
                 } else if pb > 0, abs(pb - ab) <= tol {
                     p = CGPoint(x: b.x + (p.x - b.x) / pb * ab, y: b.y + (p.y - b.y) / pb * ab)  // |BP| = |AB|
                     newSnap = "isosceles"
+                } else if let q = Self.rightAngle(p, a, b, within: snapAngle) {
+                    p = q
+                    newSnap = "right angle"
+                } else if let hit = Self.axisSide(p, from: [a, b], within: snapAngle) {
+                    p = hit.0
+                    newSnap = hit.1
                 }
             }
             var w = v
