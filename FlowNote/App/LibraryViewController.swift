@@ -7,6 +7,7 @@ protocol LibraryViewControllerDelegate: AnyObject {
     func library(_ library: LibraryViewController, didRename url: URL)
     func library(_ library: LibraryViewController, importPDFAsNewNote url: URL)
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?)
+    func libraryOpensSearch(_ library: LibraryViewController)
 }
 
 /// The notes on this iPad (prototype look): list, new note (blank or from the bundled test PDF),
@@ -50,6 +51,10 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
                 UIAction(title: item.name) { [weak self] _ in self?.create(template: item) }
             })
         }]))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .search, primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            self.delegate?.libraryOpensSearch(self)
+        })
         navigationItem.leftBarButtonItems = [
             newNote,
             UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
