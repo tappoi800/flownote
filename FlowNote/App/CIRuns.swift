@@ -153,7 +153,7 @@ extension RootViewController {
         library.close(note)
 
         var results: [[String: Any]] = []
-        let actions = ["menu", "pull", "menu", "pull", "menu", "pull"]
+        let actions = ["scroll", "menu", "pull", "scroll", "menu", "pull", "scroll", "menu", "pull"]
         func step(_ i: Int) {
             guard i < actions.count, let editor = self.ciEditor else {
                 if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
@@ -161,14 +161,25 @@ extension RootViewController {
                 }
                 return self.finishCIRun()
             }
-            editor.showPage(editor.note.pageCount - 1)
+            // Scrolling is compared from the middle of the note (it needs room to scroll).
+            editor.showPage(actions[i] == "scroll" ? 10 : editor.note.pageCount - 1)
             let recorder = FrameRecorder()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 recorder.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     OpenTimings.reset()
+                    InkNoteViewController.ciFrameLog = []
                     recorder.mark()
-                    if actions[i] == "menu" {
+                    if actions[i] == "scroll" {
+                        // Ordinary scrolling for 1.2 s (the comparison: the same screen redrawn every frame).
+                        var remaining = 72
+                        let scroller = DisplayLinkLoop { done in
+                            editor.scrollBy(6)
+                            remaining -= 1
+                            done = remaining <= 0
+                        }
+                        scroller.start()
+                    } else if actions[i] == "menu" {
                         editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
                     } else {
                         editor.setPullArmed(true)
@@ -178,6 +189,13 @@ extension RootViewController {
                         var row = recorder.stop()
                         row["action"] = actions[i]
                         row["mainThread"] = OpenTimings.snapshot.filter { $0.key.hasPrefix("add:") }.mapValues { $0 * 1000 }
+                        let frames = InkNoteViewController.ciFrameLog ?? []
+                        InkNoteViewController.ciFrameLog = nil
+                        let draws = frames.map(\.draw).filter { $0 > 0 }
+                        row["drawnFrames"] = draws.count
+                        row["drawMaxMs"] = draws.max() ?? 0
+                        row["drawAvgMs"] = draws.isEmpty ? 0 : draws.reduce(0, +) / Double(draws.count)
+                        row["tickMaxMs"] = frames.map(\.tick).max() ?? 0
                         results.append(row)
                         step(i + 1)
                     }

@@ -341,11 +341,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Draw a frame when something changed: ink, tiles, or where the content is on screen.
+    /// CI only: when set, every tick appends (whole tick, Metal draw) in milliseconds.
+    static var ciFrameLog: [(tick: Double, draw: Double)]?
+
     @objc private func tick() {
         guard renderer.layout != nil else { return }
+        let tickStart = CACurrentMediaTime()
+        var drawTime: Double = 0
+        defer {
+            if Self.ciFrameLog != nil {
+                Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
+            }
+        }
         updateLoadedPages()
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
+            let drawStart = CACurrentMediaTime()
             metalView.draw()
+            drawTime = CACurrentMediaTime() - drawStart
             if let done = onFirstFrame {
                 onFirstFrame = nil
                 done()
@@ -758,6 +770,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let width = scrollView.contentSize.width
         scrollView.contentOffset = snapped(CGPoint(x: CGFloat(state.x) * width, y: CGFloat(state.y) * width))
         renderer.setNeedsRender()
+    }
+
+    /// Scrolls by `dy` points on screen (CI: steady scrolling to compare with).
+    func scrollBy(_ dy: CGFloat) {
+        scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + dy))
     }
 
     /// Scrolls so that page `index` is at the top (CI and tests).
