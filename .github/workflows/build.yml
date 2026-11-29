@@ -224,7 +224,7 @@ jobs:
           failed = False
           for label, file in [("new", "shots/add-page-timing-new.json")]:
               rows = json.load(open(file))
-              for action in ["scroll", "menu", "pull"]:
+              for action in ["write", "scroll", "menu", "pull"]:
                   xs = [r for r in rows if r["action"] == action]
                   dropped = statistics.mean(r["afterDropped"] for r in xs)
                   print(f"ADD PAGE {label} {action}: frames drawn avg {statistics.mean(r['drawnFrames'] for r in xs):.0f}, "
@@ -244,24 +244,25 @@ jobs:
               raise SystemExit("::error::Adding a page still drops frames")
           PY
 
-          # Search: indexing a 100-page PDF (+ 4 picture pages: text recognition) in the background
-          # while the note is open, the frames meanwhile (frame log), and search speed.
+          # Search: a 100-page PDF's text taken out at import; the note opened, scrolled and a page
+          # added with nothing running in the background (frame log); first search and search speed.
           run_app search -FlowNoteSearchTiming YES -FlowNoteFrameLog YES
           cp "$DATA/Documents/search-timing.json" shots/search-timing.json
           cp "$DATA/Documents/frame-log.txt" shots/search-frame-log.txt || true
           python3 - <<'PY'
           import json, re
           r = json.load(open("shots/search-timing.json"))
-          print(f"SEARCH index complete={r['complete']} pages={r['pages']} wall={r['wallSeconds']:.1f}s "
-                f"(indexing work {r['indexSeconds']:.1f}s) search avg {r['searchAvgMs']:.1f}ms hits={r['hits']} ocrHits={r['ocrHits']}")
+          print(f"SEARCH import: text taken out={r['madeAtImport']} in {r['importSeconds']:.2f}s | "
+                f"first search (takes the text out) {r['firstSearchSeconds']:.2f}s, {r['firstSearchHits']} hits | "
+                f"search avg {r['searchAvgMs']:.1f}ms hits={r['hits']} | frames with extraction running while in use: {r['busyFramesWhileUsing']}")
           try:
               log = open("shots/search-frame-log.txt", encoding="utf-8").read()
               for name, summary in re.findall(r"=== (\S+) .*?===\n(後: [^\n]*)", log):
                   print(f"SEARCH frames {name}: {summary}")
           except FileNotFoundError:
               print("SEARCH frames: no frame log")
-          if not r["complete"] or r["ocrHits"] < 1:
-              raise SystemExit("::error::Search index incomplete or text recognition found nothing")
+          if not r["madeAtImport"] or not r["complete"] or r["firstSearchHits"] < 1 or r["busyFramesWhileUsing"] > 0:
+              raise SystemExit("::error::Search: text not taken out at import / first search, or work ran while in use")
           PY
 
           # .flownotez: unpacked with the usual tools, every file must match the package.

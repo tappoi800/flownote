@@ -119,7 +119,6 @@ final class NoteDocument: NSObject {
                     }
                     self.tocDirty = true
                     self.scheduleSave()
-                    SearchIndexer.shared.enqueue(note: self.url, toc: self.toc)
                 }
             }
         }
@@ -520,7 +519,7 @@ final class NoteDocument: NSObject {
         toc.attachments.append(NoteAttachment(id: id, file: NoteFormat.attachmentFile(id), sha256: hash))
         pendingAttachments[id] = data
         touch()
-        SearchIndexer.shared.enqueue(sha256: hash) { data }
+        SearchIndexer.shared.extractAtImport(sha256: hash, data: data)
         return id
     }
 
