@@ -33,6 +33,9 @@ final class PDFTileCache {
     private var generation = 0
     private var tiles: [Key: (texture: MTLTexture, lastUsed: Int)] = [:]
     private var wanted: [Key] = []
+    /// Tiles asked for ahead of time (`prepare`), drawn before anything else.
+    private var pinned: [Key] = []
+    private var preparations: [(keys: Set<Key>, done: () -> Void)] = []
     private var inFlight: Key?
     private var frame = 0
     /// Called on the main thread when a tile has been rendered.
@@ -55,6 +58,10 @@ final class PDFTileCache {
         }
         tiles = kept
         wanted.removeAll()
+        pinned.removeAll()
+        let pending = preparations
+        preparations.removeAll()
+        for preparation in pending { preparation.done() }  // never leave a caller waiting
     }
 
     func reset(layout: PDFLayout) {
@@ -149,8 +156,33 @@ final class PDFTileCache {
 
     /// One tile at a time on the background queue; the next one is picked from the latest
     /// priorities when the previous one finishes.
+    /// Draws the tiles of `region` (canvas units) at `level` before any other tile, and calls
+    /// `done` once they are all ready (right away when they already are). Pages without a
+    /// background to draw have no tiles.
+    func prepare(region: CGRect, level: Int, done: @escaping () -> Void) {
+        guard let layout else { return done() }
+        var missing = Set<Key>()
+        for (i, page) in layout.pages.enumerated() where page.needsTiles && page.frame.intersects(region) {
+            for key in keys(page: i, frame: page.frame, level: level, region: region) where tiles[key] == nil {
+                missing.insert(key)
+            }
+        }
+        guard !missing.isEmpty else { return done() }
+        pinned += missing.sorted { ($0.page, $0.y, $0.x) < ($1.page, $1.y, $1.x) }
+        preparations.append((missing, done))
+        startNextTile()
+    }
+
+    private func finishPreparations() {
+        pinned.removeAll { tiles[$0] != nil }
+        let ready = preparations.filter { $0.keys.allSatisfy { tiles[$0] != nil } }
+        preparations.removeAll { $0.keys.allSatisfy { tiles[$0] != nil } }
+        for preparation in ready { preparation.done() }
+    }
+
     private func startNextTile() {
-        guard inFlight == nil, let layout, let key = wanted.first(where: { tiles[$0] == nil }) else { return }
+        guard inFlight == nil, let layout,
+              let key = pinned.first(where: { tiles[$0] == nil }) ?? wanted.first(where: { tiles[$0] == nil }) else { return }
         inFlight = key
         let page = layout.pages[key.page]
         let generation = self.generation
@@ -164,6 +196,7 @@ final class PDFTileCache {
                     self.tiles[key] = (texture, self.frame)
                     self.onTileReady?()
                 }
+                self.finishPreparations()
                 self.startNextTile()
             }
         }

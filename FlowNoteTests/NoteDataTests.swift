@@ -400,6 +400,52 @@ final class NoteDataTests: XCTestCase {
         library.close(note)
     }
 
+    // MARK: - Adding pages in the editor
+
+    private func makeEditor(_ note: NoteDocument) -> InkNoteViewController {
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        return editor
+    }
+
+    func testMenuInsertStartsScrollingOnlyWhenTheNewPageIsDrawn() throws {
+        let url = try library.createBlank(title: "挿入タイル", pages: 2)
+        let note = try library.open(url)
+        let editor = makeEditor(note)
+        let started = expectation(description: "scroll started")
+        var ready = false
+        editor.onInsertScrollStart = { tilesReady in
+            ready = tilesReady
+            started.fulfill()
+        }
+        editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)  // ruled: needs tiles
+        wait(for: [started], timeout: 3)
+        XCTAssertTrue(ready, "the ruled page's tiles were drawn before the scroll began")
+        XCTAssertEqual(note.pageCount, 3)
+        library.close(note)
+    }
+
+    func testPullingBackBeforeLettingGoAddsNoPage() throws {
+        let url = try library.createBlank(title: "引っ張り", pages: 2)
+        let note = try library.open(url)
+        let editor = makeEditor(note)
+        let scroll = UIScrollView()
+        var target = CGPoint.zero
+        // Pulled far enough, then pushed back (the hint went away), then let go: nothing added.
+        editor.setPullArmed(true)
+        editor.setPullArmed(false)
+        editor.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+        editor.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        XCTAssertEqual(note.pageCount, 2)
+        // Pulled far enough and let go there: one page added.
+        editor.setPullArmed(true)
+        editor.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+        editor.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        XCTAssertEqual(note.pageCount, 3)
+        library.close(note)
+    }
+
     // MARK: - Opening speed
 
     func testCoordinatedReadIsNotHeldUpByOpenNotes() throws {
