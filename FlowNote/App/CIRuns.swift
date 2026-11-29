@@ -233,6 +233,7 @@ extension RootViewController {
             for case let file as URL in FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey])! {
                 guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
                 let relative = String(file.standardizedFileURL.path.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if relative.hasPrefix(NoteFileStore.unusedDirectory + "/") { continue }
                 manifest["\(NoteFormat.archiveFolder)/\(relative)"] = NoteDocument.sha256(try Data(contentsOf: file))
             }
             try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])

@@ -70,9 +70,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private var flushObserver: NSObjectProtocol?
-    /// Developer frame readout (Settings > version x5 > フレーム計測を表示).
-    private let hud = FrameHUD()
-    private var hudActive = false
+    /// Pages whose ink is being read in the background, and pages ready to be put into the scene.
+    private var requestedPages = Set<Int>()
+    private var readyPages: [Int] = []
+    private var wantedPages = Set<Int>()
+    private var visibleRange = 0...0
     /// The tab / window asks for: the page list, inserting a PDF at a position, exporting.
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
@@ -110,11 +112,34 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Inserts a page with the template `item` before (offset 0) or after (offset 1) the current page.
+    /// The new page's tiles (ruled lines, PDF) are drawn first, for everything the scroll will
+    /// pass over and stop on; only then does the smooth scroll start, so nothing appears late
+    /// during the animation. (Stops waiting after 0.6 s whatever happens.)
     func insertPage(_ item: TemplateLibrary.Item, offset: Int) {
+        FrameLog.shared.begin("メニューからページを挿入")
         let index = currentPageIndex + offset
         note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: currentPageSize(), at: index)
-        showPage(index)
+        guard let layout, layout.pages.indices.contains(index) else { return }
+        let zoom = max(scrollView.zoomScale, 0.0001)
+        let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
+        let from = CGRect(origin: CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom), size: size)
+        let to = CGRect(origin: CGPoint(x: from.minX, y: layout.pages[index].frame.minY), size: size)
+        let level = PDFTileCache.level(forPixelsPerUnit: zoom * screenScale)
+        var started = false
+        func start(_ ready: Bool) {
+            guard !started else { return }
+            started = true
+            FrameLog.shared.mark(ready ? "タイル準備完了・スクロール開始" : "タイル準備が間に合わず（0.6秒）・スクロール開始")
+            onInsertScrollStart?(ready)
+            showPage(index, animated: true)
+        }
+        FrameLog.shared.mark("挿入した・タイルを準備")
+        renderer.tiles.prepare(region: from.union(to), level: level) { start(true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { start(false) }
     }
+
+    /// Tests: called when the scroll to an inserted page starts (true: its tiles were ready).
+    var onInsertScrollStart: ((Bool) -> Void)?
 
     /// "ページ" menu: insert a page (choosing a template) before / after the current page,
     /// insert a PDF, the page list.
@@ -321,23 +346,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        hudActive = FrameHUD.isEnabled
-        if hudActive {
-            hud.label.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(hud.label)
-            NSLayoutConstraint.activate([
-                hud.label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-                hud.label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
-            ])
-            hud.start()
-        }
+        FrameLog.shared.startIfEnabled()
         startDisplayLink()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        hud.stop()
-        hud.label.removeFromSuperview()
+        FrameLog.shared.stop()
         if selection != nil { commitSelection() }
         syncToNote()
         onViewStateChange?(currentViewState())
@@ -367,13 +382,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if Self.ciFrameLog != nil {
                 Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
             }
+            FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, draw: drawTime * 1000,
+                                        y: Double(scrollView.contentOffset.y))
         }
         updateLoadedPages()
+        doPageWork()
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             let drawStart = CACurrentMediaTime()
             metalView.draw()
             drawTime = CACurrentMediaTime() - drawStart
-            if hudActive { hud.noteDraw(drawTime * 1000) }
+
             if let done = onFirstFrame {
                 onFirstFrame = nil
                 done()
@@ -556,16 +574,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func noteDidChangeStructure(_ note: NoteDocument) {
         guard layoutWidth > 0 else { return }
-        if Self.legacyPageAdd {
-            OpenTimings.measure("add: editor lays out every page again (old)") { relayout(forWidth: layoutWidth) }
-        } else {
-            OpenTimings.measure("add: editor applies the difference") { applyStructureChange() }
-        }
-        if hudActive { hud.begin("ページ追加", duration: 1.5) }
+        let start = CACurrentMediaTime()
+        OpenTimings.measure("add: editor applies the difference") { applyStructureChange() }
+        FrameLog.shared.mark(String(format: "ページの並びを反映 %.1fms", (CACurrentMediaTime() - start) * 1000))
     }
-
-    /// CI only (`-FlowNoteLegacyPageAdd YES`): the behaviour before this change, for comparison.
-    static let legacyPageAdd = UserDefaults.standard.bool(forKey: "FlowNoteLegacyPageAdd")
 
     /// Pages were inserted, moved or removed. Only the difference is applied: the new layout is
     /// computed (cheap), pages that stay keep their rendered PDF tiles and their strokes (moved
@@ -584,6 +596,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         var newSynced: [Int: [InkStroke]] = [:]
         var newLoaded = Set<Int>()
         var moved = false
+        var movedStrokes: [InkStroke] = []
         var removed = Set<ObjectIdentifier>()
         for page in loadedPages {
             let strokes = syncedPages[page] ?? []
@@ -596,14 +609,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if dx != 0 || dy != 0 {
                 for stroke in strokes { stroke.points = stroke.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) } }
                 moved = true
+                movedStrokes += strokes
             }
             newSynced[j] = strokes
             newLoaded.insert(j)
         }
         if !removed.isEmpty { inkView.strokes.removeAll { removed.contains(ObjectIdentifier($0)) } }
-        if moved { inkView.strokesEditedInPlace() }
+        if moved { inkView.strokesEditedInPlace(movedStrokes) }
         loadedPages = newLoaded
         syncedPages = newSynced
+        requestedPages.removeAll()
+        readyPages.removeAll()
 
         layout = newLayout
         layoutPageIDs = newIDs
@@ -750,27 +766,94 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return page...page
     }
 
-    /// Loads the pages around the visible ones and drops those far away (from memory and GPU).
+    /// Asks for the pages around the visible ones (visible ± `prefetchPages`): ink not in memory is
+    /// read and decoded on a background queue, ahead of time. Putting pages into the scene and
+    /// dropping far ones happen in `doPageWork`, a little per frame.
     func updateLoadedPages() {
-        guard let layout, let visible = visiblePages(), !isBusy else { return }
+        guard let layout, let visible = visiblePages() else { return }
         let count = layout.pages.count
-        let needed = Set(max(visible.lowerBound - Self.prefetchPages, 0)...min(visible.upperBound + Self.prefetchPages, count - 1))
-        let keepRange = (visible.lowerBound - Self.keepPages)...(visible.upperBound + Self.keepPages)
-        let far = loadedPages.filter { !keepRange.contains($0) }
-        guard !needed.isSubset(of: loadedPages) || !far.isEmpty else { return }
-        syncToNote()
-        let keep = loadedPages.subtracting(far).union(needed)
-        let dropped = Set(far.flatMap { syncedPages[$0] ?? [] }.map(ObjectIdentifier.init))
-        var strokes = inkView.strokes.filter { !dropped.contains(ObjectIdentifier($0)) }
-        for page in far { syncedPages[page] = nil }
-        for page in keep.subtracting(loadedPages).sorted() {
-            let fresh = note.ink(page).map { canvasStroke($0, page: page) }
-            syncedPages[page] = fresh
-            strokes += fresh
+        visibleRange = visible
+        wantedPages = Set(max(visible.lowerBound - Self.prefetchPages, 0)...min(visible.upperBound + Self.prefetchPages, count - 1))
+        let order = wantedPages.subtracting(loadedPages).subtracting(requestedPages).sorted {
+            abs($0 - visible.lowerBound) < abs($1 - visible.lowerBound)  // nearest first
         }
-        loadedPages = keep
-        inkView.strokes = strokes
-        note.releaseInk(keeping: keep)
+        for page in order {
+            requestedPages.insert(page)
+            note.loadInk(page) { [weak self] in self?.readyPages.append(page) }
+        }
+    }
+
+    /// Per frame, small steps only (each well inside one frame): put one page whose ink is ready
+    /// into the scene (visible pages first); when nothing moves and nothing is being written,
+    /// drop one page that is far away. Nothing happens while the Pencil is writing, erasing or
+    /// holding a selection: writing always comes first.
+    private func doPageWork() {
+        guard !isBusy, layout != nil else { return }
+        if let i = readyPages.firstIndex(where: { visibleRange.contains($0) }) ?? readyPages.indices.first {
+            let page = readyPages.remove(at: i)
+            requestedPages.remove(page)
+            if wantedPages.contains(page), !loadedPages.contains(page), page < note.pageCount { integrate(page) }
+            if readyPages.isEmpty { note.releaseInk(keeping: loadedPages.union(wantedPages)) }
+            return
+        }
+        let still = !scrollView.isDragging && !scrollView.isDecelerating && !scrollView.isZooming && !scrollView.isZoomBouncing
+        let keepRange = (visibleRange.lowerBound - Self.keepPages)...(visibleRange.upperBound + Self.keepPages)
+        if still, let far = loadedPages.first(where: { !keepRange.contains($0) }) {
+            drop(far)
+        }
+    }
+
+    /// Puts a page's ink (already in memory) into the scene; only its strokes go to the GPU.
+    private func integrate(_ page: Int) {
+        guard let ink = note.cachedInk(page) else {
+            note.loadInk(page) { [weak self] in self?.readyPages.append(page) }
+            return
+        }
+        let start = CACurrentMediaTime()
+        let fresh = ink.map { canvasStroke($0, page: page) }
+        syncedPages[page] = fresh
+        loadedPages.insert(page)
+        if !fresh.isEmpty { inkView.strokes += fresh }
+        FrameLog.shared.mark(String(format: "線を反映 p%d（%d本、%.1fms）", page + 1, fresh.count, (CACurrentMediaTime() - start) * 1000))
+    }
+
+    /// Takes a far page's strokes out of the scene and lets the note drop its ink from memory.
+    private func drop(_ page: Int) {
+        let start = CACurrentMediaTime()
+        syncToNote()  // its changes are handed over first
+        let gone = Set((syncedPages[page] ?? []).map(ObjectIdentifier.init))
+        if !gone.isEmpty { inkView.strokes.removeAll { gone.contains(ObjectIdentifier($0)) } }
+        syncedPages[page] = nil
+        loadedPages.remove(page)
+        note.releaseInk(keeping: loadedPages.union(wantedPages))
+        FrameLog.shared.mark(String(format: "離れたページを片付け p%d（%.1fms）", page + 1, (CACurrentMediaTime() - start) * 1000))
+    }
+
+    /// The visible pages right away (opening a note: its first frame shows the ink).
+    private func loadVisiblePagesNow() {
+        guard let visible = visiblePages() else { return }
+        for page in visible where !loadedPages.contains(page) {
+            _ = note.ink(page)
+            integrate(page)
+        }
+    }
+
+    /// Tests: finish every pending read and step (as if enough frames had passed).
+    func settleForTesting() {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            updateLoadedPages()
+            NoteDocument.waitForInkLoads()
+            // Let the main queue deliver the finished reads.
+            let pump = Date().addingTimeInterval(0.005)
+            while Date() < pump { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001)) }
+            for _ in 0..<50 { doPageWork() }
+            let keepRange = (visibleRange.lowerBound - Self.keepPages)...(visibleRange.upperBound + Self.keepPages)
+            let settled = readyPages.isEmpty && requestedPages.isEmpty && !note.isLoadingInk
+                && wantedPages.isSubset(of: loadedPages) && !loadedPages.contains(where: { !keepRange.contains($0) })
+            if settled { break }
+        }
+        note.releaseInk(keeping: loadedPages.union(wantedPages))
     }
 
     // MARK: - View state (tabs remember where they were)
@@ -795,10 +878,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Scrolls so that page `index` is at the top (CI and tests).
-    func showPage(_ index: Int) {
+    func showPage(_ index: Int, animated: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         let zoom = scrollView.zoomScale
-        scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom))
+        let target = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom))
+        if animated {
+            scrollView.setContentOffset(target, animated: true)
+        } else {
+            scrollView.contentOffset = target
+        }
         renderer.setNeedsRender()
         updateLoadedPages()
     }
@@ -846,7 +934,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             apply(state)
         }
         renderer.setNeedsRender()
-        OpenTimings.measure("4b show: load ink of the pages around the visible ones") { updateLoadedPages() }
+        requestedPages.removeAll()
+        readyPages.removeAll()
+        OpenTimings.measure("4b show: load ink of the pages around the visible ones") {
+            loadVisiblePagesNow()
+            updateLoadedPages()
+        }
         updateHistoryButtons()
     }
 
@@ -876,7 +969,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if armed {
             if hapticsToggle.isOn { impactFeedback.impactOccurred() }
             let last = note.pageCount - 1
-            if !Self.legacyPageAdd { preparedPage = note.preparePage(template: template(ofPage: last), like: last) }
+            preparedPage = note.preparePage(template: template(ofPage: last), like: last)
+            FrameLog.shared.mark("「離すと追加」表示・新しいページを準備")
+        } else {
+            preparedPage = nil  // pulled back: letting go now adds nothing
+            FrameLog.shared.mark("「離すと追加」が消えた（戻した）")
         }
     }
 
@@ -892,9 +989,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         note.insertPages([page], at: note.pageCount)
     }
 
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    /// Pull to add: the page is added as the finger lets go, before the scroll view starts to bounce
+    /// back, so it simply comes to rest on the new page (no bounce interrupted half way).
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard pullArmed else { return }
+        FrameLog.shared.begin("引っ張ってページを追加")
+        FrameLog.shared.mark("離した")
         addPageFromPull()
-        if !decelerate, hudActive { hud.end() }
+        targetContentOffset.pointee = snapped(scrollView.contentOffset)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        FrameLog.shared.mark("スクロールのアニメーション終了")
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        FrameLog.shared.mark(decelerate ? "指を離した（慣性あり）" : "指を離した")
         if !decelerate {
             snapContentOffset()
             onViewStateChange?(currentViewState())
@@ -902,7 +1013,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if hudActive { hud.end() }
+        FrameLog.shared.mark("スクロール停止")
         snapContentOffset()
         onViewStateChange?(currentViewState())
     }
@@ -1317,7 +1428,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         overlay.hidePaste()
-        if hudActive { hud.begin("スクロール") }
+        FrameLog.shared.begin("スクロール")
     }
 
     // MARK: - Eraser

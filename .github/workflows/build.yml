@@ -217,15 +217,12 @@ jobs:
           PY
 
           # Adding a page: dropped frames and the longest frame, before / after (menu and pull).
-          # Measured twice in the same run: the old behaviour (switch) and the current one.
-          run_app addpage-old -FlowNoteAddPageTiming YES -FlowNoteLegacyPageAdd YES
-          cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing-old.json
           run_app addpage-new -FlowNoteAddPageTiming YES
           cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing-new.json
           python3 - <<'PY'
           import json, statistics
           failed = False
-          for label, file in [("old (before the fix)", "shots/add-page-timing-old.json"), ("new", "shots/add-page-timing-new.json")]:
+          for label, file in [("new", "shots/add-page-timing-new.json")]:
               rows = json.load(open(file))
               for action in ["scroll", "menu", "pull"]:
                   xs = [r for r in rows if r["action"] == action]

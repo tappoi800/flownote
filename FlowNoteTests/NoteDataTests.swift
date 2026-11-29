@@ -332,7 +332,8 @@ final class NoteDataTests: XCTestCase {
     func testClosingANoteRemovesAttachmentsKeptForUndo() throws {
         let url = try library.createBlank(title: "片付け", pages: 2)
         let note = try library.open(url)
-        try note.insertPDF(makePDF(pages: 1), at: 1)
+        let pdf = makePDF(pages: 1)  // the same bytes every time (a new PDF has a new creation date)
+        try note.insertPDF(pdf, at: 1)
         try note.saveNow()
         note.deletePage(1)  // the PDF page: its attachment stays while undo can bring it back
         try note.saveNow()
@@ -342,6 +343,50 @@ final class NoteDataTests: XCTestCase {
         let back = try reread(url)
         XCTAssertTrue(back.toc.attachments.isEmpty, "closed: nothing can bring the page back any more")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 0)
+        // Not deleted yet: set aside for 7 days; the same PDF attached again takes it back.
+        let unused = url.appendingPathComponent(NoteFileStore.unusedDirectory)
+        func pdfs(_ dir: URL) throws -> Int { try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pdf") }.count }
+        XCTAssertEqual(try pdfs(unused), 1)
+        let again = try library.open(url)
+        try again.insertPDF(pdf, at: 1)
+        XCTAssertEqual(try pdfs(folder), 1, "taken back from the set-aside folder")
+        XCTAssertEqual(try pdfs(unused), 0)
+        again.deletePage(1)
+        try again.saveNow()
+        library.close(again)
+        NoteDocument.saveQueue.sync {}
+        NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, now: Date().addingTimeInterval(6 * 86_400))
+        XCTAssertEqual(try pdfs(unused), 1, "kept within 7 days")
+        NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, now: Date().addingTimeInterval(8 * 86_400))
+        XCTAssertEqual(try pdfs(unused), 0, "gone after 7 days")
+    }
+
+    func testSetAsidePDFComesBackWhenTheTableOfContentsUsesItAgain() throws {
+        let url = try library.createBlank(title: "戻す", pages: 1)
+        let note = try library.open(url)
+        try note.insertPDF(makePDF(pages: 1), at: 1)
+        try note.saveNow()
+        let tocFile = url.appendingPathComponent(NoteFormat.tocFile)
+        let olderTOC = try Data(contentsOf: tocFile)  // still uses the PDF
+        note.deletePage(1)
+        try note.saveNow()
+        library.close(note)
+        NoteDocument.saveQueue.sync {}
+        let attachments = url.appendingPathComponent("attachments")
+        let unused = url.appendingPathComponent(NoteFileStore.unusedDirectory)
+        func pdfs(_ dir: URL) -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".pdf") }.count
+        }
+        XCTAssertEqual(pdfs(attachments), 0)
+        XCTAssertEqual(pdfs(unused), 1, "set aside")
+
+        // A table of contents that still uses the PDF arrives later (as sync might deliver it).
+        try NoteFileStore.atomicWrite(olderTOC, to: tocFile)
+        let back = try library.open(url)
+        XCTAssertEqual(pdfs(attachments), 1, "moved back into attachments/")
+        XCTAssertEqual(pdfs(unused), 0)
+        XCTAssertNotNil(back.pdfPage(1), "the page shows its PDF again")
+        library.close(back)
     }
 
     func testVersion1AttachmentsGetTheirHash() throws {
@@ -381,6 +426,52 @@ final class NoteDataTests: XCTestCase {
         note.insertPage(template: TemplateLibrary.builtInPlain, size: CGSize(width: 595, height: 842), at: 0)  // before everything
         XCTAssertEqual(editor.sceneStrokeCount, count, "pages that moved keep their strokes")
         XCTAssertTrue(editor.loadedPages.contains(1))
+        library.close(note)
+    }
+
+    // MARK: - Adding pages in the editor
+
+    private func makeEditor(_ note: NoteDocument) -> InkNoteViewController {
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        return editor
+    }
+
+    func testMenuInsertStartsScrollingOnlyWhenTheNewPageIsDrawn() throws {
+        let url = try library.createBlank(title: "挿入タイル", pages: 2)
+        let note = try library.open(url)
+        let editor = makeEditor(note)
+        let started = expectation(description: "scroll started")
+        var ready = false
+        editor.onInsertScrollStart = { tilesReady in
+            ready = tilesReady
+            started.fulfill()
+        }
+        editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)  // ruled: needs tiles
+        wait(for: [started], timeout: 3)
+        XCTAssertTrue(ready, "the ruled page's tiles were drawn before the scroll began")
+        XCTAssertEqual(note.pageCount, 3)
+        library.close(note)
+    }
+
+    func testPullingBackBeforeLettingGoAddsNoPage() throws {
+        let url = try library.createBlank(title: "引っ張り", pages: 2)
+        let note = try library.open(url)
+        let editor = makeEditor(note)
+        let scroll = UIScrollView()
+        var target = CGPoint.zero
+        // Pulled far enough, then pushed back (the hint went away), then let go: nothing added.
+        editor.setPullArmed(true)
+        editor.setPullArmed(false)
+        editor.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+        editor.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        XCTAssertEqual(note.pageCount, 2)
+        // Pulled far enough and let go there: one page added.
+        editor.setPullArmed(true)
+        editor.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+        editor.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        XCTAssertEqual(note.pageCount, 3)
         library.close(note)
     }
 
