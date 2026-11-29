@@ -327,6 +327,63 @@ final class NoteDataTests: XCTestCase {
         library.close(note)
     }
 
+    // MARK: - Cleaning up and version 1 hashes
+
+    func testClosingANoteRemovesAttachmentsKeptForUndo() throws {
+        let url = try library.createBlank(title: "片付け", pages: 2)
+        let note = try library.open(url)
+        try note.insertPDF(makePDF(pages: 1), at: 1)
+        try note.saveNow()
+        note.deletePage(1)  // the PDF page: its attachment stays while undo can bring it back
+        try note.saveNow()
+        let folder = url.appendingPathComponent("attachments")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+        library.close(note)
+        let back = try reread(url)
+        XCTAssertTrue(back.toc.attachments.isEmpty, "closed: nothing can bring the page back any more")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 0)
+    }
+
+    func testVersion1AttachmentsGetTheirHash() throws {
+        let url = root.appendingPathComponent("旧形式PDF.flownote")
+        let attachment = UUID()
+        let pdf = makePDF(pages: 1)
+        try FileManager.default.createDirectory(at: url.appendingPathComponent("attachments"), withIntermediateDirectories: true)
+        try pdf.write(to: url.appendingPathComponent("attachments/\(attachment.uuidString).pdf"))
+        let v1 = """
+        {"format":"flownote","formatVersion":1,"id":"\(UUID().uuidString)","title":"旧形式PDF","created":0,"modified":0,
+         "unitWidth":400,"attachments":[{"id":"\(attachment.uuidString)","file":"attachments/\(attachment.uuidString).pdf"}],
+         "pages":[{"id":"\(UUID().uuidString)","width":400,"height":500,"background":{"kind":"pdf","attachment":"\(attachment.uuidString)","page":0}}]}
+        """
+        try Data(v1.utf8).write(to: url.appendingPathComponent(NoteFormat.tocFile))
+        let note = try library.open(url)
+        NoteDocument.saveQueue.sync {}
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(note.toc.attachments.first?.sha256, NoteDocument.sha256(pdf))
+        try note.insertPDF(pdf, at: 1)
+        XCTAssertEqual(note.toc.attachments.count, 1, "the same PDF is recognised and not stored again")
+        library.close(note)
+    }
+
+    // MARK: - Page operations in an open editor
+
+    func testAddingAPageKeepsTheLoadedInk() throws {
+        let url = try library.createBlank(title: "差分", pages: 3)
+        let note = try library.open(url)
+        note.apply([0: strokes(1), 1: strokes(2)], origin: nil)
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        let count = editor.sceneStrokeCount
+        XCTAssertGreaterThan(count, 0)
+        note.insertPage(template: TemplateLibrary.builtInPlain, size: CGSize(width: 595, height: 842), at: 3)  // at the end
+        XCTAssertEqual(editor.sceneStrokeCount, count)
+        note.insertPage(template: TemplateLibrary.builtInPlain, size: CGSize(width: 595, height: 842), at: 0)  // before everything
+        XCTAssertEqual(editor.sceneStrokeCount, count, "pages that moved keep their strokes")
+        XCTAssertTrue(editor.loadedPages.contains(1))
+        library.close(note)
+    }
+
     // MARK: - Opening speed
 
     func testCoordinatedReadIsNotHeldUpByOpenNotes() throws {
