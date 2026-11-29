@@ -60,7 +60,15 @@ final class NoteDocument: NSObject {
     var onDeletedOutside: (() -> Void)?
 
     private struct Change {
-        var pages: [UUID: (before: [PageStroke], after: [PageStroke])]
+        var pages: [UUID: (before: [PageStroke], after: [PageStroke])] = [:]
+        /// A page operation: the page list before and after, and the ink of pages that one of
+        /// the two lists does not have (so undo / redo can bring them back).
+        var structure: Structure?
+    }
+    private struct Structure {
+        var before: [NotePage]
+        var after: [NotePage]
+        var ink: [UUID: [PageStroke]]
     }
     private var undoStack: [Change] = []
     private var redoStack: [Change] = []
@@ -235,15 +243,43 @@ final class NoteDocument: NSObject {
     func undo() {
         guard let change = undoStack.popLast() else { return }
         redoStack.append(change)
-        notify(restore(change, after: false), except: nil)
+        if let structure = change.structure {
+            restoreStructure(structure, after: false)
+        } else {
+            notify(restore(change, after: false), except: nil)
+        }
         historyChanged()
     }
 
     func redo() {
         guard let change = redoStack.popLast() else { return }
         undoStack.append(change)
-        notify(restore(change, after: true), except: nil)
+        if let structure = change.structure {
+            restoreStructure(structure, after: true)
+        } else {
+            notify(restore(change, after: true), except: nil)
+        }
         historyChanged()
+    }
+
+    /// Puts the page list back as it was before (or after) a page operation.
+    private func restoreStructure(_ structure: Structure, after: Bool) {
+        let target = after ? structure.after : structure.before
+        let current = Dictionary(uniqueKeysWithValues: toc.pages.map { ($0.id, $0) })
+        let targetIDs = Set(target.map(\.id))
+        changeStructure(record: false) {
+            // Pages that stayed keep their current entry (its ink file may be newer).
+            toc.pages = target.map { current[$0.id] ?? $0 }
+            for page in target where current[page.id] == nil {
+                cache[page.id] = structure.ink[page.id] ?? []
+                revisions[page.id, default: 0] += 1
+                dirty.insert(page.id)  // written again: its old file may be gone
+            }
+            for id in current.keys where !targetIDs.contains(id) {
+                cache[id] = nil
+                dirty.remove(id)
+            }
+        }
     }
 
     private func restore(_ change: Change, after: Bool) -> Set<Int> {
@@ -272,10 +308,22 @@ final class NoteDocument: NSObject {
 
     // MARK: - Pages
 
-    /// Runs a change to the page list: views hand over unfinished work first and lay out again after.
-    private func changeStructure(_ body: () -> Void) {
+    /// Runs a change to the page list: views hand over unfinished work first and lay out again
+    /// after. Recorded as one undo step (the ink of `removing` pages is kept for undo).
+    private func changeStructure(removing: [UUID] = [], record: Bool = true, _ body: () -> Void) {
         for observer in allObservers { observer.noteWillChangeStructure(self) }
+        let before = toc.pages
+        var kept: [UUID: [PageStroke]] = [:]
+        for id in removing {
+            if let index = toc.pages.firstIndex(where: { $0.id == id }) { kept[id] = ink(index) }
+        }
         body()
+        if record {
+            for id in Set(toc.pages.map(\.id)).subtracting(before.map(\.id)) { kept[id] = cache[id] ?? [] }
+            undoStack.append(Change(structure: Structure(before: before, after: toc.pages, ink: kept)))
+            if undoStack.count > Self.maxUndo { undoStack.removeFirst() }
+            redoStack.removeAll()
+        }
         touch()
         for observer in allObservers { observer.noteDidChangeStructure(self) }
         historyChanged()
@@ -324,7 +372,7 @@ final class NoteDocument: NSObject {
 
     func deletePage(_ index: Int) {
         guard toc.pages.indices.contains(index), toc.pages.count > 1 else { return }
-        changeStructure {
+        changeStructure(removing: [toc.pages[index].id]) {
             let page = toc.pages.remove(at: index)
             cache[page.id] = nil
             dirty.remove(page.id)
@@ -431,8 +479,12 @@ final class NoteDocument: NSObject {
         }
         let usedTemplates = Set(toc.pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
         toc.templates = toc.templates.filter { usedTemplates.contains($0.id) }
-        let usedAttachments = Set(toc.pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+        // Attachments of pages that undo / redo can bring back stay too (their files must not go).
+        let historyPages = (undoStack + redoStack).compactMap(\.structure).flatMap { $0.before + $0.after }
+        let historyTemplates = Set(historyPages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
+        let usedAttachments = Set((toc.pages + historyPages).compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
             .union(toc.templates.compactMap(\.attachment))
+            .union(self.toc.templates.filter { historyTemplates.contains($0.id) }.compactMap(\.attachment))
         toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
         let attachments = toc.attachments.compactMap { entry in pendingAttachments[entry.id].map { (entry.file, $0) } }
         var thumbnail: Data?
@@ -513,18 +565,31 @@ final class NoteDocument: NSObject {
 
 extension NoteDocument: NSFilePresenter {
     var presentedItemURL: URL? { url }
-    var presentedItemOperationQueue: OperationQueue { .main }
+    /// Not the main queue: a coordinated read on the main thread must never wait for the main
+    /// thread to answer this presenter.
+    private static let presenterOperations: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.name = "flownote.presenter-callbacks"
+        return queue
+    }()
+
+    var presentedItemOperationQueue: OperationQueue { Self.presenterOperations }
 
     func presentedItemDidMove(to newURL: URL) {
-        moved(to: newURL)
-        // The file name is the note's name.
-        setTitle(newURL.deletingPathExtension().lastPathComponent)
+        DispatchQueue.main.async {
+            self.moved(to: newURL)
+            // The file name is the note's name.
+            self.setTitle(newURL.deletingPathExtension().lastPathComponent)
+        }
     }
 
     func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
-        isDeleted = true
-        onDeletedOutside?()
-        completionHandler(nil)
+        DispatchQueue.main.async {
+            self.isDeleted = true
+            self.onDeletedOutside?()
+            completionHandler(nil)
+        }
     }
 }
 

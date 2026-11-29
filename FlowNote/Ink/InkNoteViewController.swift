@@ -74,6 +74,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
     var onExport: (() -> Void)?
+    /// Called once after the next frame is drawn (CI: time until a note is on screen).
+    var onFirstFrame: (() -> Void)?
 
     // Pull past the last page to add a page.
     private let pullSlider = TuningSlider(title: "追加の引っ張り", range: 30...240, value: 90, format: "%.0f", identifier: "pullToAdd")
@@ -340,6 +342,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateLoadedPages()
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             metalView.draw()
+            if let done = onFirstFrame {
+                onFirstFrame = nil
+                done()
+            }
         }
         updateOverlay()
     }

@@ -80,6 +80,18 @@ final class NoteLibrary {
         watcher = source
     }
 
+    /// Connects to the file coordination service in the background, so opening the first note
+    /// of an app run does not wait for it.
+    func warmUp() {
+        let root = self.root
+        DispatchQueue.global(qos: .userInitiated).async {
+            OpenTimings.measure("0 warm-up: file coordination") {
+                var error: NSError?
+                NSFileCoordinator().coordinate(readingItemAt: root, options: [], error: &error) { _ in }
+            }
+        }
+    }
+
     private func changed() {
         NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
     }

@@ -274,6 +274,90 @@ final class NoteDataTests: XCTestCase {
         library.close(note)
     }
 
+    // MARK: - Undoing page operations
+
+    func testPageOperationsCanBeUndone() throws {
+        let url = try library.createBlank(title: "取り消し", pages: 3)
+        let note = try library.open(url)
+        note.apply([1: strokes(1)], origin: nil)
+        let ids = note.toc.pages.map(\.id)
+        try note.saveNow()
+
+        // Delete a page with ink, save (its file goes), undo: page and ink come back.
+        note.deletePage(1)
+        try note.saveNow()
+        XCTAssertEqual(note.pageCount, 2)
+        note.undo()
+        XCTAssertEqual(note.toc.pages.map(\.id), ids)
+        XCTAssertEqual(note.ink(1), strokes(1))
+        try note.saveNow()
+        XCTAssertEqual(try reread(url).ink(1), strokes(1), "the restored page is saved again")
+        note.redo()
+        XCTAssertEqual(note.pageCount, 2)
+        note.undo()
+
+        // Move, undo, redo.
+        note.movePage(from: 0, to: 2)
+        XCTAssertEqual(note.toc.pages.map(\.id), [ids[1], ids[2], ids[0]])
+        note.undo()
+        XCTAssertEqual(note.toc.pages.map(\.id), ids)
+        note.redo()
+        XCTAssertEqual(note.toc.pages.map(\.id), [ids[1], ids[2], ids[0]])
+        note.undo()
+
+        // Insert a PDF page, duplicate a page: each undone in turn, newest first.
+        try note.insertPDF(makePDF(pages: 2), pages: [1], at: 0)
+        note.duplicatePage(2)
+        XCTAssertEqual(note.pageCount, 5)
+        note.undo()
+        XCTAssertEqual(note.pageCount, 4)
+        note.undo()
+        XCTAssertEqual(note.toc.pages.map(\.id), ids)
+        note.redo()
+        XCTAssertEqual(note.toc.pages.first?.background.kind, .pdf)
+        try note.saveNow()
+        XCTAssertNotNil(try reread(url).pdfPage(0), "the PDF of a page that came back is still there")
+
+        // Ink undo still works after page operations (it follows the page, not its position).
+        note.apply([3: strokes(4)], origin: nil)
+        note.movePage(from: 3, to: 0)
+        note.undo()  // the move
+        note.undo()  // the ink
+        XCTAssertEqual(note.ink(3), [])
+        library.close(note)
+    }
+
+    // MARK: - Opening speed
+
+    func testCoordinatedReadIsNotHeldUpByOpenNotes() throws {
+        let url = try library.createBlank(title: "読み込み", pages: 2)
+        let note = try library.open(url)  // registers a file presenter for the package
+        Thread.sleep(forTimeInterval: 0.3)
+        var times: [Double] = []
+        for _ in 0..<5 {
+            let start = CACurrentMediaTime()
+            _ = try NoteFileStore.readTOCForOpening(at: url)
+            times.append(CACurrentMediaTime() - start)
+        }
+        // For the record: a presenter answering on the main queue (as before this change).
+        final class MainQueueProbe: NSObject, NSFilePresenter {
+            let presentedItemURL: URL?
+            let presentedItemOperationQueue = OperationQueue.main
+            init(_ url: URL) { presentedItemURL = url }
+        }
+        let probe = MainQueueProbe(url)
+        NSFileCoordinator.addFilePresenter(probe)
+        Thread.sleep(forTimeInterval: 0.3)
+        let start = CACurrentMediaTime()
+        _ = try NoteFileStore.readTOCForOpening(at: url)
+        let withMainQueuePresenter = CACurrentMediaTime() - start
+        NSFileCoordinator.removeFilePresenter(probe)
+        print(String(format: "COORDINATED READ with the note open: avg %.4fs max %.4fs; with a main-queue presenter: %.4fs",
+                     times.reduce(0, +) / Double(times.count), times.max() ?? 0, withMainQueuePresenter))
+        XCTAssertLessThan(times.max() ?? 1, 0.1)
+        library.close(note)
+    }
+
     // MARK: - Recently deleted
 
     func testDeletedNotesCanBeRestoredFor30Days() throws {

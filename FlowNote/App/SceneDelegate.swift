@@ -18,6 +18,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = root
         window.makeKeyAndVisible()
         self.window = window
+        // What every app run needs before the first note can show, done while the library is on screen.
+        RendererResources.warmUp()
+        NoteLibrary.shared.warmUp()
         self.root = root
         for context in connectionOptions.urlContexts { root.openFile(context.url) }
         for activity in connectionOptions.userActivities { open(activity) }

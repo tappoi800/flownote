@@ -47,6 +47,7 @@ final class RootViewController: UIViewController {
         let demoKeys = ["FlowNoteDemoInk", "FlowNoteDemoLasso", "FlowNoteDemoScribble", "FlowNoteDemoScribbleSetup",
                         "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo"]
         isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
+            || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -73,7 +74,16 @@ final class RootViewController: UIViewController {
         ])
 
         if isDemo {
-            openDemoNote()
+            let defaults = UserDefaults.standard
+            if let mode = defaults.string(forKey: "FlowNoteOpenTiming") {
+                select(nil)
+                runOpenTiming(mode)
+            } else if defaults.bool(forKey: "FlowNoteExportCheck") {
+                select(nil)
+                runExportCheck()
+            } else {
+                openDemoNote()
+            }
         } else {
             restoreSession()
         }
@@ -390,6 +400,24 @@ final class RootViewController: UIViewController {
         let alert = UIAlertController(title: "開けませんでした", message: error.localizedDescription, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+
+    // MARK: - For CI runs
+
+    func closeSelectedTab() {
+        if let selected { closeTab(selected) }
+    }
+
+    /// Selects the tab after the selected one (wrapping around).
+    func selectOtherTab() {
+        guard !tabs.isEmpty else { return }
+        select(((selected ?? -1) + 1) % tabs.count)
+    }
+
+    /// Runs `body` after the editor on screen has drawn its first frame.
+    func whenFirstFrameDrawn(_ body: @escaping () -> Void) {
+        guard let editor else { return body() }
+        editor.onFirstFrame = body
     }
 
     // MARK: - Remembering tabs
