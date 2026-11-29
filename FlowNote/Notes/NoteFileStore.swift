@@ -18,8 +18,9 @@ enum NoteFileStore {
         var pages: [(file: String, strokes: [PageStroke])]
         /// New attachments (relative path and contents), written before the table of contents.
         var attachments: [(file: String, data: Data)] = []
-        /// Optional new cover image (PNG).
+        /// Optional new cover image (PNG), or how to draw it (run with the save, off the main thread).
         var thumbnail: Data?
+        var makeThumbnail: (() -> Data?)? = nil
     }
 
     // MARK: - Reading
@@ -90,7 +91,7 @@ enum NoteFileStore {
             }
             try step()
             try atomicWrite(NoteFormat.encoder().encode(snapshot.toc), to: url.appendingPathComponent(NoteFormat.tocFile))
-            if let thumbnail = snapshot.thumbnail {
+            if let thumbnail = snapshot.thumbnail ?? snapshot.makeThumbnail?() {
                 try? atomicWrite(thumbnail, to: url.appendingPathComponent(NoteFormat.thumbnailFile))
             }
             removeUnreferencedFiles(in: url, toc: snapshot.toc)
