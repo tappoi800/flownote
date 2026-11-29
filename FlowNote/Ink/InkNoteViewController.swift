@@ -70,6 +70,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private var flushObserver: NSObjectProtocol?
+    /// Developer frame readout (Settings > version x5 > フレーム計測を表示).
+    private let hud = FrameHUD()
+    private var hudActive = false
     /// The tab / window asks for: the page list, inserting a PDF at a position, exporting.
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
@@ -318,11 +321,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hudActive = FrameHUD.isEnabled
+        if hudActive {
+            hud.label.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(hud.label)
+            NSLayoutConstraint.activate([
+                hud.label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+                hud.label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
+            ])
+            hud.start()
+        }
         startDisplayLink()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hud.stop()
+        hud.label.removeFromSuperview()
         if selection != nil { commitSelection() }
         syncToNote()
         onViewStateChange?(currentViewState())
@@ -358,6 +373,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let drawStart = CACurrentMediaTime()
             metalView.draw()
             drawTime = CACurrentMediaTime() - drawStart
+            if hudActive { hud.noteDraw(drawTime * 1000) }
             if let done = onFirstFrame {
                 onFirstFrame = nil
                 done()
@@ -545,6 +561,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         } else {
             OpenTimings.measure("add: editor applies the difference") { applyStructureChange() }
         }
+        if hudActive { hud.begin("ページ追加", duration: 1.5) }
     }
 
     /// CI only (`-FlowNoteLegacyPageAdd YES`): the behaviour before this change, for comparison.
@@ -877,6 +894,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         addPageFromPull()
+        if !decelerate, hudActive { hud.end() }
         if !decelerate {
             snapContentOffset()
             onViewStateChange?(currentViewState())
@@ -884,6 +902,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if hudActive { hud.end() }
         snapContentOffset()
         onViewStateChange?(currentViewState())
     }
@@ -1298,6 +1317,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         overlay.hidePaste()
+        if hudActive { hud.begin("スクロール") }
     }
 
     // MARK: - Eraser
