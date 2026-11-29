@@ -1,0 +1,141 @@
+import Foundation
+
+/// Reads and writes note packages. Every write goes to a temporary file in the same directory,
+/// is flushed to storage, and then renamed over the target (an atomic replace), so a file is
+/// always either the old or the new version, never half written. See `NoteFormat` for why a
+/// whole save is atomic too.
+///
+/// All access goes through `NSFileCoordinator`, so iCloud Drive can be added later without
+/// changing callers.
+enum NoteFileStore {
+    /// Tests only: the next save throws after this many files were written (a crash mid-save).
+    static var faultAfterWrites: Int?
+
+    struct Snapshot {
+        /// The table of contents to commit (ink file names already set for the new revisions).
+        var toc: NoteTOC
+        /// New page ink files to write first: relative path and strokes.
+        var pages: [(file: String, strokes: [PageStroke])]
+        /// Optional new cover image (PNG).
+        var thumbnail: Data?
+    }
+
+    // MARK: - Reading
+
+    static func readTOC(at package: URL) throws -> NoteTOC {
+        try coordinatedRead(package) { url in
+            try NoteTOC.decode(Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)))
+        }
+    }
+
+    static func readInk(at package: URL, file: String) throws -> [PageStroke] {
+        let data = try Data(contentsOf: package.appendingPathComponent(file))
+        let ink = try JSONDecoder().decode(PageInkFile.self, from: data)
+        guard ink.formatVersion <= NoteFormat.currentVersion else {
+            throw NoteFileError.unsupportedVersion(ink.formatVersion)
+        }
+        return ink.strokes
+    }
+
+    // MARK: - Writing
+
+    /// Writes a new note package (used when a note is created or imported).
+    static func create(at package: URL, toc: NoteTOC, attachments: [(file: String, data: Data)]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: package.appendingPathComponent(NoteFormat.pagesDirectory), withIntermediateDirectories: true)
+        try fm.createDirectory(at: package.appendingPathComponent(NoteFormat.attachmentsDirectory), withIntermediateDirectories: true)
+        for attachment in attachments {
+            try atomicWrite(attachment.data, to: package.appendingPathComponent(attachment.file))
+        }
+        try atomicWrite(NoteFormat.encoder().encode(toc), to: package.appendingPathComponent(NoteFormat.tocFile))
+    }
+
+    /// Commits a save: new page files, then the table of contents (the commit point), then the
+    /// cover; finally removes files no longer referred to.
+    static func write(_ snapshot: Snapshot, to package: URL) throws {
+        var writes = 0
+        func step() throws {
+            writes += 1
+            if let limit = faultAfterWrites, writes > limit {
+                faultAfterWrites = nil
+                throw NoteFileError.injectedFault
+            }
+        }
+        try coordinatedWrite(package) { url in
+            try FileManager.default.createDirectory(at: url.appendingPathComponent(NoteFormat.pagesDirectory),
+                                                    withIntermediateDirectories: true)
+            for page in snapshot.pages {
+                try step()
+                let data = try NoteFormat.encoder().encode(PageInkFile(strokes: page.strokes))
+                try atomicWrite(data, to: url.appendingPathComponent(page.file))
+            }
+            try step()
+            try atomicWrite(NoteFormat.encoder().encode(snapshot.toc), to: url.appendingPathComponent(NoteFormat.tocFile))
+            if let thumbnail = snapshot.thumbnail {
+                try? atomicWrite(thumbnail, to: url.appendingPathComponent(NoteFormat.thumbnailFile))
+            }
+            removeUnreferencedFiles(in: url, toc: snapshot.toc)
+        }
+    }
+
+    /// Removes leftovers of interrupted saves: temporary files and page files that the table of
+    /// contents does not refer to.
+    static func removeUnreferencedFiles(in package: URL, toc: NoteTOC) {
+        let fm = FileManager.default
+        let keep = Set(toc.pages.compactMap(\.ink))
+        for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
+            let dir = directory.isEmpty ? package : package.appendingPathComponent(directory)
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                let relative = directory.isEmpty ? name : "\(directory)/\(name)"
+                let isTemporary = name.contains(".tmp-")
+                let isStalePage = directory == NoteFormat.pagesDirectory && !keep.contains(relative)
+                if isTemporary || isStalePage {
+                    try? fm.removeItem(at: dir.appendingPathComponent(name))
+                }
+            }
+        }
+    }
+
+    /// Temporary file + flush + rename: the target is replaced in one step.
+    static func atomicWrite(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+            throw NoteFileError.io("書き込めません: \(temporary.lastPathComponent)")
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: temporary)
+            try handle.write(contentsOf: data)
+            try handle.synchronize()  // on storage before it becomes visible under the real name
+            try handle.close()
+            if rename(temporary.path, url.path) != 0 {
+                throw NoteFileError.io("置き換えに失敗しました: \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    // MARK: - Coordination
+
+    private static func coordinatedRead<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+        var result: Result<T, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
+            result = Result { try body(url) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
+    }
+
+    private static func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+        var result: Result<Void, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &coordinationError) { url in
+            result = Result { try body(url) }
+        }
+        if let coordinationError { throw coordinationError }
+        try result!.get()
+    }
+}

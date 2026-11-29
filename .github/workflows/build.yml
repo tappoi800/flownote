@@ -1,7 +1,8 @@
 name: Build and check on iPad simulator
 
 # Builds the app for the iPad simulator, launches it, and saves screenshots as an artifact:
-#   1-launch.png          Ink version right after launch (portrait)
+#   1-launch.png          right after launch: the library (portrait)
+#   0-baseline.png        the CI demo note (bundled test PDF) without ink: baseline for pixel checks
 #   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
 #   2a-before-scribble.png the demo wave plus a line to its right and a small dot
 #   2e-shapes.png         shapes drawn with the Pencil held still, adjusted, and scratch-outs near them
@@ -153,7 +154,7 @@ jobs:
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           # Baseline without ink for the pixel checks, taken once the PDF has rendered (the very
           # first launch can be screenshotted before the page tiles are drawn).
-          xcrun simctl launch "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES
           sleep 12
           xcrun simctl io "$UDID" screenshot shots/0-baseline.png
 
@@ -174,7 +175,7 @@ jobs:
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
-      - name: "UI test: draw one stroke in the Ink version"
+      - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
 

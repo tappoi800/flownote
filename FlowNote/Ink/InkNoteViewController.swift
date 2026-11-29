@@ -22,9 +22,13 @@ import UIKit
 ///   the scribbled area; the eraser
 ///   tool cuts out the touched part of strokes (Goodnotes-style). Pen/eraser switch, undo/redo,
 ///   Apple Pencil double-tap toggles the tool. Tuning sliders in the bottom-left corner.
-/// - Nothing is saved.
+/// - Notes: the editor shows one `NoteDocument` (shared with other tabs / windows showing the same
+///   note). Only the pages around the visible ones are loaded (`loadedPages`); their strokes live
+///   in the scene in canvas units. After each finished action the scene is compared page by page
+///   with what the note holds, and changed pages are handed to the note (`syncToNote`), which
+///   records one undo step, autosaves, and tells the other views. Undo / redo act on the note.
 final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPencilInteractionDelegate,
-    UIGestureRecognizerDelegate {
+    UIGestureRecognizerDelegate, NoteObserver {
     static let maxZoomFactor: CGFloat = 8
     /// Grid cell for scribble detection, in page units.
     static let scribbleCell: CGFloat = 8
@@ -32,7 +36,34 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     enum Tool { case pen, eraser, lasso }
 
-    private let document = PDFLayout.bundledDocument()
+    let note: NoteDocument
+    /// Zoom and scroll position to restore when the view is first laid out.
+    private var pendingViewState: NoteViewState?
+    /// Called when the zoom or scroll position settles (tabs remember it).
+    var onViewStateChange: ((NoteViewState) -> Void)?
+    /// Pages whose ink is in the scene, and what the note had for them (scene objects).
+    private(set) var loadedPages = Set<Int>()
+    private var syncedPages: [Int: [InkStroke]] = [:]
+    /// Pages changed elsewhere while this view was busy (applied when it is idle again).
+    private var pendingReload = Set<Int>()
+    private var syncScheduled = false
+    /// Pages loaded around the visible ones, and how far away loaded pages may stay.
+    static let prefetchPages = 2
+    static let keepPages = 4
+
+    init(note: NoteDocument, state: NoteViewState? = nil) {
+        self.note = note
+        pendingViewState = state
+        super.init(nibName: nil, bundle: nil)
+        note.addObserver(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    deinit {
+        note.removeObserver(self)
+    }
     private let scrollView = UIScrollView()
     private let contentView = UIView()
     private let metalView = MTKView()
@@ -79,8 +110,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let longPressToPaste = UILongPressGestureRecognizer()
     private let undoButton = UIButton(type: .system)
     private let redoButton = UIButton(type: .system)
-    private var undoStack: [[InkStroke]] = []
-    private var redoStack: [[InkStroke]] = []
     private var eraserSnapshot: [InkStroke]?
     private var eraserChanged = false
     private var lastEraserCenter: CGPoint?
@@ -112,9 +141,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let closeTolSlider = TuningSlider(title: "閉じる距離", range: 0.05...0.5, value: 0.25, format: "%.2f", identifier: "shapeClose")
     private let circleRatioSlider = TuningSlider(title: "円と楕円の境目", range: 0.5...1, value: 0.85, format: "%.2f", identifier: "shapeCircle")
     private let shapeTolSlider = TuningSlider(title: "形のゆるさ", range: 0.02...0.15, value: 0.06, format: "%.2f", identifier: "shapeFit")
-    private let angleSnapSlider = TuningSlider(title: "角度の吸い付き", range: 0...15, value: 5, format: "%.0f°", identifier: "shapeAngleSnap")
-    private let squareSnapSlider = TuningSlider(title: "正方形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeSquareSnap")
-    private let triangleSnapSlider = TuningSlider(title: "三角形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeTriangleSnap")
+    private let angleSnapSlider = TuningSlider(title: "角度の吸い付き", range: 0...15, value: 3, format: "%.0f°", identifier: "shapeAngleSnap")
+    private let squareSnapSlider = TuningSlider(title: "正方形の吸い付き", range: 0...0.2, value: 0.08, format: "%.2f", identifier: "shapeSquareSnap")
+    private let triangleSnapSlider = TuningSlider(title: "三角形の吸い付き", range: 0...0.2, value: 0.08, format: "%.2f", identifier: "shapeTriangleSnap")
     private let hapticsToggle = TuningToggle(title: "触覚", isOn: true, identifier: "shapeHaptics")
     private var shapeEdit: ShapeEdit?
     private var holdAnchor = CGPoint.zero
@@ -218,6 +247,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if selection != nil { commitSelection() }
+        syncToNote()
+        onViewStateChange?(currentViewState())
         displayLink?.invalidate()
         displayLink = nil
     }
@@ -235,6 +267,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Draw a frame when something changed: ink, tiles, or where the content is on screen.
     @objc private func tick() {
         guard renderer.layout != nil else { return }
+        updateLoadedPages()
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             metalView.draw()
         }
@@ -347,48 +380,231 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // MARK: - Undo / redo (snapshots of the stroke list; strokes are never mutated in place)
 
+    /// An action is about to change the strokes: hand the result to the note once it is done.
+    /// (The snapshot is no longer needed: the note keeps the history.)
     private func pushUndo(_ snapshot: [InkStroke]) {
-        undoStack.append(snapshot)
-        if undoStack.count > Self.maxUndo { undoStack.removeFirst() }
-        redoStack.removeAll()
-        updateHistoryButtons()
+        scheduleSync()
     }
 
-    @objc private func undo() {
+    @objc func undo() {
         if selection != nil {
             cancelSelection()
             return
         }
-        guard inkView.live == nil, let previous = undoStack.popLast() else { return }
-        redoStack.append(inkView.strokes)
-        inkView.strokes = previous
-        inkView.setNeedsDisplay()
-        updateHistoryButtons()
+        guard inkView.live == nil, eraserSnapshot == nil else { return }
+        syncToNote()
+        note.undo()
     }
 
-    @objc private func redo() {
+    @objc func redo() {
         if selection != nil { commitSelection() }
-        guard inkView.live == nil, let next = redoStack.popLast() else { return }
-        undoStack.append(inkView.strokes)
-        inkView.strokes = next
-        inkView.setNeedsDisplay()
-        updateHistoryButtons()
+        guard inkView.live == nil, eraserSnapshot == nil else { return }
+        syncToNote()
+        note.redo()
     }
 
     private func updateHistoryButtons() {
-        undoButton.isEnabled = !undoStack.isEmpty
-        redoButton.isEnabled = !redoStack.isEmpty
+        undoButton.isEnabled = note.canUndo
+        redoButton.isEnabled = note.canRedo
     }
+
+    // MARK: - Note (pages in the scene, sync, changes from elsewhere)
+
+    func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {
+        reloadPages(pages)
+    }
+
+    func noteHistoryDidChange(_ note: NoteDocument) {
+        updateHistoryButtons()
+    }
+
+    /// Something is in progress (writing, erasing, lasso): the scene is not settled.
+    private var isBusy: Bool {
+        inkView.live != nil || selection != nil || eraserSnapshot != nil || lassoPoints != nil || pencilManipulating
+    }
+
+    private func scheduleSync() {
+        guard !syncScheduled else { return }
+        syncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.syncScheduled = false
+            self?.syncToNote()
+        }
+    }
+
+    /// Canvas units per ink unit (1000 ink units = the note's unit width).
+    private var canvasPerInkUnit: CGFloat {
+        (layout?.scale ?? 1) * CGFloat(note.toc.unitWidth) / 1000
+    }
+
+    private func canvasStroke(_ stroke: PageStroke, page: Int) -> InkStroke {
+        let origin = layout?.pages[page].frame.origin ?? .zero
+        let k = canvasPerInkUnit
+        let color = stroke.c.count == 3 ? SIMD3<Float>(stroke.c[0], stroke.c[1], stroke.c[2]) : SIMD3<Float>(0, 0, 0)
+        let result = InkStroke(width: CGFloat(stroke.w) * k, color: color)
+        result.points = stride(from: 0, to: stroke.p.count - 1, by: 2).map {
+            CGPoint(x: origin.x + CGFloat(stroke.p[$0]) * k, y: origin.y + CGFloat(stroke.p[$0 + 1]) * k)
+        }
+        return result
+    }
+
+    private func pageStroke(_ stroke: InkStroke, page: Int) -> PageStroke {
+        let origin = layout?.pages[page].frame.origin ?? .zero
+        let k = canvasPerInkUnit
+        var flat: [Float] = []
+        flat.reserveCapacity(stroke.points.count * 2)
+        for point in stroke.points {
+            flat.append(Float((point.x - origin.x) / k))
+            flat.append(Float((point.y - origin.y) / k))
+        }
+        return PageStroke(p: flat, w: Float(stroke.width / k), c: [stroke.color.x, stroke.color.y, stroke.color.z])
+    }
+
+    /// The page a stroke belongs to: the one its middle is on (or the nearest one).
+    private func pageIndex(of stroke: InkStroke) -> Int {
+        let bounds = stroke.bounds
+        return pageIndex(atY: bounds.isNull ? 0 : bounds.midY)
+    }
+
+    private func pageIndex(atY y: CGFloat) -> Int {
+        guard let pages = layout?.pages, !pages.isEmpty else { return 0 }
+        for (index, page) in pages.enumerated() {
+            let next = index + 1 < pages.count ? pages[index + 1].frame.minY : .infinity
+            if y < (page.frame.maxY + next) / 2 { return index }
+        }
+        return pages.count - 1
+    }
+
+    private static func same(_ a: [InkStroke], _ b: [InkStroke]) -> Bool {
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) where x !== y {
+            if x.points != y.points || x.width != y.width || x.color != y.color { return false }
+        }
+        return true
+    }
+
+    /// Hands the pages whose strokes changed to the note (one undo step).
+    func syncToNote() {
+        guard layout != nil, !isBusy else { return }
+        var grouped: [Int: [InkStroke]] = [:]
+        for stroke in inkView.strokes { grouped[pageIndex(of: stroke), default: []].append(stroke) }
+        // Strokes moved onto a page that is not loaded: bring that page's ink in first.
+        let missing = Set(grouped.keys).subtracting(loadedPages)
+        if !missing.isEmpty {
+            var added: [InkStroke] = []
+            for page in missing {
+                let existing = note.ink(page).map { canvasStroke($0, page: page) }
+                syncedPages[page] = existing
+                grouped[page] = existing + (grouped[page] ?? [])
+                added += existing
+            }
+            loadedPages.formUnion(missing)
+            inkView.strokes = added + inkView.strokes
+        }
+        var changes: [Int: [PageStroke]] = [:]
+        for page in loadedPages {
+            let now = grouped[page] ?? []
+            if !Self.same(now, syncedPages[page] ?? []) {
+                changes[page] = now.map { pageStroke($0, page: page) }
+            }
+            syncedPages[page] = now
+        }
+        note.apply(changes, origin: self)
+        if !pendingReload.isEmpty { reloadPages(pendingReload) }
+    }
+
+    /// Replaces the strokes of these pages with what the note has now.
+    private func reloadPages(_ pages: Set<Int>) {
+        guard !isBusy else {
+            pendingReload.formUnion(pages)
+            return
+        }
+        pendingReload.subtract(pages)
+        let affected = pages.intersection(loadedPages)
+        guard !affected.isEmpty else { return }
+        let old = Set(affected.flatMap { syncedPages[$0] ?? [] }.map(ObjectIdentifier.init))
+        var strokes = inkView.strokes.filter { !old.contains(ObjectIdentifier($0)) }
+        for page in affected.sorted() {
+            let fresh = note.ink(page).map { canvasStroke($0, page: page) }
+            syncedPages[page] = fresh
+            strokes += fresh
+        }
+        inkView.strokes = strokes
+    }
+
+    /// Pages that intersect the visible area.
+    private func visiblePages() -> ClosedRange<Int>? {
+        guard let layout, !layout.pages.isEmpty else { return nil }
+        let zoom = max(scrollView.zoomScale, 0.0001)
+        let visible = CGRect(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom,
+                             width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
+        let hits = layout.pages.indices.filter { layout.pages[$0].frame.intersects(visible) }
+        if let first = hits.first, let last = hits.last { return first...last }
+        let page = pageIndex(atY: visible.midY)
+        return page...page
+    }
+
+    /// Loads the pages around the visible ones and drops those far away (from memory and GPU).
+    func updateLoadedPages() {
+        guard let layout, let visible = visiblePages(), !isBusy else { return }
+        let count = layout.pages.count
+        let needed = Set(max(visible.lowerBound - Self.prefetchPages, 0)...min(visible.upperBound + Self.prefetchPages, count - 1))
+        let keepRange = (visible.lowerBound - Self.keepPages)...(visible.upperBound + Self.keepPages)
+        let far = loadedPages.filter { !keepRange.contains($0) }
+        guard !needed.isSubset(of: loadedPages) || !far.isEmpty else { return }
+        syncToNote()
+        let keep = loadedPages.subtracting(far).union(needed)
+        let dropped = Set(far.flatMap { syncedPages[$0] ?? [] }.map(ObjectIdentifier.init))
+        var strokes = inkView.strokes.filter { !dropped.contains(ObjectIdentifier($0)) }
+        for page in far { syncedPages[page] = nil }
+        for page in keep.subtracting(loadedPages).sorted() {
+            let fresh = note.ink(page).map { canvasStroke($0, page: page) }
+            syncedPages[page] = fresh
+            strokes += fresh
+        }
+        loadedPages = keep
+        inkView.strokes = strokes
+        note.releaseInk(keeping: keep)
+    }
+
+    // MARK: - View state (tabs remember where they were)
+
+    func currentViewState() -> NoteViewState {
+        let width = max(scrollView.contentSize.width, 1)
+        return NoteViewState(zoom: Double(scrollView.zoomScale),
+                             x: Double(scrollView.contentOffset.x / width),
+                             y: Double(scrollView.contentOffset.y / width))
+    }
+
+    private func apply(_ state: NoteViewState) {
+        scrollView.zoomScale = snappedZoom(min(max(CGFloat(state.zoom), 1), Self.maxZoomFactor))
+        let width = scrollView.contentSize.width
+        scrollView.contentOffset = snapped(CGPoint(x: CGFloat(state.x) * width, y: CGFloat(state.y) * width))
+        renderer.setNeedsRender()
+    }
+
+    /// Scrolls so that page `index` is at the top (CI and tests).
+    func showPage(_ index: Int) {
+        guard let layout, layout.pages.indices.contains(index) else { return }
+        let zoom = scrollView.zoomScale
+        scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom))
+        renderer.setNeedsRender()
+        updateLoadedPages()
+    }
+
+    /// Strokes currently in the scene (tests).
+    var sceneStrokeCount: Int { inkView.strokes.count }
 
     // MARK: - Layout (fit-width = zoom 1.0)
 
     private func relayout(forWidth width: CGFloat) {
         if selection != nil { commitSelection() }
+        syncToNote()
         let factor = layoutWidth > 0 ? width / layoutWidth : 1
         let zoom = scrollView.zoomScale
         let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom)
 
-        let newLayout = PDFLayout(document: document, width: width, pixel: pixel)
+        let newLayout = PDFLayout(note: note, width: width, pixel: pixel)
         layout = newLayout
         layoutWidth = width
 
@@ -399,15 +615,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.layout = newLayout
         renderer.tiles.reset(layout: newLayout)
 
+        // The ink is reloaded from the note at the new size (the note keeps it in page units).
+        loadedPages = []
+        syncedPages = [:]
+        inkView.strokes = []
         if abs(factor - 1) > 0.0001 {
-            // Window width changed (rotation, Split View): keep the ink on the same spot of the page.
-            // Strokes are shared between the current list and the undo/redo snapshots: scale each once.
-            var seen = Set<ObjectIdentifier>()
-            let all = inkView.strokes + undoStack.flatMap { $0 } + redoStack.flatMap { $0 } + (eraserSnapshot ?? []) + clipboard
-            for stroke in all where seen.insert(ObjectIdentifier(stroke)).inserted {
-                stroke.scale(by: factor)
-            }
-            inkView.strokesEditedInPlace()
+            for stroke in clipboard { stroke.scale(by: factor) }
         }
 
         scrollView.minimumZoomScale = 1
@@ -416,7 +629,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.zoomScale = snappedZoom(min(max(zoom, 1), Self.maxZoomFactor))
         let z = scrollView.zoomScale
         scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
+        if let state = pendingViewState {
+            pendingViewState = nil
+            apply(state)
+        }
         renderer.setNeedsRender()
+        updateLoadedPages()
+        updateHistoryButtons()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
@@ -427,14 +646,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             scrollView.zoomScale = zoom
         }
         snapContentOffset()
+        onViewStateChange?(currentViewState())
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { snapContentOffset() }
+        if !decelerate {
+            snapContentOffset()
+            onViewStateChange?(currentViewState())
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         snapContentOffset()
+        onViewStateChange?(currentViewState())
     }
 
     private func snappedZoom(_ zoom: CGFloat) -> CGFloat {
@@ -464,11 +688,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - Strokes
 
     /// Canvas units per page unit (1000 page units = width of the widest page).
-    private var canvasUnitsPerPageUnit: CGFloat {
-        (layout?.pages.map(\.frame.width).max() ?? scrollView.bounds.width) / 1000
-    }
+    private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit }
 
-    private func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+    func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
         // touching elsewhere.
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
@@ -737,6 +959,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         manipulation = nil
         pencilManipulating = false
         updateOverlay()
+        scheduleSync()
     }
 
     /// Undo while selected: back to how it was before the selection was taken.
@@ -747,6 +970,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         manipulation = nil
         pencilManipulating = false
         updateOverlay()
+        scheduleSync()
     }
 
     /// The selection's strokes as they look now, centred on (0, 0), for the clipboard.
@@ -764,6 +988,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             pushUndo(selection.snapshot)  // the strokes are already out of the list
         }
         self.selection = nil
+        scheduleSync()
     }
 
     private func selectionAction(_ action: SelectionOverlay.Action) {
@@ -877,6 +1102,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 pushUndo(snapshot)
             }
             eraserSnapshot = nil
+            scheduleSync()
             lastEraserCenter = nil
             eraserCursor.isHidden = true
         }
