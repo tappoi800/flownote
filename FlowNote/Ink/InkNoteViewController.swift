@@ -793,6 +793,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let page = readyPages.remove(at: i)
             requestedPages.remove(page)
             if wantedPages.contains(page), !loadedPages.contains(page), page < note.pageCount { integrate(page) }
+            if readyPages.isEmpty { note.releaseInk(keeping: loadedPages.union(wantedPages)) }
             return
         }
         let still = !scrollView.isDragging && !scrollView.isDecelerating && !scrollView.isZooming && !scrollView.isZoomBouncing
@@ -837,16 +838,22 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
-    /// Tests: finish every pending read and step.
+    /// Tests: finish every pending read and step (as if enough frames had passed).
     func settleForTesting() {
-        updateLoadedPages()
-        NoteDocument.waitForInkLoads()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        var guardCount = 0
-        while (!readyPages.isEmpty || loadedPages.contains(where: { !((visibleRange.lowerBound - Self.keepPages)...(visibleRange.upperBound + Self.keepPages)).contains($0) })), guardCount < 1000 {
-            doPageWork()
-            guardCount += 1
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            updateLoadedPages()
+            NoteDocument.waitForInkLoads()
+            // Let the main queue deliver the finished reads.
+            let pump = Date().addingTimeInterval(0.005)
+            while Date() < pump { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001)) }
+            for _ in 0..<50 { doPageWork() }
+            let keepRange = (visibleRange.lowerBound - Self.keepPages)...(visibleRange.upperBound + Self.keepPages)
+            let settled = readyPages.isEmpty && requestedPages.isEmpty && !note.isLoadingInk
+                && wantedPages.isSubset(of: loadedPages) && !loadedPages.contains(where: { !keepRange.contains($0) })
+            if settled { break }
         }
+        note.releaseInk(keeping: loadedPages.union(wantedPages))
     }
 
     // MARK: - View state (tabs remember where they were)

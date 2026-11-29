@@ -332,7 +332,8 @@ final class NoteDataTests: XCTestCase {
     func testClosingANoteRemovesAttachmentsKeptForUndo() throws {
         let url = try library.createBlank(title: "片付け", pages: 2)
         let note = try library.open(url)
-        try note.insertPDF(makePDF(pages: 1), at: 1)
+        let pdf = makePDF(pages: 1)  // the same bytes every time (a new PDF has a new creation date)
+        try note.insertPDF(pdf, at: 1)
         try note.saveNow()
         note.deletePage(1)  // the PDF page: its attachment stays while undo can bring it back
         try note.saveNow()
@@ -347,7 +348,7 @@ final class NoteDataTests: XCTestCase {
         func pdfs(_ dir: URL) throws -> Int { try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pdf") }.count }
         XCTAssertEqual(try pdfs(unused), 1)
         let again = try library.open(url)
-        try again.insertPDF(makePDF(pages: 1), at: 1)
+        try again.insertPDF(pdf, at: 1)
         XCTAssertEqual(try pdfs(folder), 1, "taken back from the set-aside folder")
         XCTAssertEqual(try pdfs(unused), 0)
         again.deletePage(1)
