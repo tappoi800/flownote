@@ -10,12 +10,27 @@ import PDFKit
 /// Pages keep their own size, so mixed page sizes stay in proportion to each other.
 struct PDFLayout {
     struct Page {
-        /// The PDF page drawn as the background; nil for a blank page.
+        /// The PDF page drawn as the background, if any.
         let ref: CGPDFPage?
         /// Where the page sits in the canvas content, in canvas units (zoom 1).
         let frame: CGRect
         /// The page size in PDF points (after its /Rotate is applied).
         let pointSize: CGSize
+        /// The PDF is a template: scaled to fit the page instead of drawn at its own size.
+        var fitPDF = false
+        /// Paper drawn from settings (ruled, grid, ...), nil for none.
+        var paper: PaperStyle?
+
+        /// Plain white pages without a PDF need no tiles (the renderer draws white paper).
+        var needsTiles: Bool { ref != nil || !(paper?.isPlainWhite ?? true) }
+    }
+
+    /// What a page shows, before layout.
+    struct Source {
+        var ref: CGPDFPage?
+        var size: CGSize
+        var fitPDF = false
+        var paper: PaperStyle?
     }
 
     /// Margins in PDF points (scaled with everything else).
@@ -28,27 +43,25 @@ struct PDFLayout {
     let scale: CGFloat
 
     init(document: PDFDocument, width: CGFloat, pixel: CGFloat) {
-        var sizes: [(CGPDFPage?, CGSize)] = []
+        var sources: [Source] = []
         for index in 0..<document.pageCount {
             guard let ref = document.page(at: index)?.pageRef else { continue }
-            let box = ref.getBoxRect(.cropBox)
-            let quarterTurns = ((ref.rotationAngle / 90) % 4 + 4) % 4
-            let size = quarterTurns % 2 == 1 ? CGSize(width: box.height, height: box.width) : box.size
-            sizes.append((ref, size))
+            sources.append(Source(ref: ref, size: PageArt.pdfSize(ref)))
         }
-        self.init(pages: sizes, width: width, pixel: pixel)
+        self.init(pages: sources, width: width, pixel: pixel)
     }
 
-    /// The pages of a note (PDF background or blank, each with its size in PDF points).
+    /// The pages of a note (each with its size in PDF points and its background).
     init(note: NoteDocument, width: CGFloat, pixel: CGFloat) {
         self.init(pages: note.toc.pages.indices.map { index in
             let page = note.toc.pages[index]
-            return (note.pdfPage(index), CGSize(width: page.width, height: page.height))
+            return Source(ref: note.pdfPage(index), size: CGSize(width: page.width, height: page.height),
+                          fitPDF: page.background.kind == .pdfTemplate, paper: page.background.paper)
         }, width: width, pixel: pixel)
     }
 
-    init(pages sizes: [(CGPDFPage?, CGSize)], width: CGFloat, pixel: CGFloat) {
-        let maxWidth = sizes.map(\.1.width).max() ?? 612
+    init(pages sources: [Source], width: CGFloat, pixel: CGFloat) {
+        let maxWidth = sources.map(\.size.width).max() ?? 612
         let columnWidth = maxWidth + Self.margin * 2
         let scale = width / columnWidth
         // Page origins land on device pixels.
@@ -56,11 +69,12 @@ struct PDFLayout {
 
         var y = Self.margin * scale
         var pages: [Page] = []
-        for (ref, size) in sizes {
+        for source in sources {
+            let size = source.size
             let w = size.width * scale
             let h = size.height * scale
             let frame = CGRect(x: snap((width - w) / 2), y: snap(y), width: w, height: h)
-            pages.append(Page(ref: ref, frame: frame, pointSize: size))
+            pages.append(Page(ref: source.ref, frame: frame, pointSize: size, fitPDF: source.fitPDF, paper: source.paper))
             y = frame.maxY + Self.gap * scale
         }
         self.pages = pages

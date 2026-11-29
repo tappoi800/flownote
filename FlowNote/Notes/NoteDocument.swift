@@ -105,7 +105,8 @@ final class NoteDocument {
     /// The page's PDF background, if it has one.
     func pdfPage(_ index: Int) -> CGPDFPage? {
         let background = toc.pages[index].background
-        guard background.kind == .pdf, let attachment = background.attachment, let number = background.page else { return nil }
+        guard background.kind == .pdf || background.kind == .pdfTemplate,
+              let attachment = background.attachment, let number = background.page else { return nil }
         return pdf(attachment)?.page(at: number + 1)
     }
 
@@ -231,7 +232,7 @@ final class NoteDocument {
         var thumbnail: Data?
         if let first = toc.pages.first, dirty.contains(first.id) || !FileManager.default.fileExists(
             atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path) {
-            thumbnail = NoteThumbnail.render(page: first, background: pdfPage(0), ink: ink(0), unitWidth: toc.unitWidth)
+            thumbnail = NoteThumbnail.render(page: first, pdf: pdfPage(0), ink: ink(0), unitWidth: toc.unitWidth)
         }
         return (NoteFileStore.Snapshot(toc: toc, pages: pages, thumbnail: thumbnail), written)
     }
@@ -309,7 +310,7 @@ private extension Result {
 enum NoteThumbnail {
     static let width: CGFloat = 240
 
-    static func render(page: NotePage, background: CGPDFPage?, ink: [PageStroke], unitWidth: Double) -> Data? {
+    static func render(page: NotePage, pdf: CGPDFPage?, ink: [PageStroke], unitWidth: Double) -> Data? {
         guard page.width > 0, page.height > 0 else { return nil }
         let scale = width / CGFloat(page.width)
         let size = CGSize(width: width, height: (CGFloat(page.height) * scale).rounded())
@@ -319,15 +320,11 @@ enum NoteThumbnail {
             let cg = context.cgContext
             UIColor.white.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
-            if let background {
-                cg.saveGState()
-                cg.translateBy(x: 0, y: size.height)
-                cg.scaleBy(x: scale, y: -scale)
-                let target = CGRect(x: 0, y: 0, width: page.width, height: page.height)
-                cg.concatenate(background.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
-                cg.drawPDFPage(background)
-                cg.restoreGState()
-            }
+            cg.saveGState()
+            cg.scaleBy(x: scale, y: scale)
+            PageArt.draw(paper: page.background.paper, pdf: pdf, fitPDF: page.background.kind == .pdfTemplate,
+                         size: CGSize(width: page.width, height: page.height), in: cg)
+            cg.restoreGState()
             let unit = CGFloat(unitWidth) / 1000 * scale  // thumbnail points per ink unit
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
