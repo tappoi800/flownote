@@ -103,6 +103,41 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// On: going round a stroke twice or more is a scribble even without touching it.
     private let turnsToggle = TuningToggle(title: "2周で消す", isOn: true, identifier: "scribbleTurns")
 
+    // Shapes: hold the Pencil still to turn the stroke into a shape, then keep moving to adjust it.
+    private let holdTimeSlider = TuningSlider(title: "止める時間", range: 0.2...1.5, value: 0.5, format: "%.2f", identifier: "shapeHoldTime")
+    /// How still the Pencil must be (points on screen).
+    private let holdRadiusSlider = TuningSlider(title: "止める範囲", range: 1...12, value: 4, format: "%.0f", identifier: "shapeHoldRadius")
+    private let lineTolSlider = TuningSlider(title: "直線のゆるさ", range: 0.01...0.2, value: 0.06, format: "%.2f", identifier: "shapeLine")
+    private let cornerTolSlider = TuningSlider(title: "角の検出", range: 0.02...0.2, value: 0.08, format: "%.2f", identifier: "shapeCorner")
+    private let closeTolSlider = TuningSlider(title: "閉じる距離", range: 0.05...0.5, value: 0.25, format: "%.2f", identifier: "shapeClose")
+    private let circleRatioSlider = TuningSlider(title: "円と楕円の境目", range: 0.5...1, value: 0.85, format: "%.2f", identifier: "shapeCircle")
+    private let shapeTolSlider = TuningSlider(title: "形のゆるさ", range: 0.02...0.15, value: 0.06, format: "%.2f", identifier: "shapeFit")
+    private let angleSnapSlider = TuningSlider(title: "角度の吸い付き", range: 0...15, value: 5, format: "%.0f°", identifier: "shapeAngleSnap")
+    private let squareSnapSlider = TuningSlider(title: "正方形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeSquareSnap")
+    private let triangleSnapSlider = TuningSlider(title: "三角形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeTriangleSnap")
+    private let hapticsToggle = TuningToggle(title: "触覚", isOn: true, identifier: "shapeHaptics")
+    private var shapeEdit: ShapeEdit?
+    private var holdAnchor = CGPoint.zero
+    private var holdStart: TimeInterval = 0
+    private var holdTried = false
+    private var holdTimer: Timer?
+    private var lastSampleTime: TimeInterval = 0
+    private lazy var canvasFeedback: AnyObject? = {
+        if #available(iOS 17.5, *) { return UICanvasFeedbackGenerator(view: view) }
+        return nil
+    }()
+    private let impactFeedback = UIImpactFeedbackGenerator(style: .light)
+    /// CI only: what the shape demo recognised, snapped and committed.
+    private var shapeLog: [[String: Any]] = []
+    private var shapeLogCase = ""
+
+    private var shapeTuning: ShapeTuning {
+        ShapeTuning(lineTolerance: CGFloat(lineTolSlider.value), cornerTolerance: CGFloat(cornerTolSlider.value),
+                    closeTolerance: CGFloat(closeTolSlider.value), circleRatio: CGFloat(circleRatioSlider.value),
+                    shapeTolerance: CGFloat(shapeTolSlider.value), angleSnapDegrees: CGFloat(angleSnapSlider.value),
+                    squareSnap: CGFloat(squareSnapSlider.value), triangleSnap: CGFloat(triangleSnapSlider.value))
+    }
+
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
 
@@ -266,9 +301,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton], axis: .horizontal)
         let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let shapeTuningPanel = makePanel([holdTimeSlider, holdRadiusSlider, lineTolSlider, cornerTolSlider, closeTolSlider,
+                                          circleRatioSlider, shapeTolSlider, angleSnapSlider, squareSnapSlider,
+                                          triangleSnapSlider, hapticsToggle], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
+        view.addSubview(shapeTuningPanel)
         NSLayoutConstraint.activate([
+            shapeTuningPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            shapeTuningPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
             toolbar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             toolbar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             tuning.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
@@ -466,20 +507,51 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(widthSlider.value) * canvasUnitsPerPageUnit, color: penColor)
             strokeStartTime = first.time
+            lastSampleTime = first.time
             liveRaw = [first.location]
             inkView.live = stroke
             stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / zoom)
             refreshLive(stroke, from: 0)
+            shapeEdit = nil
+            resetHold(at: first.location, time: first.time)
         case .move:
             guard let stroke = inkView.live else { return }
+            if shapeEdit != nil {
+                if let last = samples.last { lastSampleTime = last.time; updateShape(to: last.location) }
+                return
+            }
             let start = max(stroke.points.count - 1, 0)
             for sample in samples {
                 stroke.points += modeler.move(to: sample.location, time: sample.time)
                 liveRaw.append(sample.location)
             }
             refreshLive(stroke, from: start)
+            // Holding the Pencil still turns the stroke into a shape.
+            for sample in samples {
+                lastSampleTime = sample.time
+                let radius = CGFloat(holdRadiusSlider.value) / scrollView.zoomScale
+                if hypot(sample.location.x - holdAnchor.x, sample.location.y - holdAnchor.y) > radius {
+                    resetHold(at: sample.location, time: sample.time)
+                } else if !holdTried, sample.time - holdStart >= Double(holdTimeSlider.value) {
+                    recognizeShape(pen: sample.location)
+                    if shapeEdit != nil { break }
+                }
+            }
+            if shapeEdit != nil, let last = samples.last { updateShape(to: last.location) }
         case .up:
             guard let stroke = inkView.live, let last = samples.last else { return }
+            holdTimer?.invalidate()
+            if let edit = shapeEdit {
+                // A shape: commit it as an ordinary stroke (one undo step); never a scribble.
+                shapeEdit = nil
+                stroke.points = edit.current.outline(step: canvasUnitsPerPageUnit)
+                inkView.prediction = []
+                inkView.live = nil
+                pushUndo(inkView.strokes)
+                inkView.strokes.append(stroke)
+                shapeLog.append(["case": shapeLogCase, "event": "committed"].merging(edit.current.summary) { $1 })
+                return
+            }
             let start = max(stroke.points.count - 1, 0)
             stroke.points += modeler.end(at: last.location, time: last.time)
             if stroke.points.isEmpty { stroke.points = [last.location] }
@@ -491,14 +563,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // scribble itself is not kept. A scribble that would erase nothing (it only painted a
             // small part of a long line, say) stays on the page as ordinary ink.
             if tool == .pen,
-               let targets = InkGeometry.scribbleTargets(stroke, raw: liveRaw + [last.location], others: inkView.strokes,
-                                                         minSwings: Int(swingsSlider.value.rounded()),
-                                                         minInkPasses: Int(inkCrossSlider.value.rounded()),
-                                                         minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
-                                                         duration: last.time - strokeStartTime,
-                                                         minSwingsPerSecond: CGFloat(speedSlider.value),
-                                                         maxSpacing: CGFloat(densitySlider.value),
-                                                         scribbleByTurns: turnsToggle.isOn),
+               let targets = scribbleTargets(stroke, raw: liveRaw + [last.location], duration: last.time - strokeStartTime, step: step),
                !targets.isEmpty {
                 pushUndo(inkView.strokes)
                 let ids = Set(targets.map(ObjectIdentifier.init))
@@ -510,12 +575,81 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             inkView.strokes.append(stroke)
             inkView.invalidate(dirty, width: stroke.width)
         case .cancel:
+            holdTimer?.invalidate()
+            shapeEdit = nil
             if let stroke = inkView.live {
                 let dirty = stroke.points + inkView.prediction
                 inkView.live = nil
                 inkView.prediction = []
                 inkView.invalidate(dirty, width: stroke.width)
             }
+        }
+    }
+
+    private func scribbleTargets(_ stroke: InkStroke, raw: [CGPoint], duration: TimeInterval, step: CGFloat) -> [InkStroke]? {
+        InkGeometry.scribbleTargets(stroke, raw: raw, others: inkView.strokes,
+                                    minSwings: Int(swingsSlider.value.rounded()),
+                                    minInkPasses: Int(inkCrossSlider.value.rounded()),
+                                    minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
+                                    duration: duration,
+                                    minSwingsPerSecond: CGFloat(speedSlider.value),
+                                    maxSpacing: CGFloat(densitySlider.value),
+                                    scribbleByTurns: turnsToggle.isOn)
+    }
+
+    // MARK: - Shapes
+
+    /// The Pencil moved: hold detection starts again from here.
+    private func resetHold(at point: CGPoint, time: TimeInterval) {
+        holdAnchor = point
+        holdStart = time
+        holdTried = false
+        holdTimer?.invalidate()
+        guard let stroke = inkView.live else { return }
+        // The Pencil may send no events while perfectly still, so a timer also watches.
+        holdTimer = Timer.scheduledTimer(withTimeInterval: Double(holdTimeSlider.value), repeats: false) { [weak self] _ in
+            guard let self, self.inkView.live === stroke, self.shapeEdit == nil, !self.holdTried else { return }
+            self.recognizeShape(pen: self.liveRaw.last ?? self.holdAnchor)
+        }
+    }
+
+    private func recognizeShape(pen: CGPoint) {
+        guard tool == .pen, let stroke = inkView.live, shapeEdit == nil else { return }
+        holdTried = true
+        let step = 2 * canvasUnitsPerPageUnit
+        // A scratch-out held still before lifting stays a scratch-out (erased on lift).
+        if let targets = scribbleTargets(stroke, raw: liveRaw, duration: lastSampleTime - strokeStartTime, step: step),
+           !targets.isEmpty { return }
+        guard let shape = ShapeRecognizer.recognize(liveRaw, pen: pen, tuning: shapeTuning, step: step) else { return }
+        shapeEdit = ShapeEdit(shape: shape, pen: pen)
+        inkView.prediction = []
+        stroke.points = shape.outline(step: canvasUnitsPerPageUnit)
+        inkView.setNeedsDisplay()
+        feedback(snap: false, at: pen)
+        shapeLog.append(["case": shapeLogCase, "event": "recognized"].merging(shape.summary) { $1 })
+    }
+
+    private func updateShape(to pen: CGPoint) {
+        guard var edit = shapeEdit, let stroke = inkView.live else { return }
+        let snapped = edit.update(pen: pen, tuning: shapeTuning, minSize: 2 * canvasUnitsPerPageUnit)
+        shapeEdit = edit
+        stroke.points = edit.current.outline(step: canvasUnitsPerPageUnit)
+        inkView.setNeedsDisplay()
+        if snapped, let snap = edit.snap {
+            feedback(snap: true, at: pen)
+            shapeLog.append(["case": shapeLogCase, "event": "snap", "snap": snap])
+        }
+    }
+
+    /// A light tap on Apple Pencil Pro (or the iPad) when a shape forms or snaps.
+    private func feedback(snap: Bool, at canvasPoint: CGPoint) {
+        guard hapticsToggle.isOn else { return }
+        let t = canvasTransform()
+        let point = CGPoint(x: canvasPoint.x * t.scale + t.origin.x, y: canvasPoint.y * t.scale + t.origin.y)
+        if #available(iOS 17.5, *), let generator = canvasFeedback as? UICanvasFeedbackGenerator {
+            if snap { generator.alignmentOccurred(at: point) } else { generator.pathCompleted(at: point) }
+        } else {
+            impactFeedback.impactOccurred()
         }
     }
 
@@ -951,12 +1085,116 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 }, at: 70, rate: 960)
             }
         }
+        if defaults.bool(forKey: "FlowNoteDemoShapes") {
+            runShapeDemo(page: page)
+        }
         let factor = defaults.double(forKey: "FlowNoteZoom")
         if factor > 1 {
             scrollView.zoomScale = snappedZoom(min(CGFloat(factor), Self.maxZoomFactor))
             let z = scrollView.zoomScale
             scrollView.contentOffset = snapped(CGPoint(x: (page.minX + 180) * z, y: (page.minY + 110) * z))
             renderer.setNeedsRender()
+        }
+    }
+
+    /// CI only (`-FlowNoteDemoShapes YES`): draws shapes with the Pencil held still, adjusts them,
+    /// checks that scratch-outs are not mistaken for shapes, and writes what happened to
+    /// Documents/shapes.json.
+    private func runShapeDemo(page: CGRect) {
+        func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: page.minX + x, y: page.minY + y) }
+        func noise(_ i: Int) -> CGFloat { 0.8 * sin(CGFloat(i) * 1.3) + 0.5 * sin(CGFloat(i) * 0.41) }
+        var clock: Double = 200
+        /// Pencil down along `points`, then (optionally) held still, then moved by `edit`, then up.
+        func stroke(_ name: String, _ points: [CGPoint], rate: Double = 240, hold: Bool, edit: CGPoint = .zero,
+                    holdAfterEdit: Bool = false) {
+            shapeLogCase = name
+            handle(.down, [.init(location: points[0], time: clock)])
+            for p in points.dropFirst() {
+                clock += 1 / rate
+                handle(.move, [.init(location: p, time: clock)])
+            }
+            var pen = points[points.count - 1]
+            if hold {
+                // Still, apart from a little hand tremor.
+                let duration = Double(holdTimeSlider.value) + 0.25
+                for i in 0..<Int(duration * 120) {
+                    clock += 1.0 / 120
+                    handle(.move, [.init(location: CGPoint(x: pen.x + 0.3 * sin(CGFloat(i)), y: pen.y + 0.3 * cos(CGFloat(i))), time: clock)])
+                }
+            }
+            if edit != .zero {
+                let start = pen
+                for i in 1...30 {
+                    clock += 1.0 / 120
+                    pen = CGPoint(x: start.x + edit.x * CGFloat(i) / 30, y: start.y + edit.y * CGFloat(i) / 30)
+                    handle(.move, [.init(location: pen, time: clock)])
+                }
+            }
+            clock += 1.0 / 120
+            handle(.up, [.init(location: pen, time: clock)])
+            clock += 1
+        }
+        func polyline(_ vertices: [CGPoint]) -> [CGPoint] {
+            InkGeometry.resample(vertices, step: 1).enumerated().map { CGPoint(x: $1.x + noise($0) * 0.6, y: $1.y + noise($0 + 7) * 0.6) }
+        }
+        func ellipse(_ c: CGPoint, _ a: CGFloat, _ b: CGFloat, _ angle: CGFloat, sweep: CGFloat) -> [CGPoint] {
+            let n = Int(2 * CGFloat.pi * sqrt((a * a + b * b) / 2) * sweep / 360)
+            return (0...n).map { i in
+                let t = CGFloat(i) / CGFloat(n) * sweep * .pi / 180
+                let q = InkShape.rotate(CGPoint(x: a * cos(t), y: b * sin(t)), by: angle * .pi / 180)
+                return CGPoint(x: c.x + q.x + noise(i), y: c.y + q.y + noise(i + 3))
+            }
+        }
+        func line(_ a: CGPoint, _ b: CGPoint) {
+            shapeLogCase = "ink"
+            stroke("ink", InkGeometry.resample([a, b], step: 1), hold: false)
+        }
+        func zigzag(x0: CGFloat, y: CGFloat, width: CGFloat, swings: Int, amplitude: CGFloat) -> [CGPoint] {
+            polyline((0...swings).map { P(x0 + width * CGFloat($0) / CGFloat(swings), y + ($0 % 2 == 0 ? -amplitude : amplitude)) })
+        }
+
+        // Row A: a slightly bowed, slightly tilted line, adjusted until it snaps horizontal;
+        // an L shape; a zigzag.
+        let bowed = (0...200).map { i -> CGPoint in
+            let t = CGFloat(i) / 200
+            return P(220 + 200 * t, 120 + 10 * t + 4 * sin(.pi * t) + noise(i))
+        }
+        stroke("line", bowed, hold: true, edit: CGPoint(x: 30, y: -8))
+        stroke("L", polyline([P(460, 100), P(460, 190), P(580, 190)]), hold: true)
+        stroke("zigzag", polyline([P(620, 100), P(660, 170), P(700, 100), P(740, 170), P(780, 100)]), hold: true)
+
+        // Row B: a circle (made bigger), an ellipse at 30° (turned until it snaps level), a
+        // rectangle tilted 4° (snaps level when recognised; then pulled into a square).
+        stroke("circle", ellipse(P(280, 320), 50, 50, 0, sweep: 340), hold: true,
+               edit: CGPoint(x: 15 * cos(-20 * CGFloat.pi / 180), y: 15 * sin(-20 * CGFloat.pi / 180)))
+        stroke("ellipse", ellipse(P(450, 320), 70, 30, 30, sweep: 350), hold: true, edit: CGPoint(x: 13.6, y: -33.1))
+        let rect = [P(560, 270), P(700, 270), P(700, 350), P(560, 350), P(561, 273)].map { p -> CGPoint in
+            let c = P(630, 310)
+            let q = InkShape.rotate(CGPoint(x: p.x - c.x, y: p.y - c.y), by: 4 * .pi / 180)
+            return CGPoint(x: c.x + q.x, y: c.y + q.y)
+        }
+        stroke("rectangle", polyline(rect), hold: true, edit: CGPoint(x: 58, y: 2))
+
+        // Row C: triangles, adjusted until they snap equilateral / isosceles.
+        stroke("equilateral", polyline([P(270, 440), P(320, 540), P(220, 540), P(269, 443)]), hold: true, edit: CGPoint(x: 0, y: 12))
+        stroke("isosceles", polyline([P(430, 450), P(520, 540), P(400, 540), P(429, 453)]), hold: true, edit: CGPoint(x: 28, y: 0))
+
+        // Row D: scratch-outs stay scratch-outs (held or not; a held scratch-out is never turned into
+        // a shape), a shape drawn across ink leaves the ink alone, and the same zigzag drawn fast
+        // without holding is a scratch-out.
+        line(P(220, 650), P(260, 650))
+        stroke("scribble", zigzag(x0: 215, y: 650, width: 50, swings: 10, amplitude: 12), rate: 900, hold: false)
+        line(P(320, 650), P(360, 650))
+        stroke("held scribble", zigzag(x0: 315, y: 650, width: 50, swings: 10, amplitude: 12), rate: 900, hold: true)
+        line(P(460, 650), P(610, 650))
+        stroke("zigzag over ink", zigzag(x0: 460, y: 650, width: 150, swings: 12, amplitude: 40), rate: 240, hold: true)
+        line(P(660, 650), P(810, 650))
+        stroke("same zigzag, not held", zigzag(x0: 660, y: 650, width: 150, swings: 12, amplitude: 40), rate: 1200, hold: false)
+
+        shapeLogCase = ""
+        if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let data = try? JSONSerialization.data(withJSONObject: shapeLog, options: [.prettyPrinted]) {
+            try? data.write(to: documents.appendingPathComponent("shapes.json"))
         }
     }
 }
