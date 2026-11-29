@@ -13,6 +13,12 @@ import UIKit
 /// warm-up runs. Results are appended to Documents/open-timing.json; when a run is done its
 /// token is written to Documents/ci-status.txt.
 ///
+/// `-FlowNoteAddPageTiming YES`: frame drops when a page is added, by the menu ("insert after")
+/// and by pulling past the last page, 3 times each, in a 30-page note with ink. For each, the
+/// display link's frame intervals are recorded for 1 s before and 1.5 s after the action
+/// (the autosave runs 0.8 s after a change, so it is inside the window). Results in
+/// Documents/add-page-timing.json.
+///
 /// `-FlowNoteExportCheck YES`: writes a `.flownotez` of a generated note (PDF pages, templates,
 /// ink) to Documents/check.flownotez, with the SHA-256 of every file in the package in
 /// Documents/check-manifest.json, so CI can unpack it with `unzip` and `ditto` and compare.
@@ -130,6 +136,78 @@ extension RootViewController {
         var all = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
         all += results
         if let data = try? JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted]) { try? data.write(to: file) }
+    }
+
+    // MARK: - Smoothness of adding a page
+
+    func runAddPageTiming() {
+        let library = NoteLibrary.shared
+        for entry in library.list() where entry.title == "追加計測" { try? library.delete(entry.url) }
+        guard let url = try? library.createBlank(title: "追加計測", pages: 30), let note = try? library.open(url) else {
+            return finishCIRun()
+        }
+        var all: [Int: [PageStroke]] = [:]
+        for page in 0..<30 { all[page] = Self.timingStrokes(seed: page) }
+        note.apply(all, origin: nil)
+        try? note.saveNow()
+        library.close(note)
+
+        var results: [[String: Any]] = []
+        let actions = ["scroll", "menu", "pull", "scroll", "menu", "pull", "scroll", "menu", "pull"]
+        func step(_ i: Int) {
+            guard i < actions.count, let editor = self.ciEditor else {
+                if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
+                    try? data.write(to: self.ciDocuments.appendingPathComponent("add-page-timing.json"))
+                }
+                return self.finishCIRun()
+            }
+            // Scrolling is compared from the middle of the note (it needs room to scroll).
+            editor.showPage(actions[i] == "scroll" ? 10 : editor.note.pageCount - 1)
+            let recorder = FrameRecorder()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                recorder.start()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    OpenTimings.reset()
+                    InkNoteViewController.ciFrameLog = []
+                    recorder.mark()
+                    if actions[i] == "scroll" {
+                        // Ordinary scrolling for 1.2 s (the comparison: the same screen redrawn every frame).
+                        var remaining = 72
+                        let scroller = DisplayLinkLoop { done in
+                            editor.scrollBy(6)
+                            remaining -= 1
+                            done = remaining <= 0
+                        }
+                        scroller.start()
+                    } else if actions[i] == "menu" {
+                        editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
+                    } else {
+                        editor.setPullArmed(true)
+                        editor.addPageFromPull()
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        var row = recorder.stop()
+                        row["action"] = actions[i]
+                        row["mainThread"] = OpenTimings.snapshot.filter { $0.key.hasPrefix("add:") }.mapValues { $0 * 1000 }
+                        let frames = InkNoteViewController.ciFrameLog ?? []
+                        InkNoteViewController.ciFrameLog = nil
+                        let draws = frames.map { $0.draw }.filter { $0 > 0 }
+                        row["drawnFrames"] = draws.count
+                        row["drawMaxMs"] = draws.max() ?? 0
+                        row["drawAvgMs"] = draws.isEmpty ? 0 : draws.reduce(0, +) / Double(draws.count)
+                        row["tickMaxMs"] = frames.map { $0.tick }.max() ?? 0
+                        results.append(row)
+                        step(i + 1)
+                    }
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            self.openNote(at: url)
+            self.whenFirstFrameDrawn {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { step(0) }
+            }
+        }
     }
 
     // MARK: - .flownotez check

@@ -61,6 +61,9 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
                 self?.navigationController?.pushViewController(TrashViewController(style: .insetGrouped), animated: true)
             }),
             UIBarButtonItem(title: "PencilKit版", primaryAction: UIAction { [weak self] _ in self?.showPencilKit() }),
+            UIBarButtonItem(title: "設定", primaryAction: UIAction { [weak self] _ in
+                self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
+            }),
         ]
         // The Files app (or another window) changed the library.
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in

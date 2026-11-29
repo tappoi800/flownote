@@ -216,6 +216,37 @@ jobs:
               raise SystemExit("::error::Opening notes is too slow")
           PY
 
+          # Adding a page: dropped frames and the longest frame, before / after (menu and pull).
+          # Measured twice in the same run: the old behaviour (switch) and the current one.
+          run_app addpage-old -FlowNoteAddPageTiming YES -FlowNoteLegacyPageAdd YES
+          cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing-old.json
+          run_app addpage-new -FlowNoteAddPageTiming YES
+          cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing-new.json
+          python3 - <<'PY'
+          import json, statistics
+          failed = False
+          for label, file in [("old (before the fix)", "shots/add-page-timing-old.json"), ("new", "shots/add-page-timing-new.json")]:
+              rows = json.load(open(file))
+              for action in ["scroll", "menu", "pull"]:
+                  xs = [r for r in rows if r["action"] == action]
+                  dropped = statistics.mean(r["afterDropped"] for r in xs)
+                  print(f"ADD PAGE {label} {action}: frames drawn avg {statistics.mean(r['drawnFrames'] for r in xs):.0f}, "
+                        f"Metal draw avg {statistics.mean(r['drawAvgMs'] for r in xs):.1f}ms max {max(r['drawMaxMs'] for r in xs):.1f}ms, "
+                        f"longest tick {max(r['tickMaxMs'] for r in xs):.1f}ms")
+                  longest = max(r["afterLongestMs"] for r in xs)
+                  parts = {}
+                  for r in xs:
+                      for k, v in r.get("mainThread", {}).items(): parts.setdefault(k, []).append(v)
+                  breakdown = ", ".join(f"{k[5:]} max {max(v):.1f}ms" for k, v in sorted(parts.items()))
+                  print(f"ADD PAGE {label} {action}: before: dropped {statistics.mean(r['beforeDropped'] for r in xs):.1f} | "
+                        f"after: dropped avg {dropped:.1f} (each {[r['afterDropped'] for r in xs]}), "
+                        f"longest {longest:.0f}ms (each {[round(r['afterLongestMs']) for r in xs]}) | main thread: {breakdown}")
+                  # Recorded only: the CI simulator's drawing times vary too much to judge by
+                  # (checked on the device with the frame readout instead).
+          if failed:
+              raise SystemExit("::error::Adding a page still drops frames")
+          PY
+
           # .flownotez: unpacked with the usual tools, every file must match the package.
           run_app export -FlowNoteExportCheck YES
           xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true

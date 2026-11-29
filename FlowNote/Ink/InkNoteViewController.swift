@@ -70,6 +70,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private var flushObserver: NSObjectProtocol?
+    /// Developer frame readout (Settings > version x5 > フレーム計測を表示).
+    private let hud = FrameHUD()
+    private var hudActive = false
     /// The tab / window asks for: the page list, inserting a PDF at a position, exporting.
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
@@ -106,6 +109,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return TemplateLibrary.builtInPlain
     }
 
+    /// Inserts a page with the template `item` before (offset 0) or after (offset 1) the current page.
+    func insertPage(_ item: TemplateLibrary.Item, offset: Int) {
+        let index = currentPageIndex + offset
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: currentPageSize(), at: index)
+        showPage(index)
+    }
+
     /// "ページ" menu: insert a page (choosing a template) before / after the current page,
     /// insert a PDF, the page list.
     private func makePageMenu() -> UIMenu {
@@ -113,12 +123,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard let self else { return completion([]) }
             func templates(_ offset: Int) -> [UIAction] {
                 TemplateLibrary.shared.items.map { item in
-                    UIAction(title: item.name) { [weak self] _ in
-                        guard let self else { return }
-                        let index = self.currentPageIndex + offset
-                        self.note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: self.currentPageSize(), at: index)
-                        self.showPage(index)
-                    }
+                    UIAction(title: item.name) { [weak self] _ in self?.insertPage(item, offset: offset) }
                 }
             }
             completion([
@@ -148,6 +153,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var displayLink: CADisplayLink?
     private var layout: PDFLayout?
     private var layoutWidth: CGFloat = 0
+    /// Page ids in layout order (to follow pages through inserts, moves and deletes).
+    private var layoutPageIDs: [UUID] = []
 
     private let modeler = InkModeler()
     private let input = PencilStrokeRecognizer(target: nil, action: nil)
@@ -314,11 +321,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hudActive = FrameHUD.isEnabled
+        if hudActive {
+            hud.label.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(hud.label)
+            NSLayoutConstraint.activate([
+                hud.label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+                hud.label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
+            ])
+            hud.start()
+        }
         startDisplayLink()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hud.stop()
+        hud.label.removeFromSuperview()
         if selection != nil { commitSelection() }
         syncToNote()
         onViewStateChange?(currentViewState())
@@ -337,11 +356,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Draw a frame when something changed: ink, tiles, or where the content is on screen.
+    /// CI only: when set, every tick appends (whole tick, Metal draw) in milliseconds.
+    static var ciFrameLog: [(tick: Double, draw: Double)]?
+
     @objc private func tick() {
         guard renderer.layout != nil else { return }
+        let tickStart = CACurrentMediaTime()
+        var drawTime: Double = 0
+        defer {
+            if Self.ciFrameLog != nil {
+                Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
+            }
+        }
         updateLoadedPages()
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
+            let drawStart = CACurrentMediaTime()
             metalView.draw()
+            drawTime = CACurrentMediaTime() - drawStart
+            if hudActive { hud.noteDraw(drawTime * 1000) }
             if let done = onFirstFrame {
                 onFirstFrame = nil
                 done()
@@ -524,7 +556,68 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func noteDidChangeStructure(_ note: NoteDocument) {
         guard layoutWidth > 0 else { return }
-        relayout(forWidth: layoutWidth)
+        if Self.legacyPageAdd {
+            OpenTimings.measure("add: editor lays out every page again (old)") { relayout(forWidth: layoutWidth) }
+        } else {
+            OpenTimings.measure("add: editor applies the difference") { applyStructureChange() }
+        }
+        if hudActive { hud.begin("ページ追加", duration: 1.5) }
+    }
+
+    /// CI only (`-FlowNoteLegacyPageAdd YES`): the behaviour before this change, for comparison.
+    static let legacyPageAdd = UserDefaults.standard.bool(forKey: "FlowNoteLegacyPageAdd")
+
+    /// Pages were inserted, moved or removed. Only the difference is applied: the new layout is
+    /// computed (cheap), pages that stay keep their rendered PDF tiles and their strokes (moved
+    /// along when the page moved), and only pages that are new and near the screen are loaded.
+    /// Adding a page after the last one moves nothing at all.
+    private func applyStructureChange() {
+        guard let old = layout else { return }
+        let newLayout = PDFLayout(note: note, width: layoutWidth, pixel: pixel)
+        let newIDs = note.toc.pages.map(\.id)
+        let newIndex = Dictionary(newIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        var pageMap: [Int: Int] = [:]
+        for (i, id) in layoutPageIDs.enumerated() {
+            if let j = newIndex[id] { pageMap[i] = j }
+        }
+
+        var newSynced: [Int: [InkStroke]] = [:]
+        var newLoaded = Set<Int>()
+        var moved = false
+        var removed = Set<ObjectIdentifier>()
+        for page in loadedPages {
+            let strokes = syncedPages[page] ?? []
+            guard let j = pageMap[page], old.pages.indices.contains(page) else {
+                removed.formUnion(strokes.map(ObjectIdentifier.init))
+                continue
+            }
+            let dx = newLayout.pages[j].frame.minX - old.pages[page].frame.minX
+            let dy = newLayout.pages[j].frame.minY - old.pages[page].frame.minY
+            if dx != 0 || dy != 0 {
+                for stroke in strokes { stroke.points = stroke.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) } }
+                moved = true
+            }
+            newSynced[j] = strokes
+            newLoaded.insert(j)
+        }
+        if !removed.isEmpty { inkView.strokes.removeAll { removed.contains(ObjectIdentifier($0)) } }
+        if moved { inkView.strokesEditedInPlace() }
+        loadedPages = newLoaded
+        syncedPages = newSynced
+
+        layout = newLayout
+        layoutPageIDs = newIDs
+        renderer.layout = newLayout
+        renderer.tiles.update(layout: newLayout, pageMap: pageMap)
+        // A taller (or shorter) column; the zoom and the spot on screen stay.
+        let zoom = scrollView.zoomScale
+        let offset = scrollView.contentOffset
+        contentView.bounds = CGRect(origin: .zero, size: newLayout.contentSize)
+        contentView.center = CGPoint(x: newLayout.contentSize.width * zoom / 2, y: newLayout.contentSize.height * zoom / 2)
+        scrollView.contentSize = CGSize(width: newLayout.contentSize.width * zoom, height: newLayout.contentSize.height * zoom)
+        scrollView.contentOffset = snapped(offset)
+        renderer.setNeedsRender()
+        updateLoadedPages()
     }
 
     func noteHistoryDidChange(_ note: NoteDocument) {
@@ -696,6 +789,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setNeedsRender()
     }
 
+    /// Scrolls by `dy` points on screen (CI: steady scrolling to compare with).
+    func scrollBy(_ dy: CGFloat) {
+        scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + dy))
+    }
+
     /// Scrolls so that page `index` is at the top (CI and tests).
     func showPage(_ index: Int) {
         guard let layout, layout.pages.indices.contains(index) else { return }
@@ -719,6 +817,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
         let newLayout = OpenTimings.measure("4a show: page layout") { PDFLayout(note: note, width: width, pixel: pixel) }
         layout = newLayout
+        layoutPageIDs = note.toc.pages.map(\.id)
         layoutWidth = width
 
         scrollView.zoomScale = 1
@@ -765,22 +864,37 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView.isDragging else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
-        let armed = beyond > CGFloat(pullSlider.value)
-        if armed != pullArmed {
-            pullArmed = armed
-            pullLabel.isHidden = !armed
-            if armed, hapticsToggle.isOn { impactFeedback.impactOccurred() }
+        setPullArmed(beyond > CGFloat(pullSlider.value))
+    }
+
+    /// Pulled far enough past the last page ("離すとページを追加"): the new page is prepared now
+    /// (its template adopted, its entry made), so letting go only has to show it.
+    func setPullArmed(_ armed: Bool) {
+        guard armed != pullArmed else { return }
+        pullArmed = armed
+        pullLabel.isHidden = !armed
+        if armed {
+            if hapticsToggle.isOn { impactFeedback.impactOccurred() }
+            let last = note.pageCount - 1
+            if !Self.legacyPageAdd { preparedPage = note.preparePage(template: template(ofPage: last), like: last) }
         }
     }
 
+    private var preparedPage: NotePage?
+
+    /// Let go while armed: the prepared page (like the last one) is added.
+    func addPageFromPull() {
+        guard pullArmed else { return }
+        pullArmed = false
+        pullLabel.isHidden = true
+        let page = preparedPage ?? note.preparePage(template: template(ofPage: note.pageCount - 1), like: note.pageCount - 1)
+        preparedPage = nil
+        note.insertPages([page], at: note.pageCount)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if pullArmed {
-            pullArmed = false
-            pullLabel.isHidden = true
-            let last = note.pageCount - 1
-            let page = note.toc.pages[last]
-            note.insertPage(template: template(ofPage: last), size: CGSize(width: page.width, height: page.height), at: last + 1)
-        }
+        addPageFromPull()
+        if !decelerate, hudActive { hud.end() }
         if !decelerate {
             snapContentOffset()
             onViewStateChange?(currentViewState())
@@ -788,6 +902,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if hudActive { hud.end() }
         snapContentOffset()
         onViewStateChange?(currentViewState())
     }
@@ -1202,6 +1317,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         overlay.hidePaste()
+        if hudActive { hud.begin("スクロール") }
     }
 
     // MARK: - Eraser

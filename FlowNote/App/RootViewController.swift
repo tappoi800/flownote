@@ -48,6 +48,7 @@ final class RootViewController: UIViewController {
                         "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo"]
         isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
+            || defaults.bool(forKey: "FlowNoteAddPageTiming")
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -81,6 +82,9 @@ final class RootViewController: UIViewController {
             } else if defaults.bool(forKey: "FlowNoteExportCheck") {
                 select(nil)
                 runExportCheck()
+            } else if defaults.bool(forKey: "FlowNoteAddPageTiming") {
+                select(nil)
+                runAddPageTiming()
             } else {
                 openDemoNote()
             }
@@ -413,6 +417,9 @@ final class RootViewController: UIViewController {
         guard !tabs.isEmpty else { return }
         select(((selected ?? -1) + 1) % tabs.count)
     }
+
+    /// The editor on screen (CI runs).
+    var ciEditor: InkNoteViewController? { editor }
 
     /// Runs `body` after the editor on screen has drawn its first frame.
     func whenFirstFrameDrawn(_ body: @escaping () -> Void) {
