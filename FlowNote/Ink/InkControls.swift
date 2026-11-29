@@ -44,6 +44,29 @@ final class TuningSlider: UIStackView {
     }
 }
 
+/// A labelled on/off row: "title  [switch]".
+final class TuningToggle: UIStackView {
+    let toggle = UISwitch()
+    var isOn: Bool { toggle.isOn }
+
+    init(title: String, isOn: Bool, identifier: String) {
+        super.init(frame: .zero)
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        toggle.isOn = isOn
+        toggle.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+        toggle.accessibilityIdentifier = identifier
+        [titleLabel, toggle].forEach(addArrangedSubview)
+        spacing = 8
+        alignment = .center
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
 /// Builds a rounded translucent panel around a stack of views.
 func makePanel(_ views: [UIView], axis: NSLayoutConstraint.Axis) -> UIView {
     let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))

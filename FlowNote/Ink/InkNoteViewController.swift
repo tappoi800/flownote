@@ -100,6 +100,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
+    /// On: going round a stroke twice or more is a scribble even without touching it.
+    private let turnsToggle = TuningToggle(title: "2周で消す", isOn: true, identifier: "scribbleTurns")
 
     private var screenScale: CGFloat { view.window?.screen.scale ?? traitCollection.displayScale }
     private var pixel: CGFloat { 1 / max(screenScale, 1) }
@@ -263,7 +265,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             colorButtons.append(b)
         }
         let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
         view.addSubview(toolbar)
         view.addSubview(tuning)
         NSLayoutConstraint.activate([
@@ -495,7 +497,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                                          minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
                                                          duration: last.time - strokeStartTime,
                                                          minSwingsPerSecond: CGFloat(speedSlider.value),
-                                                         maxSpacing: CGFloat(densitySlider.value)),
+                                                         maxSpacing: CGFloat(densitySlider.value),
+                                                         scribbleByTurns: turnsToggle.isOn),
                !targets.isEmpty {
                 pushUndo(inkView.strokes)
                 let ids = Set(targets.map(ObjectIdentifier.init))
@@ -882,6 +885,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             draw([CGPoint(x: page.minX + 420, y: page.minY + 330), CGPoint(x: page.minX + 421.5, y: page.minY + 331.5)], at: 45.5)
             // A long line of which a scribble paints only a small part (line and scribble stay).
             draw((0...300).map { CGPoint(x: page.minX + 220 + CGFloat($0), y: page.minY + 560) }, at: 45.7)
+            // A short slanted mark to be scribbled round with three long loops (must be erased).
+            draw((0...12).map { CGPoint(x: page.minX + 497 + CGFloat($0) / 2, y: page.minY + 406 - CGFloat($0)) }, at: 45.9)
             // A short stroke just above the scratch-out that it never touches (must stay).
             draw((0...23).map { CGPoint(x: page.minX + 440, y: page.minY + 95 + CGFloat($0)) }, at: 46)
             // A small character (a bar and two short inner strokes, like 「雲」) to be scribbled
@@ -919,6 +924,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     let swing = abs((t * 8).truncatingRemainder(dividingBy: 2) - 1) * 2 - 1  // -1...1, 4 times
                     return CGPoint(x: page.minX + 300 + t * 30, y: page.minY + 560 + swing * 10)
                 }, at: 63, rate: 600)
+                // Three long loops round the slanted mark, never touching it.
+                draw((0...300).map { i -> CGPoint in
+                    let t = CGFloat(i) / 300, a = t * 3 * 2 * .pi
+                    let u = cos(a) * 14, v = sin(a) * 6
+                    let th = atan2(-12.0, 6.0)
+                    return CGPoint(x: page.minX + 500 + u * cos(th) - v * sin(th),
+                                   y: page.minY + 400 + u * sin(th) + v * cos(th))
+                }, at: 62.5, rate: 500)
                 // Six quick loops over the small character (crossing its bar, not its inner strokes).
                 draw((0...600).map { i -> CGPoint in
                     let a = CGFloat(i) / 100 * 2 * .pi
