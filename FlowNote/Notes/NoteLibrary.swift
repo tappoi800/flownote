@@ -240,7 +240,7 @@ final class NoteLibrary {
             openNotes[toc.id] = (entry.document, entry.users + 1)
             return entry.document
         }
-        let document = try NoteDocument(url: url)
+        let document = try NoteDocument(url: url, toc: toc)
         openNotes[document.id] = (document, 1)
         return document
     }

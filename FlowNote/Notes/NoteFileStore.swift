@@ -5,8 +5,8 @@ import Foundation
 /// always either the old or the new version, never half written. See `NoteFormat` for why a
 /// whole save is atomic too.
 ///
-/// All access goes through `NSFileCoordinator`, so iCloud Drive can be added later without
-/// changing callers.
+/// Writes go through `NSFileCoordinator`, so iCloud Drive can be added later without changing
+/// callers.
 enum NoteFileStore {
     /// Tests only: the next save throws after this many files were written (a crash mid-save).
     static var faultAfterWrites: Int?
@@ -24,10 +24,10 @@ enum NoteFileStore {
 
     // MARK: - Reading
 
+    /// Reads are not coordinated: every write replaces its file atomically, so a read never sees a
+    /// half-written file, and coordinated reads are slow once any file presenter exists (an open note).
     static func readTOC(at package: URL) throws -> NoteTOC {
-        try coordinatedRead(package) { url in
-            try NoteTOC.decode(Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)))
-        }
+        try NoteTOC.decode(Data(contentsOf: package.appendingPathComponent(NoteFormat.tocFile)))
     }
 
     static func readInk(at package: URL, file: String) throws -> [PageStroke] {
@@ -125,16 +125,6 @@ enum NoteFileStore {
     }
 
     // MARK: - Coordination
-
-    private static func coordinatedRead<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
-        var result: Result<T, Error>?
-        var coordinationError: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
-            result = Result { try body(url) }
-        }
-        if let coordinationError { throw coordinationError }
-        return try result!.get()
-    }
 
     private static func coordinatedWrite(_ url: URL, presenter: NSFilePresenter? = nil, _ body: (URL) throws -> Void) throws {
         var result: Result<Void, Error>?
