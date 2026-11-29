@@ -52,7 +52,8 @@ final class NoteStorageTests: XCTestCase {
         }
     }
 
-    /// A note with two PDF pages and a blank page between them.
+    /// A note with every kind of background: two PDF pages, blank paper between them, then
+    /// grid paper and a PDF template (a different size from the page, scaled to fit).
     private func makeMixedNote() throws -> URL {
         let pdf = makePDF()
         let attachment = UUID()
@@ -62,6 +63,9 @@ final class NoteStorageTests: XCTestCase {
                               NotePage(id: UUID(), width: 612, height: 792, background: .pdf(attachment, page: 0), ink: nil),
                               NotePage(id: UUID(), width: 595, height: 842, background: .blank, ink: nil),
                               NotePage(id: UUID(), width: 842, height: 595, background: .pdf(attachment, page: 1), ink: nil),
+                              NotePage(id: UUID(), width: 595, height: 842, background: .template(.grid), ink: nil),
+                              NotePage(id: UUID(), width: 595, height: 842,
+                                       background: .pdfTemplate(UUID(), attachment: attachment, page: 1), ink: nil),
                           ],
                           attachments: [NoteAttachment(id: attachment, file: file)])
         let url = root.appendingPathComponent("混在ノート.flownote")
@@ -92,8 +96,11 @@ final class NoteStorageTests: XCTestCase {
         let back = try reread(url)
         XCTAssertEqual(back.toc.formatVersion, NoteFormat.currentVersion)
         XCTAssertEqual(back.toc.pages.map(\.background), note.toc.pages.map(\.background))
-        XCTAssertEqual(back.toc.pages.map(\.width), [612, 595, 842])
-        XCTAssertEqual(back.toc.pages.map(\.height), [792, 842, 595])
+        XCTAssertEqual(back.toc.pages.map(\.width), [612, 595, 842, 595, 595])
+        XCTAssertEqual(back.toc.pages.map(\.height), [792, 842, 595, 842, 842])
+        XCTAssertEqual(back.toc.pages.map(\.background.kind), [.pdf, .template, .pdf, .template, .pdfTemplate])
+        XCTAssertEqual(back.toc.pages[3].background.paper, .grid)
+        XCTAssertNotNil(back.toc.pages[4].background.template)
         XCTAssertEqual(back.toc.pages.map(\.id), note.toc.pages.map(\.id))
         XCTAssertEqual(back.toc.unitWidth, 842)
         XCTAssertEqual(back.ink(0), ink0, "page 1 ink must come back bit for bit")
@@ -108,6 +115,13 @@ final class NoteStorageTests: XCTestCase {
         XCTAssertNotNil(back.pdfPage(0))
         XCTAssertNil(back.pdfPage(1))
         XCTAssertNotNil(back.pdfPage(2))
+        XCTAssertNil(back.pdfPage(3))
+        XCTAssertNotNil(back.pdfPage(4), "a PDF template is kept inside the note")
+        // The layout draws grid paper on page 4 and fits the landscape template into page 5.
+        let layout = PDFLayout(note: back, width: 1000, pixel: 0.5)
+        XCTAssertTrue(layout.pages[3].needsTiles)
+        XCTAssertFalse(layout.pages[1].needsTiles)
+        XCTAssertTrue(layout.pages[4].fitPDF)
     }
 
     func testOnlyChangedPagesAreRewritten() throws {

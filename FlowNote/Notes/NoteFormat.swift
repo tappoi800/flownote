@@ -82,16 +82,33 @@ struct NotePage: Codable, Equatable {
     var ink: String?
 }
 
+/// What is behind a page's ink. Three kinds:
+/// - `pdf`: page `page` (0-based) of an attached PDF, at its own size (imported documents);
+/// - `template`: paper drawn from settings (`paper`: blank, ruled, grid, dots, with spacing,
+///   colours and margins), drawn at the page's size;
+/// - `pdfTemplate`: a PDF template from the template collection (`template` is its id there),
+///   scaled to fit the page. The PDF itself is also attached to the note (`attachment`, `page`),
+///   so the note shows the same when the template is changed or deleted, or the note is shared.
 struct NoteBackground: Codable, Equatable {
-    enum Kind: String, Codable { case blank, pdf }
+    enum Kind: String, Codable { case pdf, template, pdfTemplate }
     var kind: Kind
-    /// For `.pdf`: the attachment and its page (0-based).
     var attachment: UUID?
     var page: Int?
+    var paper: PaperStyle?
+    var template: UUID?
 
-    static let blank = NoteBackground(kind: .blank, attachment: nil, page: nil)
+    static let blank = NoteBackground.template(.plain)
+
     static func pdf(_ attachment: UUID, page: Int) -> NoteBackground {
-        NoteBackground(kind: .pdf, attachment: attachment, page: page)
+        NoteBackground(kind: .pdf, attachment: attachment, page: page, paper: nil, template: nil)
+    }
+
+    static func template(_ paper: PaperStyle) -> NoteBackground {
+        NoteBackground(kind: .template, attachment: nil, page: nil, paper: paper, template: nil)
+    }
+
+    static func pdfTemplate(_ template: UUID, attachment: UUID, page: Int = 0) -> NoteBackground {
+        NoteBackground(kind: .pdfTemplate, attachment: attachment, page: page, paper: nil, template: template)
     }
 }
 
