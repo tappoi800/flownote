@@ -10,9 +10,11 @@ struct GPUSegment {
 
 /// Keeps the committed strokes in one GPU buffer of segments.
 ///
-/// Zooming and scrolling never touch this buffer (only the uniforms change). New strokes are
-/// appended; erasing / undo / redo (a different stroke list) rebuild it into a new buffer, so a
-/// frame still in flight keeps reading the old one.
+/// Zooming and scrolling never touch this buffer (only the uniforms change). Changes are applied
+/// as a difference: new (or moved) strokes are appended, removed strokes are simply no longer
+/// drawn (their segments stay in the buffer until it is compacted, which happens only when most
+/// of it is unused). So loading or dropping a page, erasing or undo never re-encode the strokes
+/// that stay.
 final class InkGPUStore {
     struct Range {
         let stroke: InkStroke
@@ -26,7 +28,6 @@ final class InkGPUStore {
     private var capacity = 0
     private var used = 0
     private var syncedVersion = -1
-    private var encoded: [ObjectIdentifier] = []
 
     init(device: MTLDevice) {
         self.device = device
@@ -54,15 +55,24 @@ final class InkGPUStore {
         guard scene.version != syncedVersion || scene.needsFullRebuild else { return }
         syncedVersion = scene.version
         let strokes = scene.strokes
-        let ids = strokes.map(ObjectIdentifier.init)
-        let isAppend = !scene.needsFullRebuild && ids.count >= encoded.count && ids[0..<encoded.count].elementsEqual(encoded)
-        scene.needsFullRebuild = false
-        if isAppend {
-            for stroke in strokes[encoded.count...] { append(stroke) }
-        } else {
+        let edited = scene.takeEditedStrokes()
+        if scene.needsFullRebuild {
+            scene.needsFullRebuild = false
             rebuild(strokes)
+            return
         }
-        encoded = ids
+        let present = Set(strokes.map(ObjectIdentifier.init))
+        var kept = Set<ObjectIdentifier>()
+        ranges = ranges.filter { range in
+            let id = ObjectIdentifier(range.stroke)
+            guard present.contains(id), !edited.contains(id) else { return false }
+            kept.insert(id)
+            return true
+        }
+        for stroke in strokes where !kept.contains(ObjectIdentifier(stroke)) { append(stroke) }
+        // Compact only when most of the buffer is no longer drawn.
+        let live = ranges.reduce(0) { $0 + $1.count }
+        if used > 200_000, live < used / 4 { rebuild(strokes) }
     }
 
     private func append(_ stroke: InkStroke) {

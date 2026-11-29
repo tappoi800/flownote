@@ -342,6 +342,22 @@ final class NoteDataTests: XCTestCase {
         let back = try reread(url)
         XCTAssertTrue(back.toc.attachments.isEmpty, "closed: nothing can bring the page back any more")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 0)
+        // Not deleted yet: set aside for 7 days; the same PDF attached again takes it back.
+        let unused = url.appendingPathComponent(NoteFileStore.unusedDirectory)
+        func pdfs(_ dir: URL) throws -> Int { try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pdf") }.count }
+        XCTAssertEqual(try pdfs(unused), 1)
+        let again = try library.open(url)
+        try again.insertPDF(makePDF(pages: 1), at: 1)
+        XCTAssertEqual(try pdfs(folder), 1, "taken back from the set-aside folder")
+        XCTAssertEqual(try pdfs(unused), 0)
+        again.deletePage(1)
+        try again.saveNow()
+        library.close(again)
+        NoteDocument.saveQueue.sync {}
+        NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, now: Date().addingTimeInterval(6 * 86_400))
+        XCTAssertEqual(try pdfs(unused), 1, "kept within 7 days")
+        NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, now: Date().addingTimeInterval(8 * 86_400))
+        XCTAssertEqual(try pdfs(unused), 0, "gone after 7 days")
     }
 
     func testVersion1AttachmentsGetTheirHash() throws {
