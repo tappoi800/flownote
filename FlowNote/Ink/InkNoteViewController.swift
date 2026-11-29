@@ -112,13 +112,34 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Inserts a page with the template `item` before (offset 0) or after (offset 1) the current page.
+    /// The new page's tiles (ruled lines, PDF) are drawn first, for everything the scroll will
+    /// pass over and stop on; only then does the smooth scroll start, so nothing appears late
+    /// during the animation. (Stops waiting after 0.6 s whatever happens.)
     func insertPage(_ item: TemplateLibrary.Item, offset: Int) {
         FrameLog.shared.begin("メニューからページを挿入")
         let index = currentPageIndex + offset
         note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: currentPageSize(), at: index)
-        FrameLog.shared.mark("挿入した・新しいページへスクロール開始")
-        showPage(index, animated: true)
+        guard let layout, layout.pages.indices.contains(index) else { return }
+        let zoom = max(scrollView.zoomScale, 0.0001)
+        let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
+        let from = CGRect(origin: CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom), size: size)
+        let to = CGRect(origin: CGPoint(x: from.minX, y: layout.pages[index].frame.minY), size: size)
+        let level = PDFTileCache.level(forPixelsPerUnit: zoom * screenScale)
+        var started = false
+        func start(_ ready: Bool) {
+            guard !started else { return }
+            started = true
+            FrameLog.shared.mark(ready ? "タイル準備完了・スクロール開始" : "タイル準備が間に合わず（0.6秒）・スクロール開始")
+            onInsertScrollStart?(ready)
+            showPage(index, animated: true)
+        }
+        FrameLog.shared.mark("挿入した・タイルを準備")
+        renderer.tiles.prepare(region: from.union(to), level: level) { start(true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { start(false) }
     }
+
+    /// Tests: called when the scroll to an inserted page starts (true: its tiles were ready).
+    var onInsertScrollStart: ((Bool) -> Void)?
 
     /// "ページ" menu: insert a page (choosing a template) before / after the current page,
     /// insert a PDF, the page list.
@@ -943,6 +964,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let last = note.pageCount - 1
             preparedPage = note.preparePage(template: template(ofPage: last), like: last)
             FrameLog.shared.mark("「離すと追加」表示・新しいページを準備")
+        } else {
+            preparedPage = nil  // pulled back: letting go now adds nothing
+            FrameLog.shared.mark("「離すと追加」が消えた（戻した）")
         }
     }
 
