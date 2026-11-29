@@ -1,9 +1,11 @@
 import UIKit
 
-/// One window = one independent note view. Each window gets its own canvas and tool picker,
-/// so several windows can be open side by side (Split View / Stage Manager).
+/// One window: the library and tabs of open notes (`RootViewController`). Several windows can
+/// be open side by side; each remembers its own tabs. A note package tapped in the Files app
+/// opens here, and "open in a new window" from the library arrives as a user activity.
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var root: RootViewController?
 
     func scene(
         _ scene: UIScene,
@@ -12,8 +14,35 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = RootViewController()
+        let root = RootViewController(sessionID: session.persistentIdentifier)
+        window.rootViewController = root
         window.makeKeyAndVisible()
         self.window = window
+        self.root = root
+        for context in connectionOptions.urlContexts { root.openFile(context.url) }
+        for activity in connectionOptions.userActivities { open(activity) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts { root?.openFile(context.url) }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        open(userActivity)
+    }
+
+    private func open(_ activity: NSUserActivity) {
+        guard activity.activityType == RootViewController.openNoteActivity,
+              let text = activity.userInfo?["noteID"] as? String, let id = UUID(uuidString: text) else { return }
+        root?.openNote(id: id)
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        root?.saveSession()
+        NoteLibrary.shared.saveAll()
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        root?.saveSession()
     }
 }

@@ -15,6 +15,7 @@ targets:
     platform: iOS
     scheme:
       testTargets:
+        - FlowNoteTests
         - FlowNoteUITests
     sources:
       - path: FlowNote
@@ -51,3 +52,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "2"
         TEST_TARGET_NAME: FlowNote
         CODE_SIGN_STYLE: Automatic
+  FlowNoteTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FlowNoteTests
+    dependencies:
+      - target: FlowNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tappoi800.flownote.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGN_STYLE: Automatic
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FlowNote.app/FlowNote"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_OBJC_BRIDGING_HEADER: FlowNote/App/FlowNote-Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/ThirdParty/InkBridge/include"]
