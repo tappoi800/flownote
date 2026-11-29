@@ -89,13 +89,13 @@ final class PDFTileCache {
         func add(_ keys: [Key]) {
             for key in keys where tiles[key] == nil && seen.insert(key).inserted { request.append(key) }
         }
-        for (i, page) in layout.pages.enumerated() where page.frame.intersects(prefetch) {
+        for (i, page) in layout.pages.enumerated() where page.ref != nil && page.frame.intersects(prefetch) {
             add(keys(page: i, frame: page.frame, level: level, region: visible))
         }
-        for (i, page) in layout.pages.enumerated() where page.frame.intersects(prefetch) {
+        for (i, page) in layout.pages.enumerated() where page.ref != nil && page.frame.intersects(prefetch) {
             add(keys(page: i, frame: page.frame, level: coarse, region: prefetch))
         }
-        for (i, page) in layout.pages.enumerated() where page.frame.intersects(prefetch) {
+        for (i, page) in layout.pages.enumerated() where page.ref != nil && page.frame.intersects(prefetch) {
             add(keys(page: i, frame: page.frame, level: level, region: prefetch))
         }
         wanted = request
@@ -104,7 +104,7 @@ final class PDFTileCache {
         // Draw list: every cached tile of the levels up to the target that covers the visible area.
         var out: [DrawTile] = []
         for drawLevel in Set([coarse, level - 1, level]).sorted() where drawLevel >= Self.levelRange.lowerBound {
-            for (i, page) in layout.pages.enumerated() where page.frame.intersects(visible) {
+            for (i, page) in layout.pages.enumerated() where page.ref != nil && page.frame.intersects(visible) {
                 for key in keys(page: i, frame: page.frame, level: drawLevel, region: visible) {
                     guard let tile = tiles[key] else { continue }
                     tiles[key] = (tile.texture, frame)
@@ -175,8 +175,10 @@ final class PDFTileCache {
         ctx.translateBy(x: 0, y: h)
         ctx.scaleBy(x: w / page.pointSize.width, y: -h / page.pointSize.height)
         let target = CGRect(origin: .zero, size: page.pointSize)
-        ctx.concatenate(page.ref.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
-        ctx.drawPDFPage(page.ref)
+        if let ref = page.ref {  // blank pages have no tiles (the renderer draws the white paper)
+            ctx.concatenate(ref.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
+            ctx.drawPDFPage(ref)
+        }
 
         guard let data = ctx.data else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size, mipmapped: false)

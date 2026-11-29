@@ -10,7 +10,8 @@ import PDFKit
 /// Pages keep their own size, so mixed page sizes stay in proportion to each other.
 struct PDFLayout {
     struct Page {
-        let ref: CGPDFPage
+        /// The PDF page drawn as the background; nil for a blank page.
+        let ref: CGPDFPage?
         /// Where the page sits in the canvas content, in canvas units (zoom 1).
         let frame: CGRect
         /// The page size in PDF points (after its /Rotate is applied).
@@ -27,7 +28,7 @@ struct PDFLayout {
     let scale: CGFloat
 
     init(document: PDFDocument, width: CGFloat, pixel: CGFloat) {
-        var sizes: [(CGPDFPage, CGSize)] = []
+        var sizes: [(CGPDFPage?, CGSize)] = []
         for index in 0..<document.pageCount {
             guard let ref = document.page(at: index)?.pageRef else { continue }
             let box = ref.getBoxRect(.cropBox)
@@ -35,7 +36,18 @@ struct PDFLayout {
             let size = quarterTurns % 2 == 1 ? CGSize(width: box.height, height: box.width) : box.size
             sizes.append((ref, size))
         }
+        self.init(pages: sizes, width: width, pixel: pixel)
+    }
 
+    /// The pages of a note (PDF background or blank, each with its size in PDF points).
+    init(note: NoteDocument, width: CGFloat, pixel: CGFloat) {
+        self.init(pages: note.toc.pages.indices.map { index in
+            let page = note.toc.pages[index]
+            return (note.pdfPage(index), CGSize(width: page.width, height: page.height))
+        }, width: width, pixel: pixel)
+    }
+
+    init(pages sizes: [(CGPDFPage?, CGSize)], width: CGFloat, pixel: CGFloat) {
         let maxWidth = sizes.map(\.1.width).max() ?? 612
         let columnWidth = maxWidth + Self.margin * 2
         let scale = width / columnWidth

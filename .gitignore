@@ -11,3 +11,5 @@ __pycache__/
 *.mobileprovision
 *.cer
 .env
+# Reference notes from other apps (personal data): never commit
+*.goodnotes
