@@ -151,6 +151,30 @@ enum NoteFileStore {
         return NoteAttachment(id: entry.id, file: "\(NoteFormat.attachmentsDirectory)/\(entry.file)", sha256: entry.sha256)
     }
 
+    /// Attachments the table of contents refers to that are not in `attachments/` but were set
+    /// aside are moved back (for example a table of contents that arrives later from another
+    /// device, via sync, and still uses a PDF this device had set aside). Returns how many.
+    @discardableResult
+    static func restoreReferenced(in package: URL, toc: NoteTOC) -> Int {
+        let fm = FileManager.default
+        var index = unusedIndex(package)
+        guard !index.isEmpty else { return 0 }
+        var restored = 0
+        for attachment in toc.attachments {
+            let target = package.appendingPathComponent(attachment.file)
+            guard !fm.fileExists(atPath: target.path) else { continue }
+            let name = (attachment.file as NSString).lastPathComponent
+            guard let i = index.firstIndex(where: { $0.id == attachment.id || $0.file == name }) else { continue }
+            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? fm.moveItem(at: package.appendingPathComponent("\(unusedDirectory)/\(index[i].file)"), to: target)) != nil {
+                index.remove(at: i)
+                restored += 1
+            }
+        }
+        if restored > 0 { storeUnusedIndex(index, in: package) }
+        return restored
+    }
+
     /// Deletes set-aside PDFs older than `age` seconds.
     static func purgeUnused(in package: URL, olderThan age: TimeInterval, now: Date = Date()) {
         let index = unusedIndex(package)
@@ -169,6 +193,8 @@ enum NoteFileStore {
     /// Removes leftovers of interrupted saves: temporary files and page files that the table of
     /// contents does not refer to. Attachments no page uses are set aside (see `setAside`).
     static func removeUnreferencedFiles(in package: URL, toc: NoteTOC) {
+        // First, what the table of contents uses again comes back from `unused/`.
+        restoreReferenced(in: package, toc: toc)
         let fm = FileManager.default
         let keep = Set(toc.pages.compactMap(\.ink)).union(toc.attachments.map(\.file))
         for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {

@@ -86,6 +86,8 @@ final class NoteDocument: NSObject {
     init(url: URL, toc: NoteTOC) throws {
         self.url = url
         self.toc = toc
+        // PDFs this table of contents uses again come back from `unused/` before anything reads them.
+        Self.saveQueue.sync { _ = NoteFileStore.restoreReferenced(in: url, toc: toc) }
         id = toc.id
         super.init()
         for page in toc.pages {
