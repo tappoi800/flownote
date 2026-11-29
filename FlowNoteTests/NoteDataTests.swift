@@ -360,6 +360,34 @@ final class NoteDataTests: XCTestCase {
         XCTAssertEqual(try pdfs(unused), 0, "gone after 7 days")
     }
 
+    func testSetAsidePDFComesBackWhenTheTableOfContentsUsesItAgain() throws {
+        let url = try library.createBlank(title: "戻す", pages: 1)
+        let note = try library.open(url)
+        try note.insertPDF(makePDF(pages: 1), at: 1)
+        try note.saveNow()
+        let tocFile = url.appendingPathComponent(NoteFormat.tocFile)
+        let olderTOC = try Data(contentsOf: tocFile)  // still uses the PDF
+        note.deletePage(1)
+        try note.saveNow()
+        library.close(note)
+        NoteDocument.saveQueue.sync {}
+        let attachments = url.appendingPathComponent("attachments")
+        let unused = url.appendingPathComponent(NoteFileStore.unusedDirectory)
+        func pdfs(_ dir: URL) -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".pdf") }.count
+        }
+        XCTAssertEqual(pdfs(attachments), 0)
+        XCTAssertEqual(pdfs(unused), 1, "set aside")
+
+        // A table of contents that still uses the PDF arrives later (as sync might deliver it).
+        try NoteFileStore.atomicWrite(olderTOC, to: tocFile)
+        let back = try library.open(url)
+        XCTAssertEqual(pdfs(attachments), 1, "moved back into attachments/")
+        XCTAssertEqual(pdfs(unused), 0)
+        XCTAssertNotNil(back.pdfPage(1), "the page shows its PDF again")
+        library.close(back)
+    }
+
     func testVersion1AttachmentsGetTheirHash() throws {
         let url = root.appendingPathComponent("旧形式PDF.flownote")
         let attachment = UUID()
