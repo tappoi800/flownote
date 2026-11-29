@@ -165,6 +165,7 @@ final class NoteLibrary {
                           attachments: [NoteAttachment(id: attachment, file: file, sha256: NoteDocument.sha256(data))])
         let url = uniqueURL(for: title)
         try NoteFileStore.create(at: url, toc: toc, attachments: [(file, data)])
+        if let sha = toc.attachments.first?.sha256 { SearchIndexer.shared.extractAtImport(sha256: sha, data: data) }
         changed()
         return url
     }
@@ -257,7 +258,6 @@ final class NoteLibrary {
         }
         let document = try OpenTimings.measure("2 open: note set-up") { try NoteDocument(url: url, toc: toc) }
         openNotes[document.id] = (document, 1)
-        SearchIndexer.shared.enqueue(note: url, toc: toc)
         return document
     }
 

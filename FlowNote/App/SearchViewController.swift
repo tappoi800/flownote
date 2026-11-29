@@ -1,8 +1,7 @@
 import UIKit
 
 /// Search (prototype UI): in the open note, or in every note of the library (names and
-/// contents). The search runs off the main thread on the index and is refreshed as indexing
-/// goes on.
+/// contents). The search runs off the main thread, only when the query changes.
 final class SearchViewController: UITableViewController, UISearchBarDelegate {
     enum Scope {
         case note(NoteDocument)
@@ -39,7 +38,6 @@ final class SearchViewController: UITableViewController, UISearchBarDelegate {
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
-        SearchIndexer.shared.onProgress = { [weak self] _ in self?.run() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -58,8 +56,9 @@ final class SearchViewController: UITableViewController, UISearchBarDelegate {
         switch scope {
         case .note(let note):
             let toc = note.toc
+            let url = note.url
             Self.queue.async {
-                let found = NoteSearch.search(query, toc: toc)
+                let found = NoteSearch.search(query, toc: toc, note: url)
                 DispatchQueue.main.async {
                     guard mine == self.generation else { return }
                     self.hits = found
@@ -107,7 +106,7 @@ final class SearchViewController: UITableViewController, UISearchBarDelegate {
             hit = hits[indexPath.row]
         }
         if let hit {
-            content.text = "\(hit.pageIndex + 1)ページ" + (hit.source == "ocr" ? "（文字認識）" : "")
+            content.text = "\(hit.pageIndex + 1)ページ"
             content.secondaryText = hit.snippet
         } else {
             content.text = "ノートを開く"
