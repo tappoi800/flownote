@@ -24,10 +24,22 @@ enum NoteFileStore {
 
     // MARK: - Reading
 
-    /// Reads are not coordinated: every write replaces its file atomically, so a read never sees a
-    /// half-written file, and coordinated reads are slow once any file presenter exists (an open note).
+    /// Plain read (listing the library): every write replaces its file atomically, so a read never
+    /// sees a half-written file.
     static func readTOC(at package: URL) throws -> NoteTOC {
         try NoteTOC.decode(Data(contentsOf: package.appendingPathComponent(NoteFormat.tocFile)))
+    }
+
+    /// Opening a note: one coordinated read of the whole package (so iCloud, later, can finish
+    /// bringing the note in first). Pages are then read as needed without coordinating each one.
+    static func readTOCForOpening(at package: URL) throws -> NoteTOC {
+        var result: Result<NoteTOC, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: package, options: [], error: &coordinationError) { url in
+            result = Result { try readTOC(at: url) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
     }
 
     static func readInk(at package: URL, file: String) throws -> [PageStroke] {
