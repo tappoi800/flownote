@@ -49,10 +49,12 @@ final class PDFPagesView: UIView {
             // scaling is applied here and getDrawingTransform only handles /Rotate.)
             ctx.scaleBy(x: frame.width / page.pointSize.width, y: frame.height / page.pointSize.height)
             let target = CGRect(origin: .zero, size: page.pointSize)
-            ctx.concatenate(page.ref.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
-            ctx.interpolationQuality = .high
-            ctx.setRenderingIntent(.defaultIntent)
-            ctx.drawPDFPage(page.ref)
+            if let ref = page.ref {
+                ctx.concatenate(ref.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
+                ctx.interpolationQuality = .high
+                ctx.setRenderingIntent(.defaultIntent)
+                ctx.drawPDFPage(ref)
+            }
             ctx.restoreGState()
         }
     }
