@@ -235,12 +235,14 @@ final class NoteLibrary {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return found.value.document
         }
-        let toc = try NoteFileStore.readTOCForOpening(at: url)
+        let toc = try OpenTimings.measure("1 open: coordinated table-of-contents read") {
+            try NoteFileStore.readTOCForOpening(at: url)
+        }
         if let entry = openNotes[toc.id] {
             openNotes[toc.id] = (entry.document, entry.users + 1)
             return entry.document
         }
-        let document = try NoteDocument(url: url, toc: toc)
+        let document = try OpenTimings.measure("2 open: note set-up") { try NoteDocument(url: url, toc: toc) }
         openNotes[document.id] = (document, 1)
         return document
     }
