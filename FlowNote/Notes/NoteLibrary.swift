@@ -235,7 +235,7 @@ final class NoteLibrary {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return found.value.document
         }
-        let toc = try NoteFileStore.readTOC(at: url)
+        let toc = try NoteFileStore.readTOCForOpening(at: url)
         if let entry = openNotes[toc.id] {
             openNotes[toc.id] = (entry.document, entry.users + 1)
             return entry.document
