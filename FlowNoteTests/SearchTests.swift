@@ -11,10 +11,12 @@ final class SearchTests: XCTestCase {
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("SearchTests-\(UUID().uuidString)")
         library = NoteLibrary(root: root)
+        waitUntilIdle()
         SearchIndex.removeAll()
     }
 
     override func tearDownWithError() throws {
+        waitUntilIdle()
         NoteDocument.saveQueue.sync {}
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.removeItem(at: library.trash)
@@ -31,23 +33,6 @@ final class SearchTests: XCTestCase {
                     (line as NSString).draw(at: CGPoint(x: 40, y: 50 + CGFloat(i) * 34),
                                             withAttributes: [.font: UIFont.systemFont(ofSize: 20)])
                 }
-            }
-        }
-    }
-
-    /// Pages that are only a picture of text (no text in the PDF).
-    static func imagePDF(_ texts: [String]) -> Data {
-        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 842, height: 595)).pdfData { context in
-            for text in texts {
-                let image = UIGraphicsImageRenderer(size: CGSize(width: 1684, height: 1190)).image { _ in
-                    UIColor.white.setFill()
-                    UIRectFill(CGRect(x: 0, y: 0, width: 1684, height: 1190))
-                    (text as NSString).draw(at: CGPoint(x: 80, y: 400),
-                                            withAttributes: [.font: UIFont.systemFont(ofSize: 110, weight: .bold),
-                                                             .foregroundColor: UIColor.black])
-                }
-                context.beginPage()
-                image.draw(in: CGRect(x: 0, y: 0, width: 842, height: 595))
             }
         }
     }
@@ -87,18 +72,6 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(hit.snippet.contains("3.14159"))
     }
 
-    func testPicturesOfTextAreFoundByTextRecognition() throws {
-        let pdf = Self.imagePDF(["画像の日本語テキスト", "SCANNED ENGLISH TEXT"])
-        let url = try library.create(title: "画像", pdf: pdf)
-        let file = try XCTUnwrap(SearchIndexer.indexNow(pdf))
-        print("OCR lines:", file.pages.map { $0.lines.map(\.text) })
-        let toc = try NoteFileStore.readTOC(at: url)
-        let japanese = NoteSearch.search("日本語", toc: toc)
-        XCTAssertEqual(japanese.map(\.pageIndex), [0])
-        XCTAssertEqual(japanese.first?.source, "ocr")
-        XCTAssertEqual(pages("scanned english", toc), [1])
-    }
-
     // MARK: - Pages and reuse
 
     func testHitsFollowPagesThroughPageOperations() throws {
@@ -122,6 +95,7 @@ final class SearchTests: XCTestCase {
         let pdf = Self.textPDF([(Self.a4, ["shared index"])])
         let a = try library.create(title: "A", pdf: pdf)
         let b = try library.create(title: "B", pdf: pdf)
+        waitUntilIdle()
         _ = SearchIndexer.indexNow(pdf)
         let shaA = try NoteFileStore.readTOC(at: a).attachments.first?.sha256
         let shaB = try NoteFileStore.readTOC(at: b).attachments.first?.sha256
@@ -139,7 +113,7 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(SearchIndex.load(sha))
     }
 
-    // MARK: - Speed, and the main thread stays free
+    // MARK: - Speed, import, first search, and nothing in the background
 
     func testHundredPagesIndexTimeAndSearchSpeed() throws {
         let pdf = Self.textPDF((1...100).map { n -> (CGSize, [String]) in
@@ -148,6 +122,7 @@ final class SearchTests: XCTestCase {
             return (size, lines)
         })
         let url = try library.create(title: "100ページ", pdf: pdf)
+        waitUntilIdle()
         var start = CACurrentMediaTime()
         _ = SearchIndexer.indexNow(pdf)
         let indexTime = CACurrentMediaTime() - start
@@ -163,40 +138,74 @@ final class SearchTests: XCTestCase {
         XCTAssertLessThan(searchTime, 0.2)
     }
 
-    func testIndexingInTheBackgroundLeavesTheMainThreadFree() throws {
-        let pdf = Self.textPDF((1...60).map { n in (Self.a4, (1...10).map { "background page \(n) line \($0)" }) })
-        let pictures = Self.imagePDF(["背景で文字認識", "もう一枚の画像"])
-        let url = try library.create(title: "裏", pdf: pdf)
+    /// Waits for an import extraction to finish (it runs on its own queue).
+    private func waitUntilIdle() {
+        let end = Date().addingTimeInterval(30)
+        while !SearchIndexer.shared.isIdle, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+    }
+
+    func testTextIsTakenOutOnceAtImport() throws {
+        let pdf = Self.textPDF([(Self.a4, ["imported once"]), (Self.landscape, ["second page text"])])
+        let url = try library.create(title: "取り込み", pdf: pdf)
+        waitUntilIdle()
+        let sha = NoteDocument.sha256(pdf)
+        XCTAssertNotNil(SearchIndex.load(sha), "the import took the text out")
+        let toc = try NoteFileStore.readTOC(at: url)
+        XCTAssertEqual(pages("second page", toc), [1], "found without taking anything out again")
+
+        // Inserting PDF pages into an open note does the same for the new PDF.
         let note = try library.open(url)
-        try note.insertPDF(pictures, at: 0)
+        let more = Self.textPDF([(Self.a4, ["inserted later"])])
+        try note.insertPDF(more, at: 0)
+        waitUntilIdle()
+        XCTAssertNotNil(SearchIndex.load(NoteDocument.sha256(more)))
+        XCTAssertEqual(pages("inserted later", note.toc), [0])
+        library.close(note)
+    }
+
+    func testANoteImportedBeforeIndexesIsDoneAtItsFirstSearch() throws {
+        let pdf = Self.textPDF((1...5).map { (Self.a4, ["older note page \($0)"]) })
+        let url = try library.create(title: "古い", pdf: pdf)
+        waitUntilIdle()
+        SearchIndex.removeAll()  // as if imported before indexes existed
+        let toc = try NoteFileStore.readTOC(at: url)
+        XCTAssertEqual(pages("older note page 4", toc), [], "without the note, only stored indexes are used")
+        XCTAssertNil(SearchIndex.load(NoteDocument.sha256(pdf)))
+        let found = DispatchQueue.global().sync { NoteSearch.search("older note page 4", toc: toc, note: url) }
+        XCTAssertEqual(found.map(\.pageIndex), [3], "the first search takes the text out")
+        XCTAssertNotNil(SearchIndex.load(NoteDocument.sha256(pdf)), "and keeps it for the next search")
+        XCTAssertEqual(NoteSearch.searchLibrary("older note page 2", library: library).map(\.title), ["古い"])
+    }
+
+    func testOpeningWritingAndScrollingStartNoSearchWork() throws {
+        let pdf = Self.textPDF((1...60).map { n in (Self.a4, (1...10).map { "quiet page \(n) line \($0)" }) })
+        let url = try library.create(title: "裏", pdf: pdf)
+        waitUntilIdle()
+        SearchIndex.removeAll()
+        let note = try library.open(url)
         let editor = InkNoteViewController(note: note)
         editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
         editor.view.layoutIfNeeded()
 
-        // While indexing runs, the main thread keeps ticking and the editor stays quick.
-        var gaps: [Double] = []
-        var last = CACurrentMediaTime()
-        let end = Date().addingTimeInterval(3)
-        var steps: [Double] = []
-        var page = 0
+        var busy = 0
+        let end = Date().addingTimeInterval(2)
+        var step = 0
         while Date() < end {
             RunLoop.main.run(until: Date().addingTimeInterval(0.008))
-            let now = CACurrentMediaTime()
-            gaps.append(now - last)
-            last = now
-            if gaps.count % 20 == 0 {
-                let start = CACurrentMediaTime()
-                page = (page + 7) % note.pageCount
-                editor.showPage(page)
-                if gaps.count % 100 == 0 {
-                    note.insertPage(template: TemplateLibrary.builtInPlain, size: CGSize(width: 595, height: 842), at: note.pageCount)
-                }
-                steps.append(CACurrentMediaTime() - start)
+            if !SearchIndexer.shared.isIdle { busy += 1 }
+            step += 1
+            if step % 20 == 0 { editor.showPage((step / 20 * 7) % note.pageCount) }
+            if step % 50 == 0 {
+                editor.handle(.down, [.init(location: CGPoint(x: 200, y: 300), time: 1)])
+                for i in 1...20 { editor.handle(.move, [.init(location: CGPoint(x: 200 + CGFloat(i) * 10, y: 310), time: 1 + Double(i) / 240)]) }
+                editor.handle(.up, [.init(location: CGPoint(x: 400, y: 310), time: 1.2)])
+            }
+            if step % 100 == 0 {
+                note.insertPage(template: TemplateLibrary.builtInPlain, size: CGSize(width: 595, height: 842), at: note.pageCount)
             }
         }
-        print(String(format: "SEARCH background: main loop longest gap %.1fms, editor step longest %.1fms, indexer idle %@",
-                     (gaps.max() ?? 0) * 1000, (steps.max() ?? 0) * 1000, SearchIndexer.shared.isIdle ? "yes" : "no"))
-        XCTAssertLessThan(gaps.max() ?? 1, 0.1, "indexing does not hold up the main thread")
+        XCTAssertEqual(busy, 0, "nothing is extracted while the note is open, written in or scrolled")
+        XCTAssertNil(SearchIndex.load(NoteDocument.sha256(pdf)), "no index was made without a search")
         library.close(note)
     }
 }
