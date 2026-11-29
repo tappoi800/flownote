@@ -191,11 +191,11 @@ extension RootViewController {
                         row["mainThread"] = OpenTimings.snapshot.filter { $0.key.hasPrefix("add:") }.mapValues { $0 * 1000 }
                         let frames = InkNoteViewController.ciFrameLog ?? []
                         InkNoteViewController.ciFrameLog = nil
-                        let draws = frames.map(\.draw).filter { $0 > 0 }
+                        let draws = frames.map { $0.draw }.filter { $0 > 0 }
                         row["drawnFrames"] = draws.count
                         row["drawMaxMs"] = draws.max() ?? 0
                         row["drawAvgMs"] = draws.isEmpty ? 0 : draws.reduce(0, +) / Double(draws.count)
-                        row["tickMaxMs"] = frames.map(\.tick).max() ?? 0
+                        row["tickMaxMs"] = frames.map { $0.tick }.max() ?? 0
                         results.append(row)
                         step(i + 1)
                     }
