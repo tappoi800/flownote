@@ -202,7 +202,8 @@ jobs:
           import json, statistics
           rows = json.load(open("shots/open-timing.json"))
           # Seconds from the tap to the first frame with the note's ink (CI simulator; averages).
-          limits = {"first": 3.0, "reopen": 0.5, "switch": 0.5, "relaunch": 1.0}
+          # Set from the first measured run (about twice its averages: 0.27 / 0.11 / 0.10 / 0.21 s).
+          limits = {"first": 1.0, "reopen": 0.25, "switch": 0.25, "relaunch": 0.5}
           names = {"first": "初めて開く", "reopen": "1) 開き直す", "switch": "2) タブ切り替え", "relaunch": "3) 起動し直して開く"}
           failed = False
           for cat, limit in limits.items():
