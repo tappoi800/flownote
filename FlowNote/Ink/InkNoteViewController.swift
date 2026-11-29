@@ -79,6 +79,72 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
     var onExport: (() -> Void)?
+    var onSearch: (() -> Void)?
+
+    // Search results shown in the note: highlighted on the page, stepped through with ◀︎ ▶︎.
+    private var searchHits: [NoteSearch.Hit] = []
+    private var searchIndex = 0
+    private let searchHighlight = CAShapeLayer()
+    private let searchBar = UIStackView()
+    private let searchLabel = UILabel()
+    private var pendingSearch: ([NoteSearch.Hit], Int)?
+
+    /// Shows search hits: goes to hit `index`, highlights it, and offers ◀︎ / ▶︎ to step.
+    func showSearchHits(_ hits: [NoteSearch.Hit], current index: Int) {
+        guard layout != nil else {
+            pendingSearch = (hits, index)
+            return
+        }
+        searchHits = hits
+        searchBar.superview?.isHidden = hits.isEmpty
+        goToSearchHit(index)
+    }
+
+    private func goToSearchHit(_ index: Int) {
+        guard !searchHits.isEmpty else { return }
+        searchIndex = (index + searchHits.count) % searchHits.count
+        searchLabel.text = "\(searchIndex + 1) / \(searchHits.count)"
+        let hit = searchHits[searchIndex]
+        // By page id: page operations since the search do not send it to the wrong page.
+        guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }), let layout else { return }
+        let frame = layout.pages[page].frame
+        let k = frame.width / CGFloat(note.toc.pages[page].width)
+        let target = hit.rects.reduce(CGRect.null) { $0.union($1) }
+        let zoom = scrollView.zoomScale
+        let y = (target.isNull ? frame.minY : frame.minY + target.midY * k - scrollView.bounds.height / zoom / 3)
+        scrollView.setContentOffset(snapped(CGPoint(x: scrollView.contentOffset.x, y: y * zoom)), animated: true)
+        updateLoadedPages()
+    }
+
+    private func clearSearch() {
+        searchHits = []
+        searchBar.superview?.isHidden = true
+        searchHighlight.path = nil
+    }
+
+    /// The highlight follows the page on screen (called every frame).
+    private func updateSearchHighlight() {
+        guard !searchHits.isEmpty, let layout else {
+            if searchHighlight.path != nil { searchHighlight.path = nil }
+            return
+        }
+        let hit = searchHits[searchIndex]
+        guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }) else { return }
+        let frame = layout.pages[page].frame
+        let k = frame.width / CGFloat(note.toc.pages[page].width)
+        let t = canvasTransform()
+        let path = UIBezierPath()
+        for r in hit.rects {
+            let canvas = CGRect(x: frame.minX + r.minX * k, y: frame.minY + r.minY * k, width: r.width * k, height: r.height * k)
+            let screen = CGRect(x: canvas.minX * t.scale + t.origin.x, y: canvas.minY * t.scale + t.origin.y,
+                                width: canvas.width * t.scale, height: canvas.height * t.scale).insetBy(dx: -3, dy: -2)
+            path.append(UIBezierPath(roundedRect: screen, cornerRadius: 3))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        searchHighlight.path = path.cgPath
+        CATransaction.commit()
+    }
     /// Called once after the next frame is drawn (CI: time until a note is on screen).
     var onFirstFrame: (() -> Void)?
 
@@ -387,6 +453,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         updateLoadedPages()
         doPageWork()
+        SearchIndexer.shared.setInteracting(isBusy || scrollView.isDragging || scrollView.isDecelerating
+                                            || scrollView.isZooming || scrollView.isZoomBouncing)
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             let drawStart = CACurrentMediaTime()
             metalView.draw()
@@ -401,6 +469,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func updateOverlay() {
+        updateSearchHighlight()
         let t = canvasTransform()
         overlay.update(lasso: lassoPoints, selection: selection,
                        toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
@@ -470,7 +539,37 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             self?.flushEdits()
             self?.onExport?()
         }, for: .touchUpInside)
-        let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton], axis: .horizontal)
+        let searchButton = UIButton(type: .system)
+        searchButton.setImage(UIImage(systemName: "magnifyingglass"), for: .normal)
+        searchButton.accessibilityLabel = "検索"
+        searchButton.addAction(UIAction { [weak self] _ in self?.onSearch?() }, for: .touchUpInside)
+        let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton, searchButton],
+                                axis: .horizontal)
+        // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
+        searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
+        searchHighlight.strokeColor = UIColor.systemOrange.cgColor
+        searchHighlight.lineWidth = 1.5
+        overlay.view.layer.addSublayer(searchHighlight)
+        func stepButton(_ name: String, _ label: String, _ action: @escaping () -> Void) -> UIButton {
+            let b = UIButton(type: .system, primaryAction: UIAction { _ in action() })
+            b.setImage(UIImage(systemName: name), for: .normal)
+            b.accessibilityLabel = label
+            return b
+        }
+        searchLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        for view in [stepButton("chevron.left", "前へ") { [weak self] in self?.goToSearchHit((self?.searchIndex ?? 0) - 1) },
+                     searchLabel,
+                     stepButton("chevron.right", "次へ") { [weak self] in self?.goToSearchHit((self?.searchIndex ?? 0) + 1) },
+                     stepButton("xmark", "検索を閉じる") { [weak self] in self?.clearSearch() }] {
+            searchBar.addArrangedSubview(view)
+        }
+        let searchPanel = makePanel([searchBar], axis: .horizontal)
+        searchPanel.isHidden = true
+        view.addSubview(searchPanel)
+        NSLayoutConstraint.activate([
+            searchPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            searchPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
+        ])
         let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -939,6 +1038,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         OpenTimings.measure("4b show: load ink of the pages around the visible ones") {
             loadVisiblePagesNow()
             updateLoadedPages()
+        }
+        if let pending = pendingSearch {
+            pendingSearch = nil
+            DispatchQueue.main.async { self.showSearchHits(pending.0, current: pending.1) }
         }
         updateHistoryButtons()
     }

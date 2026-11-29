@@ -21,6 +21,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // What every app run needs before the first note can show, done while the library is on screen.
         RendererResources.warmUp()
         NoteLibrary.shared.warmUp()
+        // Search: index every note's PDFs in the background, a little later and at low priority.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { SearchIndexer.shared.enqueueLibrary(NoteLibrary.shared) }
         self.root = root
         for context in connectionOptions.urlContexts { root.openFile(context.url) }
         for activity in connectionOptions.userActivities { open(activity) }

@@ -244,6 +244,26 @@ jobs:
               raise SystemExit("::error::Adding a page still drops frames")
           PY
 
+          # Search: indexing a 100-page PDF (+ 4 picture pages: text recognition) in the background
+          # while the note is open, the frames meanwhile (frame log), and search speed.
+          run_app search -FlowNoteSearchTiming YES -FlowNoteFrameLog YES
+          cp "$DATA/Documents/search-timing.json" shots/search-timing.json
+          cp "$DATA/Documents/frame-log.txt" shots/search-frame-log.txt || true
+          python3 - <<'PY'
+          import json, re
+          r = json.load(open("shots/search-timing.json"))
+          print(f"SEARCH index complete={r['complete']} pages={r['pages']} wall={r['wallSeconds']:.1f}s "
+                f"(indexing work {r['indexSeconds']:.1f}s) search avg {r['searchAvgMs']:.1f}ms hits={r['hits']} ocrHits={r['ocrHits']}")
+          try:
+              log = open("shots/search-frame-log.txt", encoding="utf-8").read()
+              for name, summary in re.findall(r"=== (\S+) .*?===\n(後: [^\n]*)", log):
+                  print(f"SEARCH frames {name}: {summary}")
+          except FileNotFoundError:
+              print("SEARCH frames: no frame log")
+          if not r["complete"] or r["ocrHits"] < 1:
+              raise SystemExit("::error::Search index incomplete or text recognition found nothing")
+          PY
+
           # .flownotez: unpacked with the usual tools, every file must match the package.
           run_app export -FlowNoteExportCheck YES
           xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
