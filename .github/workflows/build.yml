@@ -224,7 +224,7 @@ jobs:
           failed = False
           for label, file in [("new", "shots/add-page-timing-new.json")]:
               rows = json.load(open(file))
-              for action in ["scroll", "menu", "pull"]:
+              for action in ["write", "scroll", "menu", "pull"]:
                   xs = [r for r in rows if r["action"] == action]
                   dropped = statistics.mean(r["afterDropped"] for r in xs)
                   print(f"ADD PAGE {label} {action}: frames drawn avg {statistics.mean(r['drawnFrames'] for r in xs):.0f}, "

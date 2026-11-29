@@ -153,7 +153,7 @@ extension RootViewController {
         library.close(note)
 
         var results: [[String: Any]] = []
-        let actions = ["scroll", "menu", "pull", "scroll", "menu", "pull", "scroll", "menu", "pull"]
+        let actions = ["write", "scroll", "menu", "pull", "write", "scroll", "menu", "pull", "write", "scroll", "menu", "pull"]
         func step(_ i: Int) {
             guard i < actions.count, let editor = self.ciEditor else {
                 if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
@@ -162,7 +162,7 @@ extension RootViewController {
                 return self.finishCIRun()
             }
             // Scrolling is compared from the middle of the note (it needs room to scroll).
-            editor.showPage(actions[i] == "scroll" ? 10 : editor.note.pageCount - 1)
+            editor.showPage(actions[i] == "scroll" || actions[i] == "write" ? 10 : editor.note.pageCount - 1)
             let recorder = FrameRecorder()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 recorder.start()
@@ -179,6 +179,29 @@ extension RootViewController {
                             done = remaining <= 0
                         }
                         scroller.start()
+                    } else if actions[i] == "write" {
+                        // Writing for 1.2 s: short wavy strokes left to right, line by line, two
+                        // pen samples a frame (as the Pencil delivers them).
+                        var frame = 0
+                        let origin = CGPoint(x: editor.view.bounds.midX - 300, y: editor.view.bounds.midY - 200)
+                        let writer = DisplayLinkLoop { done in
+                            let stroke = frame / 18, inStroke = frame % 18
+                            let base = CGPoint(x: origin.x + CGFloat(stroke % 4) * 150, y: origin.y + CGFloat(stroke / 4) * 60)
+                            func point(_ t: CGFloat) -> PencilStrokeRecognizer.Sample {
+                                .init(location: CGPoint(x: base.x + t * 6, y: base.y + sin(t * 0.7) * 14),
+                                      time: CACurrentMediaTime())
+                            }
+                            let t = CGFloat(inStroke * 2)
+                            if inStroke == 0 { editor.handle(.down, [point(0)]) }
+                            if inStroke == 17 {
+                                editor.handle(.up, [point(t)])
+                            } else {
+                                editor.handle(.move, [point(t + 1), point(t + 2)])
+                            }
+                            frame += 1
+                            done = frame >= 72
+                        }
+                        writer.start()
                     } else if actions[i] == "menu" {
                         editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
                     } else {
