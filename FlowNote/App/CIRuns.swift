@@ -1,0 +1,167 @@
+import UIKit
+
+/// CI only: measurements and checks that need the real app (several launches).
+///
+/// `-FlowNoteOpenTiming <mode> -FlowNoteRunToken <n>`: how long opening a note takes, from the
+/// tap until the first frame with its ink is drawn, by kind:
+/// - `setup`: makes three 100-page notes with ink (not measured);
+/// - `first-0/1/2`: opens note A / B / C for the first time (a fresh app run);
+/// - `relaunch`: the app was quit and started again; opens note A (opened before);
+/// - in every measured run, after the first open: closing the tab and opening the note again
+///   (`reopen`, 5 times), then switching between two tabs (`switch`, 6 times).
+/// Each run first shows the library for 1.5 s (as a person would), during which the launch
+/// warm-up runs. Results are appended to Documents/open-timing.json; when a run is done its
+/// token is written to Documents/ci-status.txt.
+///
+/// `-FlowNoteExportCheck YES`: writes a `.flownotez` of a generated note (PDF pages, templates,
+/// ink) to Documents/check.flownotez, with the SHA-256 of every file in the package in
+/// Documents/check-manifest.json, so CI can unpack it with `unzip` and `ditto` and compare.
+extension RootViewController {
+    static let timingNotes = ["計測ノートA", "計測ノートB", "計測ノートC"]
+
+    var ciDocuments: URL { NoteLibrary.shared.root }
+
+    func finishCIRun() {
+        let token = UserDefaults.standard.string(forKey: "FlowNoteRunToken") ?? "done"
+        try? Data(token.utf8).write(to: ciDocuments.appendingPathComponent("ci-status.txt"))
+    }
+
+    // MARK: - Open timing
+
+    func runOpenTiming(_ mode: String) {
+        let library = NoteLibrary.shared
+        if mode == "setup" {
+            for name in Self.timingNotes {
+                for entry in library.list() where entry.title == name { try? library.delete(entry.url) }
+                guard let url = try? library.createBlank(title: name, pages: 100), let note = try? library.open(url) else { continue }
+                var all: [Int: [PageStroke]] = [:]
+                for page in 0..<100 { all[page] = Self.timingStrokes(seed: page) }
+                note.apply(all, origin: nil)
+                try? note.saveNow()
+                library.close(note)
+            }
+            try? FileManager.default.removeItem(at: ciDocuments.appendingPathComponent("open-timing.json"))
+            finishCIRun()
+            return
+        }
+        let first: String
+        let category: String
+        if mode.hasPrefix("first-"), let k = Int(mode.dropFirst(6)), Self.timingNotes.indices.contains(k) {
+            first = Self.timingNotes[k]
+            category = "first"
+        } else {
+            first = Self.timingNotes[0]
+            category = "relaunch"
+        }
+        let other = first == Self.timingNotes[0] ? Self.timingNotes[1] : Self.timingNotes[0]
+        guard let firstURL = library.list().first(where: { $0.title == first })?.url,
+              let otherURL = library.list().first(where: { $0.title == other })?.url else {
+            finishCIRun()
+            return
+        }
+        var results: [[String: Any]] = []
+        func record(_ kind: String, _ seconds: Double) {
+            results.append(["category": kind, "seconds": seconds, "run": mode])
+        }
+        // The library is on screen for a moment first (the launch warm-up runs meanwhile).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            self.timeOpen(firstURL) { seconds in
+                record(category, seconds)
+                self.reopen(firstURL, times: 5, record: { record("reopen", $0) }) {
+                    // A second tab, then switching back and forth.
+                    self.timeOpen(otherURL, newTab: true) { _ in
+                        self.switchTabs(times: 6, record: { record("switch", $0) }) {
+                            self.appendTimings(results)
+                            self.finishCIRun()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func timingStrokes(seed: Int) -> [PageStroke] {
+        (0..<120).map { i -> PageStroke in
+            var p: [Float] = []
+            for k in 0..<60 {
+                let x: Float = 40 + Float(i % 12) * 45 + Float(k) * 0.6
+                let y: Float = 40 + Float(i / 12) * 75 + sin(Float(k + seed) * 0.3) * 8
+                p.append(x)
+                p.append(y)
+            }
+            return PageStroke(p: p, w: 1.2, c: [0, 0, 0])
+        }
+    }
+
+    /// Opens a note and reports the time until its first frame is drawn.
+    private func timeOpen(_ url: URL, newTab: Bool = false, done: @escaping (Double) -> Void) {
+        let start = CACurrentMediaTime()
+        openNote(at: url, newTab: newTab)
+        whenFirstFrameDrawn { done(CACurrentMediaTime() - start) }
+    }
+
+    private func reopen(_ url: URL, times: Int, record: @escaping (Double) -> Void, then: @escaping () -> Void) {
+        guard times > 0 else { return then() }
+        closeSelectedTab()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            self.timeOpen(url) { seconds in
+                record(seconds)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.reopen(url, times: times - 1, record: record, then: then)
+                }
+            }
+        }
+    }
+
+    private func switchTabs(times: Int, record: @escaping (Double) -> Void, then: @escaping () -> Void) {
+        guard times > 0 else { return then() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let start = CACurrentMediaTime()
+            self.selectOtherTab()
+            self.whenFirstFrameDrawn {
+                record(CACurrentMediaTime() - start)
+                self.switchTabs(times: times - 1, record: record, then: then)
+            }
+        }
+    }
+
+    private func appendTimings(_ results: [[String: Any]]) {
+        let file = ciDocuments.appendingPathComponent("open-timing.json")
+        var all = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+        all += results
+        if let data = try? JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted]) { try? data.write(to: file) }
+    }
+
+    // MARK: - .flownotez check
+
+    func runExportCheck() {
+        let library = NoteLibrary.shared
+        for entry in library.list() where entry.title == "書き出し確認" { try? library.delete(entry.url) }
+        guard let pdf = NoteLibrary.bundledPDF, let url = try? library.create(title: "書き出し確認", pdf: pdf),
+              let note = try? library.open(url) else { return finishCIRun() }
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[1]), size: CGSize(width: 595, height: 842), at: 1)
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[3]), size: CGSize(width: 842, height: 595), at: 2)
+        note.apply([0: Self.timingStrokes(seed: 1), 1: Self.timingStrokes(seed: 2), 3: Self.timingStrokes(seed: 3)], origin: nil)
+        try? note.saveNow()
+        library.close(note)
+        do {
+            let archive = try library.exportArchive(url)
+            let target = ciDocuments.appendingPathComponent("check.flownotez")
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.copyItem(at: archive, to: target)
+            // The expected contents: every file of the package and its SHA-256.
+            var manifest: [String: String] = [:]
+            let base = url.standardizedFileURL.path
+            for case let file as URL in FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey])! {
+                guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
+                let relative = String(file.standardizedFileURL.path.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                manifest["\(url.lastPathComponent)/\(relative)"] = NoteDocument.sha256(try Data(contentsOf: file))
+            }
+            try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+                .write(to: ciDocuments.appendingPathComponent("check-manifest.json"))
+        } catch {
+            NSLog("FlowNote: export check failed: %@", String(describing: error))
+        }
+        finishCIRun()
+    }
+}

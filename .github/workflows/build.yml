@@ -175,6 +175,73 @@ jobs:
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
+      - name: "Open speed (first / reopen / tab switch / relaunch) and .flownotez with unzip and ditto"
+        run: |
+          set -eu
+          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
+          # Starts the app for one CI run and waits until it reports that the run is done.
+          run_app() {
+            token="$1-$RANDOM"; shift
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            xcrun simctl launch "$UDID" com.tappoi800.flownote "$@" -FlowNoteRunToken "$token" >/dev/null
+            for i in $(seq 1 240); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::error::CI run '$*' did not finish"; exit 1
+          }
+          # Three 100-page notes; each opened for the first time in a fresh app run; then the
+          # app quit and started again three times, opening a note opened before. Every run
+          # also closes and reopens the tab (5x) and switches between two tabs (6x).
+          run_app setup -FlowNoteOpenTiming setup
+          for k in 0 1 2; do run_app first$k -FlowNoteOpenTiming first-$k; done
+          for k in 1 2 3; do run_app relaunch$k -FlowNoteOpenTiming relaunch; done
+          cp "$DATA/Documents/open-timing.json" shots/open-timing.json
+          python3 - <<'PY'
+          import json, statistics
+          rows = json.load(open("shots/open-timing.json"))
+          # Seconds from the tap to the first frame with the note's ink (CI simulator; averages).
+          limits = {"first": 3.0, "reopen": 0.5, "switch": 0.5, "relaunch": 1.0}
+          names = {"first": "初めて開く", "reopen": "1) 開き直す", "switch": "2) タブ切り替え", "relaunch": "3) 起動し直して開く"}
+          failed = False
+          for cat, limit in limits.items():
+              xs = [r["seconds"] for r in rows if r["category"] == cat]
+              avg = statistics.mean(xs) if xs else float("inf")
+              ok = bool(xs) and avg <= limit
+              print(f"OPEN SPEED {cat} ({names[cat]}): n={len(xs)} avg={avg:.3f}s min={min(xs or [0]):.3f}s max={max(xs or [0]):.3f}s limit={limit}s -> {'OK' if ok else 'NG'}")
+              failed |= not ok
+          if failed:
+              raise SystemExit("::error::Opening notes is too slow")
+          PY
+
+          # .flownotez: unpacked with the usual tools, every file must match the package.
+          run_app export -FlowNoteExportCheck YES
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
+          cp "$DATA/Documents/check.flownotez" "$DATA/Documents/check-manifest.json" shots/
+          rm -rf build/u1 build/u2 && mkdir -p build/u1 build/u2
+          unzip -t shots/check.flownotez
+          unzip -q shots/check.flownotez -d build/u1
+          ditto -x -k shots/check.flownotez build/u2
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          manifest = json.load(open("shots/check-manifest.json"))
+          failed = False
+          for tool, root in [("unzip", "build/u1"), ("ditto (Finder / Archive Utility)", "build/u2")]:
+              base = pathlib.Path(root)
+              files = {str(p.relative_to(base)): hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in base.rglob("*") if p.is_file() and "__MACOSX" not in p.parts}
+              ok = files == manifest
+              print(f"FLOWNOTEZ {tool}: {len(files)} files, expected {len(manifest)} -> {'OK' if ok else 'NG'}")
+              if not ok:
+                  print("  missing:", sorted(set(manifest) - set(files)))
+                  print("  extra:", sorted(set(files) - set(manifest)))
+                  print("  different:", sorted(k for k in set(files) & set(manifest) if files[k] != manifest[k]))
+              failed |= not ok
+          if failed:
+              raise SystemExit("::error::.flownotez does not unpack to the same files")
+          PY
+
       - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
