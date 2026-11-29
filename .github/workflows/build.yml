@@ -227,9 +227,12 @@ jobs:
           failed = False
           for label, file in [("old (before the fix)", "shots/add-page-timing-old.json"), ("new", "shots/add-page-timing-new.json")]:
               rows = json.load(open(file))
-              for action in ["menu", "pull"]:
+              for action in ["scroll", "menu", "pull"]:
                   xs = [r for r in rows if r["action"] == action]
                   dropped = statistics.mean(r["afterDropped"] for r in xs)
+                  print(f"ADD PAGE {label} {action}: frames drawn avg {statistics.mean(r['drawnFrames'] for r in xs):.0f}, "
+                        f"Metal draw avg {statistics.mean(r['drawAvgMs'] for r in xs):.1f}ms max {max(r['drawMaxMs'] for r in xs):.1f}ms, "
+                        f"longest tick {max(r['tickMaxMs'] for r in xs):.1f}ms")
                   longest = max(r["afterLongestMs"] for r in xs)
                   parts = {}
                   for r in xs:
@@ -238,7 +241,7 @@ jobs:
                   print(f"ADD PAGE {label} {action}: before: dropped {statistics.mean(r['beforeDropped'] for r in xs):.1f} | "
                         f"after: dropped avg {dropped:.1f} (each {[r['afterDropped'] for r in xs]}), "
                         f"longest {longest:.0f}ms (each {[round(r['afterLongestMs']) for r in xs]}) | main thread: {breakdown}")
-                  if label == "new":
+                  if label == "new" and action != "scroll":
                       # Smooth: no more than one late frame on average, no frame over 3 frame times.
                       ok = dropped <= 1.0 and longest <= 50
                       print(f"ADD PAGE new {action} -> {'OK' if ok else 'NG'}")

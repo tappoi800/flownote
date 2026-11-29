@@ -47,3 +47,32 @@ final class FrameRecorder: NSObject {
                 "afterDropped": after.0, "afterLongestMs": after.1, "frameMs": frameTime * 1000]
     }
 }
+
+/// CI only: runs `step` once per frame until it sets `done`.
+final class DisplayLinkLoop: NSObject {
+    private var link: CADisplayLink?
+    private let step: (inout Bool) -> Void
+    private var keepAlive: DisplayLinkLoop?
+
+    init(_ step: @escaping (inout Bool) -> Void) {
+        self.step = step
+    }
+
+    func start() {
+        keepAlive = self
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick() {
+        var done = false
+        step(&done)
+        if done {
+            link?.invalidate()
+            link = nil
+            keepAlive = nil
+        }
+    }
+}
