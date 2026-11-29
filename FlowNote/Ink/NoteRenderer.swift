@@ -62,42 +62,15 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
     static let deskColor = SIMD4<Float>(0.898, 0.898, 0.918, 1)
 
     init?(view: MTKView) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary() else { return nil }
-        self.device = device
-        self.queue = queue
+        guard let shared = RendererResources.get(view.colorPixelFormat) else { return nil }
+        device = shared.device
+        queue = shared.queue
         store = InkGPUStore(device: device)
         tiles = PDFTileCache(device: device)
-
-        func pipeline(_ vertex: String, _ fragment: String, configure: (MTLRenderPipelineColorAttachmentDescriptor) -> Void) -> MTLRenderPipelineState? {
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = library.makeFunction(name: vertex)
-            d.fragmentFunction = library.makeFunction(name: fragment)
-            d.colorAttachments[0].pixelFormat = view.colorPixelFormat
-            configure(d.colorAttachments[0])
-            return try? device.makeRenderPipelineState(descriptor: d)
-        }
-        guard let ink = pipeline("ink_vertex", "ink_fragment", configure: { c in
-                  // MIN blending of (1 - coverage): black ink, overlaps never darken.
-                  c.isBlendingEnabled = true
-                  c.rgbBlendOperation = .min
-                  c.alphaBlendOperation = .min
-              }),
-              let tile = pipeline("quad_vertex", "tile_fragment", configure: { _ in }),
-              let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in })
-        else { return nil }
-        inkPipeline = ink
-        tilePipeline = tile
-        solidPipeline = solid
-
-        let s = MTLSamplerDescriptor()
-        s.minFilter = .linear
-        s.magFilter = .linear
-        s.sAddressMode = .clampToEdge
-        s.tAddressMode = .clampToEdge
-        guard let samplerState = device.makeSamplerState(descriptor: s) else { return nil }
-        sampler = samplerState
+        inkPipeline = shared.ink
+        tilePipeline = shared.tile
+        solidPipeline = shared.solid
+        sampler = shared.sampler
         super.init()
 
         view.device = device
@@ -224,5 +197,71 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
         commands.present(drawable)
         commands.commit()
+    }
+}
+
+/// The Metal device, command queue, shaders and pipelines, made once per app run and shared by
+/// every editor (building pipelines is the slow part of showing the first note).
+/// `warmUp` makes them in the background while the library is on screen.
+final class RendererResources {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let ink: MTLRenderPipelineState
+    let tile: MTLRenderPipelineState
+    let solid: MTLRenderPipelineState
+    let sampler: MTLSamplerState
+
+    private static let lock = NSLock()
+    private static var cache: [MTLPixelFormat: RendererResources] = [:]
+
+    static func get(_ format: MTLPixelFormat) -> RendererResources? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let made = cache[format] { return made }
+        let made = RendererResources(format: format)
+        cache[format] = made
+        return made
+    }
+
+    /// Builds the resources for the editor's pixel format off the main thread.
+    static func warmUp() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            OpenTimings.measure("0 warm-up: Metal shaders and pipelines") { _ = get(.bgra8Unorm) }
+        }
+    }
+
+    private init?(format: MTLPixelFormat) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else { return nil }
+        func pipeline(_ vertex: String, _ fragment: String, configure: (MTLRenderPipelineColorAttachmentDescriptor) -> Void) -> MTLRenderPipelineState? {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = library.makeFunction(name: vertex)
+            d.fragmentFunction = library.makeFunction(name: fragment)
+            d.colorAttachments[0].pixelFormat = format
+            configure(d.colorAttachments[0])
+            return try? device.makeRenderPipelineState(descriptor: d)
+        }
+        guard let ink = pipeline("ink_vertex", "ink_fragment", configure: { c in
+                  // MIN blending of (1 - coverage): black ink, overlaps never darken.
+                  c.isBlendingEnabled = true
+                  c.rgbBlendOperation = .min
+                  c.alphaBlendOperation = .min
+              }),
+              let tile = pipeline("quad_vertex", "tile_fragment", configure: { _ in }),
+              let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in })
+        else { return nil }
+        let s = MTLSamplerDescriptor()
+        s.minFilter = .linear
+        s.magFilter = .linear
+        s.sAddressMode = .clampToEdge
+        s.tAddressMode = .clampToEdge
+        guard let sampler = device.makeSamplerState(descriptor: s) else { return nil }
+        self.device = device
+        self.queue = queue
+        self.ink = ink
+        self.tile = tile
+        self.solid = solid
+        self.sampler = sampler
     }
 }
