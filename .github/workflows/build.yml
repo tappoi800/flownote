@@ -216,6 +216,20 @@ jobs:
               raise SystemExit("::error::Opening notes is too slow")
           PY
 
+          # Adding a page: dropped frames and the longest frame, before / after (menu and pull).
+          run_app addpage -FlowNoteAddPageTiming YES
+          cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing.json
+          python3 - <<'PY'
+          import json, statistics
+          rows = json.load(open("shots/add-page-timing.json"))
+          for action in ["menu", "pull"]:
+              xs = [r for r in rows if r["action"] == action]
+              print(f"ADD PAGE {action}: n={len(xs)} frame={xs[0]['frameMs']:.1f}ms "
+                    f"before: dropped avg {statistics.mean(r['beforeDropped'] for r in xs):.1f}, longest max {max(r['beforeLongestMs'] for r in xs):.0f}ms | "
+                    f"after: dropped avg {statistics.mean(r['afterDropped'] for r in xs):.1f} (each {[r['afterDropped'] for r in xs]}), "
+                    f"longest max {max(r['afterLongestMs'] for r in xs):.0f}ms (each {[round(r['afterLongestMs']) for r in xs]})")
+          PY
+
           # .flownotez: unpacked with the usual tools, every file must match the package.
           run_app export -FlowNoteExportCheck YES
           xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true

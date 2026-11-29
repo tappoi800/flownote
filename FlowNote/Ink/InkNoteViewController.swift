@@ -106,6 +106,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return TemplateLibrary.builtInPlain
     }
 
+    /// Inserts a page with the template `item` before (offset 0) or after (offset 1) the current page.
+    func insertPage(_ item: TemplateLibrary.Item, offset: Int) {
+        let index = currentPageIndex + offset
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: currentPageSize(), at: index)
+        showPage(index)
+    }
+
     /// "ページ" menu: insert a page (choosing a template) before / after the current page,
     /// insert a PDF, the page list.
     private func makePageMenu() -> UIMenu {
@@ -113,12 +120,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard let self else { return completion([]) }
             func templates(_ offset: Int) -> [UIAction] {
                 TemplateLibrary.shared.items.map { item in
-                    UIAction(title: item.name) { [weak self] _ in
-                        guard let self else { return }
-                        let index = self.currentPageIndex + offset
-                        self.note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: self.currentPageSize(), at: index)
-                        self.showPage(index)
-                    }
+                    UIAction(title: item.name) { [weak self] _ in self?.insertPage(item, offset: offset) }
                 }
             }
             completion([
@@ -765,22 +767,29 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView.isDragging else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
-        let armed = beyond > CGFloat(pullSlider.value)
-        if armed != pullArmed {
-            pullArmed = armed
-            pullLabel.isHidden = !armed
-            if armed, hapticsToggle.isOn { impactFeedback.impactOccurred() }
-        }
+        setPullArmed(beyond > CGFloat(pullSlider.value))
+    }
+
+    /// Pulled far enough past the last page ("離すとページを追加").
+    func setPullArmed(_ armed: Bool) {
+        guard armed != pullArmed else { return }
+        pullArmed = armed
+        pullLabel.isHidden = !armed
+        if armed, hapticsToggle.isOn { impactFeedback.impactOccurred() }
+    }
+
+    /// Let go while armed: a page like the last one is added.
+    func addPageFromPull() {
+        guard pullArmed else { return }
+        pullArmed = false
+        pullLabel.isHidden = true
+        let last = note.pageCount - 1
+        let page = note.toc.pages[last]
+        note.insertPage(template: template(ofPage: last), size: CGSize(width: page.width, height: page.height), at: last + 1)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if pullArmed {
-            pullArmed = false
-            pullLabel.isHidden = true
-            let last = note.pageCount - 1
-            let page = note.toc.pages[last]
-            note.insertPage(template: template(ofPage: last), size: CGSize(width: page.width, height: page.height), at: last + 1)
-        }
+        addPageFromPull()
         if !decelerate {
             snapContentOffset()
             onViewStateChange?(currentViewState())
