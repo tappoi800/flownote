@@ -21,8 +21,12 @@ import Foundation
 enum NoteFormat {
     static let fileExtension = "flownote"
     static let typeIdentifier = "com.tappoi800.flownote.note"
+    /// A note package in one zip file, for sharing.
+    static let archiveExtension = "flownotez"
+    static let archiveTypeIdentifier = "com.tappoi800.flownote.archive"
     /// Bump when the format changes; `NoteTOC.decode` must keep reading every older version.
-    static let currentVersion = 1
+    /// 1: first version (build 24). 2: templates defined once in the table of contents.
+    static let currentVersion = 2
     static let tocFile = "document.json"
     static let pagesDirectory = "pages"
     static let attachmentsDirectory = "attachments"
@@ -56,6 +60,13 @@ struct NoteTOC: Codable, Equatable {
     var unitWidth: Double
     var pages: [NotePage]
     var attachments: [NoteAttachment]
+    /// Templates used by the pages, each defined once (pages refer to them by id).
+    var templates: [NoteTemplate] = []
+
+    func template(_ id: UUID?) -> NoteTemplate? {
+        guard let id else { return nil }
+        return templates.first { $0.id == id }
+    }
 
     static func decode(_ data: Data) throws -> NoteTOC {
         struct Header: Decodable { var format: String?; var formatVersion: Int }
@@ -67,9 +78,79 @@ struct NoteTOC: Codable, Equatable {
         guard header.formatVersion <= NoteFormat.currentVersion else {
             throw NoteFileError.unsupportedVersion(header.formatVersion)
         }
-        // Version 1 is the first version; older versions would be migrated here.
-        return try JSONDecoder().decode(NoteTOC.self, from: data)
+        var toc = try JSONDecoder().decode(NoteTOC.self, from: data)
+        if header.formatVersion < 2 { toc.migrateFromVersion1() }
+        return toc
     }
+
+    /// Version 1 kept paper settings / PDF templates inside each page's background. Version 2
+    /// defines each template once and pages refer to it.
+    private mutating func migrateFromVersion1() {
+        for index in pages.indices {
+            let background = pages[index].background
+            switch background.kind {
+            case .template:
+                let paper = background.paper ?? .plain
+                let def = templates.first(where: { $0.paper == paper && $0.attachment == nil })
+                    ?? NoteTemplate(id: UUID(), name: paper.pattern.rawValue, paper: paper)
+                if !templates.contains(where: { $0.id == def.id }) { templates.append(def) }
+                pages[index].background = .template(def.id)
+            case .pdfTemplate:
+                let def = templates.first(where: { $0.attachment == background.attachment && $0.page == background.page })
+                    ?? NoteTemplate(id: UUID(), name: "PDF", attachment: background.attachment, page: background.page ?? 0,
+                                    source: background.template)
+                if !templates.contains(where: { $0.id == def.id }) { templates.append(def) }
+                pages[index].background = .template(def.id)
+            case .pdf:
+                break
+            }
+        }
+        formatVersion = NoteFormat.currentVersion
+    }
+}
+
+extension NoteTOC {
+    private enum CodingKeys: String, CodingKey {
+        case format, formatVersion, id, title, created, modified, unitWidth, pages, attachments, templates
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? NoteFormat.formatName
+        formatVersion = try c.decode(Int.self, forKey: .formatVersion)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        created = try c.decode(Date.self, forKey: .created)
+        modified = try c.decode(Date.self, forKey: .modified)
+        unitWidth = try c.decode(Double.self, forKey: .unitWidth)
+        pages = try c.decode([NotePage].self, forKey: .pages)
+        attachments = try c.decode([NoteAttachment].self, forKey: .attachments)
+        templates = try c.decodeIfPresent([NoteTemplate].self, forKey: .templates) ?? []
+    }
+}
+
+/// A template used in this note: paper drawn from settings, or a page of an attached PDF
+/// (scaled to fit the page). Copied into the note when first used, so later changes to the
+/// template collection never change how the note looks.
+struct NoteTemplate: Codable, Equatable {
+    var id: UUID
+    var name: String
+    var paper: PaperStyle?
+    var attachment: UUID?
+    var page: Int?
+    /// The template in the app's template collection it came from (nil for none).
+    var source: UUID?
+
+    init(id: UUID, name: String, paper: PaperStyle? = nil, attachment: UUID? = nil, page: Int? = nil, source: UUID? = nil) {
+        self.id = id
+        self.name = name
+        self.paper = paper
+        self.attachment = attachment
+        self.page = page
+        self.source = source
+    }
+
+    var isPDF: Bool { attachment != nil }
 }
 
 struct NotePage: Codable, Equatable {
@@ -82,13 +163,12 @@ struct NotePage: Codable, Equatable {
     var ink: String?
 }
 
-/// What is behind a page's ink. Three kinds:
+/// What is behind a page's ink:
 /// - `pdf`: page `page` (0-based) of an attached PDF, at its own size (imported documents);
-/// - `template`: paper drawn from settings (`paper`: blank, ruled, grid, dots, with spacing,
-///   colours and margins), drawn at the page's size;
-/// - `pdfTemplate`: a PDF template from the template collection (`template` is its id there),
-///   scaled to fit the page. The PDF itself is also attached to the note (`attachment`, `page`),
-///   so the note shows the same when the template is changed or deleted, or the note is shared.
+/// - `template`: the note's template `template` (see `NoteTemplate`): paper drawn from settings
+///   (blank, ruled, grid, dots, with spacing, colours and margins) at the page's size, or a PDF
+///   template scaled to fit the page.
+/// (`paper` and `pdfTemplate` are only read from version 1 notes and migrated.)
 struct NoteBackground: Codable, Equatable {
     enum Kind: String, Codable { case pdf, template, pdfTemplate }
     var kind: Kind
@@ -97,24 +177,20 @@ struct NoteBackground: Codable, Equatable {
     var paper: PaperStyle?
     var template: UUID?
 
-    static let blank = NoteBackground.template(.plain)
-
     static func pdf(_ attachment: UUID, page: Int) -> NoteBackground {
         NoteBackground(kind: .pdf, attachment: attachment, page: page, paper: nil, template: nil)
     }
 
-    static func template(_ paper: PaperStyle) -> NoteBackground {
-        NoteBackground(kind: .template, attachment: nil, page: nil, paper: paper, template: nil)
-    }
-
-    static func pdfTemplate(_ template: UUID, attachment: UUID, page: Int = 0) -> NoteBackground {
-        NoteBackground(kind: .pdfTemplate, attachment: attachment, page: page, paper: nil, template: template)
+    static func template(_ id: UUID) -> NoteBackground {
+        NoteBackground(kind: .template, attachment: nil, page: nil, paper: nil, template: id)
     }
 }
 
 struct NoteAttachment: Codable, Equatable {
     var id: UUID
     var file: String
+    /// SHA-256 of the file (hex), so the same PDF is stored only once.
+    var sha256: String?
 }
 
 /// One stroke in ink units (see `NoteFormat`).

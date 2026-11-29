@@ -5,8 +5,8 @@ import Foundation
 /// always either the old or the new version, never half written. See `NoteFormat` for why a
 /// whole save is atomic too.
 ///
-/// All access goes through `NSFileCoordinator`, so iCloud Drive can be added later without
-/// changing callers.
+/// Writes go through `NSFileCoordinator`, so iCloud Drive can be added later without changing
+/// callers.
 enum NoteFileStore {
     /// Tests only: the next save throws after this many files were written (a crash mid-save).
     static var faultAfterWrites: Int?
@@ -16,16 +16,30 @@ enum NoteFileStore {
         var toc: NoteTOC
         /// New page ink files to write first: relative path and strokes.
         var pages: [(file: String, strokes: [PageStroke])]
+        /// New attachments (relative path and contents), written before the table of contents.
+        var attachments: [(file: String, data: Data)] = []
         /// Optional new cover image (PNG).
         var thumbnail: Data?
     }
 
     // MARK: - Reading
 
+    /// Plain read (listing the library): every write replaces its file atomically, so a read never
+    /// sees a half-written file.
     static func readTOC(at package: URL) throws -> NoteTOC {
-        try coordinatedRead(package) { url in
-            try NoteTOC.decode(Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)))
+        try NoteTOC.decode(Data(contentsOf: package.appendingPathComponent(NoteFormat.tocFile)))
+    }
+
+    /// Opening a note: one coordinated read of the whole package (so iCloud, later, can finish
+    /// bringing the note in first). Pages are then read as needed without coordinating each one.
+    static func readTOCForOpening(at package: URL) throws -> NoteTOC {
+        var result: Result<NoteTOC, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: package, options: [], error: &coordinationError) { url in
+            result = Result { try readTOC(at: url) }
         }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
     }
 
     static func readInk(at package: URL, file: String) throws -> [PageStroke] {
@@ -52,7 +66,7 @@ enum NoteFileStore {
 
     /// Commits a save: new page files, then the table of contents (the commit point), then the
     /// cover; finally removes files no longer referred to.
-    static func write(_ snapshot: Snapshot, to package: URL) throws {
+    static func write(_ snapshot: Snapshot, to package: URL, presenter: NSFilePresenter? = nil) throws {
         var writes = 0
         func step() throws {
             writes += 1
@@ -61,9 +75,14 @@ enum NoteFileStore {
                 throw NoteFileError.injectedFault
             }
         }
-        try coordinatedWrite(package) { url in
-            try FileManager.default.createDirectory(at: url.appendingPathComponent(NoteFormat.pagesDirectory),
-                                                    withIntermediateDirectories: true)
+        try coordinatedWrite(package, presenter: presenter) { url in
+            for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
+                try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
+            }
+            for attachment in snapshot.attachments {
+                try step()
+                try atomicWrite(attachment.data, to: url.appendingPathComponent(attachment.file))
+            }
             for page in snapshot.pages {
                 try step()
                 let data = try NoteFormat.encoder().encode(PageInkFile(strokes: page.strokes))
@@ -82,14 +101,14 @@ enum NoteFileStore {
     /// contents does not refer to.
     static func removeUnreferencedFiles(in package: URL, toc: NoteTOC) {
         let fm = FileManager.default
-        let keep = Set(toc.pages.compactMap(\.ink))
+        let keep = Set(toc.pages.compactMap(\.ink)).union(toc.attachments.map(\.file))
         for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
             let dir = directory.isEmpty ? package : package.appendingPathComponent(directory)
             for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
                 let relative = directory.isEmpty ? name : "\(directory)/\(name)"
                 let isTemporary = name.contains(".tmp-")
-                let isStalePage = directory == NoteFormat.pagesDirectory && !keep.contains(relative)
-                if isTemporary || isStalePage {
+                let isStale = directory != "" && !keep.contains(relative)  // old page versions, unused attachments
+                if isTemporary || isStale {
                     try? fm.removeItem(at: dir.appendingPathComponent(name))
                 }
             }
@@ -119,20 +138,10 @@ enum NoteFileStore {
 
     // MARK: - Coordination
 
-    private static func coordinatedRead<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
-        var result: Result<T, Error>?
-        var coordinationError: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
-            result = Result { try body(url) }
-        }
-        if let coordinationError { throw coordinationError }
-        return try result!.get()
-    }
-
-    private static func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+    private static func coordinatedWrite(_ url: URL, presenter: NSFilePresenter? = nil, _ body: (URL) throws -> Void) throws {
         var result: Result<Void, Error>?
         var coordinationError: NSError?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &coordinationError) { url in
+        NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: [], error: &coordinationError) { url in
             result = Result { try body(url) }
         }
         if let coordinationError { throw coordinationError }

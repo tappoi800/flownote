@@ -54,20 +54,23 @@ final class NoteStorageTests: XCTestCase {
 
     /// A note with every kind of background: two PDF pages, blank paper between them, then
     /// grid paper and a PDF template (a different size from the page, scaled to fit).
-    private func makeMixedNote() throws -> URL {
+    func makeMixedNote() throws -> URL {
         let pdf = makePDF()
         let attachment = UUID()
         let file = NoteFormat.attachmentFile(attachment)
+        let blank = NoteTemplate(id: UUID(), name: "白紙", paper: .plain)
+        let grid = NoteTemplate(id: UUID(), name: "方眼", paper: .grid)
+        let pdfTemplate = NoteTemplate(id: UUID(), name: "PDF", attachment: attachment, page: 1, source: UUID())
         let toc = NoteTOC(id: UUID(), title: "混在ノート", created: Date(), modified: Date(), unitWidth: 842,
                           pages: [
                               NotePage(id: UUID(), width: 612, height: 792, background: .pdf(attachment, page: 0), ink: nil),
-                              NotePage(id: UUID(), width: 595, height: 842, background: .blank, ink: nil),
+                              NotePage(id: UUID(), width: 595, height: 842, background: .template(blank.id), ink: nil),
                               NotePage(id: UUID(), width: 842, height: 595, background: .pdf(attachment, page: 1), ink: nil),
-                              NotePage(id: UUID(), width: 595, height: 842, background: .template(.grid), ink: nil),
-                              NotePage(id: UUID(), width: 595, height: 842,
-                                       background: .pdfTemplate(UUID(), attachment: attachment, page: 1), ink: nil),
+                              NotePage(id: UUID(), width: 595, height: 842, background: .template(grid.id), ink: nil),
+                              NotePage(id: UUID(), width: 595, height: 842, background: .template(pdfTemplate.id), ink: nil),
                           ],
-                          attachments: [NoteAttachment(id: attachment, file: file)])
+                          attachments: [NoteAttachment(id: attachment, file: file)],
+                          templates: [blank, grid, pdfTemplate])
         let url = root.appendingPathComponent("混在ノート.flownote")
         try NoteFileStore.create(at: url, toc: toc, attachments: [(file, pdf)])
         return url
@@ -98,9 +101,10 @@ final class NoteStorageTests: XCTestCase {
         XCTAssertEqual(back.toc.pages.map(\.background), note.toc.pages.map(\.background))
         XCTAssertEqual(back.toc.pages.map(\.width), [612, 595, 842, 595, 595])
         XCTAssertEqual(back.toc.pages.map(\.height), [792, 842, 595, 842, 842])
-        XCTAssertEqual(back.toc.pages.map(\.background.kind), [.pdf, .template, .pdf, .template, .pdfTemplate])
-        XCTAssertEqual(back.toc.pages[3].background.paper, .grid)
-        XCTAssertNotNil(back.toc.pages[4].background.template)
+        XCTAssertEqual(back.toc.pages.map(\.background.kind), [.pdf, .template, .pdf, .template, .template])
+        XCTAssertEqual(back.toc.templates, note.toc.templates)
+        XCTAssertEqual(back.paper(3), .grid)
+        XCTAssertNotNil(back.toc.template(back.toc.pages[4].background.template)?.source)
         XCTAssertEqual(back.toc.pages.map(\.id), note.toc.pages.map(\.id))
         XCTAssertEqual(back.toc.unitWidth, 842)
         XCTAssertEqual(back.ink(0), ink0, "page 1 ink must come back bit for bit")
@@ -254,9 +258,30 @@ final class NoteStorageTests: XCTestCase {
         try writer.saveNow()
         library.close(writer)
 
-        // Opening reads only the table of contents.
-        let reader = NoteLibrary(root: root)
+        // Each stage on its own first, for the record.
         var start = CACurrentMediaTime()
+        _ = try NoteFileStore.readTOC(at: url)
+        let plainRead = CACurrentMediaTime() - start
+        start = CACurrentMediaTime()
+        _ = try NoteFileStore.readTOCForOpening(at: url)
+        let coordinatedRead = CACurrentMediaTime() - start
+        final class Probe: NSObject, NSFilePresenter {
+            let presentedItemURL: URL?
+            let presentedItemOperationQueue = OperationQueue.main
+            init(_ url: URL) { presentedItemURL = url }
+        }
+        let probe = Probe(url)
+        start = CACurrentMediaTime()
+        NSFileCoordinator.addFilePresenter(probe)
+        let presenterAdd = CACurrentMediaTime() - start
+        NSFileCoordinator.removeFilePresenter(probe)
+        print(String(format: "OPEN STAGES (alone): plain read %.4fs, coordinated read %.4fs, presenter registration %.4fs",
+                     plainRead, coordinatedRead, presenterAdd))
+
+        // Opening reads only the table of contents.
+        OpenTimings.reset()
+        let reader = NoteLibrary(root: root)
+        start = CACurrentMediaTime()
         let note = try reader.open(url)
         let openTime = CACurrentMediaTime() - start
         XCTAssertEqual(note.cachedPageCount, 0)
@@ -284,6 +309,9 @@ final class NoteStorageTests: XCTestCase {
             editor.showPage(page)
             steps.append(CACurrentMediaTime() - start)
         }
+        NoteDocument.saveQueue.sync {}
+        Thread.sleep(forTimeInterval: 0.5)  // let the background presenter registration finish
+        print("OPEN STAGES (in open + first show): " + OpenTimings.report())
         let average = jumps.reduce(0, +) / Double(jumps.count)
         print(String(format: "BIG NOTE: open %.3fs, first show %.3fs, jump avg %.3fs max %.3fs, scroll step avg %.4fs max %.3fs",
                      openTime, firstShow, average, jumps.max() ?? 0, steps.reduce(0, +) / 100, steps.max() ?? 0))

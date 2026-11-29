@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import UIKit
 
@@ -8,19 +9,32 @@ protocol NoteObserver: AnyObject {
     func note(_ note: NoteDocument, didChangePages pages: Set<Int>)
     /// Undo / redo availability changed.
     func noteHistoryDidChange(_ note: NoteDocument)
+    /// Pages are about to be inserted, moved or removed: hand over unfinished changes now.
+    func noteWillChangeStructure(_ note: NoteDocument)
+    /// Pages were inserted, moved or removed (lay the pages out again).
+    func noteDidChangeStructure(_ note: NoteDocument)
+}
+
+extension Notification.Name {
+    /// Posted before notes are saved right away (background, switching notes): editors hand
+    /// their unfinished changes to their notes.
+    static let flowNoteFlushEdits = Notification.Name("FlowNoteFlushEdits")
 }
 
 /// One open note, shared by every tab and window that shows it (`NoteLibrary` hands out a
 /// single instance per note). Holds the table of contents, the ink of the pages that are in use
 /// (others are read from disk when needed and dropped again), the undo history and autosave.
 ///
-/// - Changes come in per page (`apply`); each call is one undo step for the whole note.
+/// - Ink changes come in per page (`apply`); each call is one undo step for the whole note.
 ///   Undo / redo is shared by all views of the note: whichever view it is pressed in, the last
 ///   change to the note is undone (as with one document open in two windows on a Mac).
+///   Page operations (insert, move, duplicate, delete) are not undoable yet; ink undo steps
+///   follow their pages (they refer to page ids, not positions).
 /// - Autosave: shortly after the last change (`saveDelay`), off the main thread; only the
-///   changed pages are written. See `NoteFormat` for why an interrupted save cannot corrupt
-///   the note.
-final class NoteDocument {
+///   changed pages are written. `save()` saves right away (background, switching notes). See
+///   `NoteFormat` for why an interrupted save cannot corrupt the note.
+/// - Follows the package when it is renamed or moved in the Files app (`NSFilePresenter`).
+final class NoteDocument: NSObject {
     static let saveDelay: TimeInterval = 0.8
     static let maxUndo = 200
     /// Serial: saves of all notes run one after another, in order.
@@ -42,6 +56,8 @@ final class NoteDocument {
     private(set) var lastSaveError: Error?
     /// Set when the note was deleted: nothing is written any more.
     var isDeleted = false
+    /// Called when the package was deleted from outside (Files app).
+    var onDeletedOutside: (() -> Void)?
 
     private struct Change {
         var pages: [UUID: (before: [PageStroke], after: [PageStroke])]
@@ -50,18 +66,55 @@ final class NoteDocument {
     private var redoStack: [Change] = []
     private let observers = NSHashTable<AnyObject>.weakObjects()
     private var pdfs: [UUID: CGPDFDocument] = [:]
+    /// Attachments added since the last save (written by the next save, kept here until then).
+    private var pendingAttachments: [UUID: Data] = [:]
 
-    init(url: URL) throws {
+    convenience init(url: URL) throws {
+        try self.init(url: url, toc: NoteFileStore.readTOC(at: url))
+    }
+
+    init(url: URL, toc: NoteTOC) throws {
         self.url = url
-        toc = try NoteFileStore.readTOC(at: url)
+        self.toc = toc
         id = toc.id
+        super.init()
         for page in toc.pages {
             revisions[page.id] = Self.revision(of: page.ink) ?? 0
+        }
+        let setUpStart = CACurrentMediaTime()
+        defer { OpenTimings.record("2a note set-up: version check", CACurrentMediaTime() - setUpStart) }
+        // A version 1 note was read as version 2: write it back in the new form.
+        if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
+           let header = try? JSONDecoder().decode(VersionHeader.self, from: data),
+           header.formatVersion < NoteFormat.currentVersion {
+            tocDirty = true
         }
         // Leftovers of an interrupted save.
         let snapshot = toc
         Self.saveQueue.async { NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot) }
+        // Registering with the file coordination service waits on it: done off the main thread so
+        // opening a note does not.
+        Self.presenterQueue.async {
+            OpenTimings.measure("3 open: file presenter registration (background)") { NSFileCoordinator.addFilePresenter(self) }
+        }
     }
+
+    deinit {
+        // The registration block held this object until it ran, so it has run by now.
+        if presenting { Self.presenterQueue.sync { NSFileCoordinator.removeFilePresenter(self) } }
+    }
+
+    private static let presenterQueue = DispatchQueue(label: "flownote.presenters", qos: .utility)
+    private var presenting = true
+
+    /// The note is closed: stop following the file.
+    func stopPresenting() {
+        guard presenting else { return }
+        presenting = false
+        Self.presenterQueue.async { NSFileCoordinator.removeFilePresenter(self) }
+    }
+
+    private struct VersionHeader: Decodable { var formatVersion: Int }
 
     private static func revision(of file: String?) -> Int? {
         guard let file, let dash = file.lastIndex(of: "-"), let dot = file.lastIndex(of: ".") else { return nil }
@@ -79,41 +132,66 @@ final class NoteDocument {
     func addObserver(_ observer: NoteObserver) { observers.add(observer) }
     func removeObserver(_ observer: NoteObserver) { observers.remove(observer) }
 
+    private var allObservers: [NoteObserver] { observers.allObjects.compactMap { $0 as? NoteObserver } }
+
     private func notify(_ pages: Set<Int>, except origin: AnyObject?) {
-        for case let observer as NoteObserver in observers.allObjects where observer !== origin {
+        for observer in allObservers where observer !== origin {
             observer.note(self, didChangePages: pages)
         }
     }
 
     private func historyChanged() {
-        for case let observer as NoteObserver in observers.allObjects {
-            observer.noteHistoryDidChange(self)
-        }
+        for observer in allObservers { observer.noteHistoryDidChange(self) }
     }
 
-    // MARK: - Pages
+    // MARK: - Backgrounds
 
     /// The PDF behind an attachment (opened once and kept).
     func pdf(_ attachment: UUID) -> CGPDFDocument? {
         if let pdf = pdfs[attachment] { return pdf }
-        guard let entry = toc.attachments.first(where: { $0.id == attachment }),
-              let pdf = CGPDFDocument(url.appendingPathComponent(entry.file) as CFURL) else { return nil }
-        pdfs[attachment] = pdf
-        return pdf
+        var document: CGPDFDocument?
+        if let data = pendingAttachments[attachment], let provider = CGDataProvider(data: data as CFData) {
+            document = CGPDFDocument(provider)
+        } else if let entry = toc.attachments.first(where: { $0.id == attachment }) {
+            document = CGPDFDocument(url.appendingPathComponent(entry.file) as CFURL)
+        }
+        pdfs[attachment] = document
+        return document
     }
 
-    /// The page's PDF background, if it has one.
+    /// The page's PDF (an imported page, or a PDF template), if it has one.
     func pdfPage(_ index: Int) -> CGPDFPage? {
         let background = toc.pages[index].background
-        guard background.kind == .pdf || background.kind == .pdfTemplate,
-              let attachment = background.attachment, let number = background.page else { return nil }
-        return pdf(attachment)?.page(at: number + 1)
+        switch background.kind {
+        case .pdf:
+            guard let attachment = background.attachment, let number = background.page else { return nil }
+            return pdf(attachment)?.page(at: number + 1)
+        case .template, .pdfTemplate:
+            guard let template = toc.template(background.template), let attachment = template.attachment else { return nil }
+            return pdf(attachment)?.page(at: (template.page ?? 0) + 1)
+        }
     }
+
+    /// Drawn paper of the page (template pages), if any.
+    func paper(_ index: Int) -> PaperStyle? {
+        let background = toc.pages[index].background
+        guard background.kind == .template else { return nil }
+        return toc.template(background.template)?.paper
+    }
+
+    /// True when the page's PDF is a template (scaled to fit) rather than an imported page.
+    func fitsPDF(_ index: Int) -> Bool {
+        toc.pages[index].background.kind == .template
+    }
+
+    // MARK: - Ink
 
     /// The ink of page `index` (read from disk the first time).
     func ink(_ index: Int) -> [PageStroke] {
         let page = toc.pages[index]
         if let cached = cache[page.id] { return cached }
+        let start = CACurrentMediaTime()
+        defer { OpenTimings.record("5 page ink read (last page read)", CACurrentMediaTime() - start) }
         var strokes: [PageStroke] = []
         if let file = page.ink {
             do {
@@ -171,7 +249,7 @@ final class NoteDocument {
     private func restore(_ change: Change, after: Bool) -> Set<Int> {
         var changed = Set<Int>()
         for (id, value) in change.pages {
-            guard let index = toc.pages.firstIndex(where: { $0.id == id }) else { continue }
+            guard let index = toc.pages.firstIndex(where: { $0.id == id }) else { continue }  // page deleted
             setInk(after ? value.after : value.before, page: index)
             changed.insert(index)
         }
@@ -183,18 +261,139 @@ final class NoteDocument {
         cache[id] = strokes
         revisions[id, default: 0] += 1
         dirty.insert(id)
+        touch()
+    }
+
+    private func touch() {
         toc.modified = Date()
         tocDirty = true
         scheduleSave()
     }
 
+    // MARK: - Pages
+
+    /// Runs a change to the page list: views hand over unfinished work first and lay out again after.
+    private func changeStructure(_ body: () -> Void) {
+        for observer in allObservers { observer.noteWillChangeStructure(self) }
+        body()
+        touch()
+        for observer in allObservers { observer.noteDidChangeStructure(self) }
+        historyChanged()
+    }
+
+    /// Inserts new pages at `index` (their ink, if any, is given with them).
+    func insertPages(_ pages: [NotePage], ink: [UUID: [PageStroke]] = [:], at index: Int) {
+        let at = min(max(index, 0), toc.pages.count)
+        changeStructure {
+            toc.pages.insert(contentsOf: pages.map { page -> NotePage in
+                var page = page
+                page.ink = nil
+                return page
+            }, at: at)
+            for page in pages {
+                cache[page.id] = ink[page.id] ?? []
+                revisions[page.id] = 1
+                if !(ink[page.id] ?? []).isEmpty { dirty.insert(page.id) }
+            }
+        }
+    }
+
+    /// A new page with the template `template` and the given size.
+    func insertPage(template: NoteTemplate, size: CGSize, at index: Int) {
+        let id = adopt(template)
+        insertPages([NotePage(id: UUID(), width: Double(size.width), height: Double(size.height),
+                              background: .template(id), ink: nil)], at: index)
+    }
+
+    func movePage(from: Int, to: Int) {
+        guard toc.pages.indices.contains(from), toc.pages.indices.contains(to), from != to else { return }
+        changeStructure {
+            let page = toc.pages.remove(at: from)
+            toc.pages.insert(page, at: to)
+        }
+    }
+
+    /// A copy of the page (background and ink) right after it.
+    func duplicatePage(_ index: Int) {
+        guard toc.pages.indices.contains(index) else { return }
+        var copy = toc.pages[index]
+        copy.id = UUID()
+        let strokes = ink(index)
+        insertPages([copy], ink: [copy.id: strokes], at: index + 1)
+    }
+
+    func deletePage(_ index: Int) {
+        guard toc.pages.indices.contains(index), toc.pages.count > 1 else { return }
+        changeStructure {
+            let page = toc.pages.remove(at: index)
+            cache[page.id] = nil
+            dirty.remove(page.id)
+        }
+    }
+
+    // MARK: - Templates and attachments
+
+    /// The note's own definition of a template from the collection: reused when the note
+    /// already has the same one, otherwise copied in (a PDF template is attached once).
+    @discardableResult
+    func adopt(_ template: NoteTemplate) -> UUID {
+        if let existing = toc.templates.first(where: { $0.id == template.id }) { return existing.id }
+        if let paper = template.paper,
+           let same = toc.templates.first(where: { $0.paper == paper && $0.source == template.source }) {
+            return same.id
+        }
+        var def = template
+        def.id = UUID()
+        if let data = template.pdfData {
+            def.attachment = attach(pdf: data)
+            if let same = toc.templates.first(where: { $0.attachment == def.attachment && $0.page == def.page }) {
+                return same.id
+            }
+        }
+        def.pdfData = nil
+        toc.templates.append(def)
+        touch()
+        return def.id
+    }
+
+    static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Stores a PDF in the note once (the same PDF again gives the same attachment).
+    func attach(pdf data: Data) -> UUID {
+        let hash = Self.sha256(data)
+        if let existing = toc.attachments.first(where: { $0.sha256 == hash }) { return existing.id }
+        let id = UUID()
+        toc.attachments.append(NoteAttachment(id: id, file: NoteFormat.attachmentFile(id), sha256: hash))
+        pendingAttachments[id] = data
+        touch()
+        return id
+    }
+
+    /// Inserts pages of a PDF (all, or the given 0-based page numbers) at `index`.
+    func insertPDF(_ data: Data, pages numbers: [Int]? = nil, at index: Int) throws {
+        guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider), pdf.numberOfPages > 0 else {
+            throw NoteFileError.io("PDFを読めません")
+        }
+        let wanted = (numbers ?? Array(0..<pdf.numberOfPages)).filter { $0 >= 0 && $0 < pdf.numberOfPages }
+        guard !wanted.isEmpty else { return }
+        let attachment = attach(pdf: data)
+        let pages = wanted.compactMap { number -> NotePage? in
+            guard let ref = pdf.page(at: number + 1) else { return nil }
+            let size = PageArt.pdfSize(ref)
+            return NotePage(id: UUID(), width: Double(size.width), height: Double(size.height),
+                            background: .pdf(attachment, page: number), ink: nil)
+        }
+        insertPages(pages, at: index)
+    }
+
     // MARK: - Title
 
     func setTitle(_ title: String) {
+        guard toc.title != title else { return }
         toc.title = title
-        toc.modified = Date()
-        tocDirty = true
-        scheduleSave()
+        touch()
     }
 
     /// The package moved (renamed); later saves go to the new place.
@@ -212,7 +411,8 @@ final class NoteDocument {
         }
     }
 
-    /// What to write now: the table of contents with new file names for changed pages.
+    /// What to write now: the table of contents with new file names for changed pages, new
+    /// attachments, and attachments / templates no page uses any more left out.
     private func makeSnapshot() -> (NoteFileStore.Snapshot, [UUID: Int]) {
         var toc = self.toc
         var pages: [(file: String, strokes: [PageStroke])] = []
@@ -229,12 +429,19 @@ final class NoteDocument {
             }
             written[page.id] = revision
         }
+        let usedTemplates = Set(toc.pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
+        toc.templates = toc.templates.filter { usedTemplates.contains($0.id) }
+        let usedAttachments = Set(toc.pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union(toc.templates.compactMap(\.attachment))
+        toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
+        let attachments = toc.attachments.compactMap { entry in pendingAttachments[entry.id].map { (entry.file, $0) } }
         var thumbnail: Data?
-        if let first = toc.pages.first, dirty.contains(first.id) || !FileManager.default.fileExists(
+        if !toc.pages.isEmpty, dirty.contains(toc.pages[0].id) || tocDirty || !FileManager.default.fileExists(
             atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path) {
-            thumbnail = NoteThumbnail.render(page: first, pdf: pdfPage(0), ink: ink(0), unitWidth: toc.unitWidth)
+            thumbnail = NoteThumbnail.render(page: toc.pages[0], paper: paper(0), pdf: pdfPage(0), fitPDF: fitsPDF(0),
+                                             ink: ink(0), unitWidth: toc.unitWidth)
         }
-        return (NoteFileStore.Snapshot(toc: toc, pages: pages, thumbnail: thumbnail), written)
+        return (NoteFileStore.Snapshot(toc: toc, pages: pages, attachments: attachments, thumbnail: thumbnail), written)
     }
 
     private func finishSave(_ snapshot: NoteFileStore.Snapshot, written: [UUID: Int], error: Error?) {
@@ -245,6 +452,9 @@ final class NoteDocument {
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {
                 toc.pages[index].ink = snapshot.toc.pages.first(where: { $0.id == id })?.ink
             }
+        }
+        for (file, _) in snapshot.attachments {
+            if let entry = toc.attachments.first(where: { $0.file == file }) { pendingAttachments[entry.id] = nil }
         }
         if dirty.isEmpty { tocDirty = false }
     }
@@ -269,7 +479,7 @@ final class NoteDocument {
                 DispatchQueue.main.async { self?.saveInFlight = false }
                 return
             }
-            let result = Result { try NoteFileStore.write(snapshot, to: target) }
+            let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.saveInFlight = false
@@ -283,19 +493,38 @@ final class NoteDocument {
         }
     }
 
-    /// Saves on the calling (main) thread and waits; for tests and before a note is closed.
+    /// Saves on the calling (main) thread and waits; for tests, export and before a note is closed.
     func saveNow() throws {
         saveTimer?.invalidate()
         Self.saveQueue.sync {}  // let a background save finish first
         guard !isDeleted, !dirty.isEmpty || tocDirty else { return }
         let (snapshot, written) = makeSnapshot()
         do {
-            try NoteFileStore.write(snapshot, to: url)
+            try NoteFileStore.write(snapshot, to: url, presenter: self)
             finishSave(snapshot, written: written, error: nil)
         } catch {
             finishSave(snapshot, written: written, error: error)
             throw error
         }
+    }
+}
+
+// MARK: - Files app (renamed, moved or deleted outside the app)
+
+extension NoteDocument: NSFilePresenter {
+    var presentedItemURL: URL? { url }
+    var presentedItemOperationQueue: OperationQueue { .main }
+
+    func presentedItemDidMove(to newURL: URL) {
+        moved(to: newURL)
+        // The file name is the note's name.
+        setTitle(newURL.deletingPathExtension().lastPathComponent)
+    }
+
+    func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
+        isDeleted = true
+        onDeletedOutside?()
+        completionHandler(nil)
     }
 }
 
@@ -306,44 +535,68 @@ private extension Result {
     }
 }
 
+extension NoteTemplate {
+    private static var pdfDataStore: [UUID: Data] = [:]
+    /// The PDF of a template from the collection (not stored in the note's table of contents).
+    var pdfData: Data? {
+        get { NoteTemplate.pdfDataStore[id] }
+        set { NoteTemplate.pdfDataStore[id] = newValue }
+    }
+}
+
 /// The cover image: the first page with its background and ink.
 enum NoteThumbnail {
     static let width: CGFloat = 240
 
-    static func render(page: NotePage, pdf: CGPDFPage?, ink: [PageStroke], unitWidth: Double) -> Data? {
+    static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, ink: [PageStroke],
+                       unitWidth: Double, width: CGFloat = NoteThumbnail.width) -> Data? {
+        image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, ink: ink, unitWidth: unitWidth, width: width)?.pngData()
+    }
+
+    static func image(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, ink: [PageStroke],
+                      unitWidth: Double, width: CGFloat) -> UIImage? {
         guard page.width > 0, page.height > 0 else { return nil }
         let scale = width / CGFloat(page.width)
         let size = CGSize(width: width, height: (CGFloat(page.height) * scale).rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
             let cg = context.cgContext
             UIColor.white.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
             cg.saveGState()
             cg.scaleBy(x: scale, y: scale)
-            PageArt.draw(paper: page.background.paper, pdf: pdf, fitPDF: page.background.kind == .pdfTemplate,
-                         size: CGSize(width: page.width, height: page.height), in: cg)
+            let pageSize = CGSize(width: page.width, height: page.height)
+            PageArt.draw(paper: paper, pdf: pdf, fitPDF: fitPDF, size: pageSize, in: cg)
+            InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, in: cg)
             cg.restoreGState()
-            let unit = CGFloat(unitWidth) / 1000 * scale  // thumbnail points per ink unit
-            cg.setLineCap(.round)
-            cg.setLineJoin(.round)
-            for stroke in ink where stroke.p.count >= 2 {
-                let color = stroke.c.count == 3 ? stroke.c : [0, 0, 0]
-                cg.setStrokeColor(red: CGFloat(color[0]), green: CGFloat(color[1]), blue: CGFloat(color[2]), alpha: 1)
-                cg.setLineWidth(max(CGFloat(stroke.w) * unit, 0.5))
-                cg.move(to: CGPoint(x: CGFloat(stroke.p[0]) * unit, y: CGFloat(stroke.p[1]) * unit))
-                var i = 2
-                while i + 1 < stroke.p.count {
-                    cg.addLine(to: CGPoint(x: CGFloat(stroke.p[i]) * unit, y: CGFloat(stroke.p[i + 1]) * unit))
-                    i += 2
-                }
-                if stroke.p.count == 2 {
-                    cg.addLine(to: CGPoint(x: CGFloat(stroke.p[0]) * unit + 0.01, y: CGFloat(stroke.p[1]) * unit))
-                }
-                cg.strokePath()
-            }
         }
-        return image.pngData()
+    }
+}
+
+/// Draws strokes as vector paths (round caps and joins, like the editor's capsules), in a
+/// context whose units are page points; `unit` is points per ink unit.
+enum InkDrawing {
+    static func draw(_ strokes: [PageStroke], unit: CGFloat, in cg: CGContext) {
+        cg.saveGState()
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+        for stroke in strokes where stroke.p.count >= 2 {
+            let c = stroke.c.count == 3 ? stroke.c : [0, 0, 0]
+            cg.setStrokeColor(CGColor(srgbRed: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1))
+            cg.setLineWidth(max(CGFloat(stroke.w) * unit, 0.01))
+            cg.beginPath()
+            cg.move(to: CGPoint(x: CGFloat(stroke.p[0]) * unit, y: CGFloat(stroke.p[1]) * unit))
+            if stroke.p.count == 2 {
+                cg.addLine(to: CGPoint(x: CGFloat(stroke.p[0]) * unit, y: CGFloat(stroke.p[1]) * unit))
+            }
+            var i = 2
+            while i + 1 < stroke.p.count {
+                cg.addLine(to: CGPoint(x: CGFloat(stroke.p[i]) * unit, y: CGFloat(stroke.p[i + 1]) * unit))
+                i += 2
+            }
+            cg.strokePath()
+        }
+        cg.restoreGState()
     }
 }
