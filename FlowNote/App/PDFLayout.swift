@@ -56,7 +56,7 @@ struct PDFLayout {
         self.init(pages: note.toc.pages.indices.map { index in
             let page = note.toc.pages[index]
             return Source(ref: note.pdfPage(index), size: CGSize(width: page.width, height: page.height),
-                          fitPDF: page.background.kind == .pdfTemplate, paper: page.background.paper)
+                          fitPDF: note.fitsPDF(index), paper: note.paper(index))
         }, width: width, pixel: pixel)
     }
 
