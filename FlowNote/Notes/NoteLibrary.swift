@@ -257,6 +257,7 @@ final class NoteLibrary {
         }
         let document = try OpenTimings.measure("2 open: note set-up") { try NoteDocument(url: url, toc: toc) }
         openNotes[document.id] = (document, 1)
+        SearchIndexer.shared.enqueue(note: url, toc: toc)
         return document
     }
 

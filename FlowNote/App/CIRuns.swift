@@ -210,6 +210,96 @@ extension RootViewController {
         }
     }
 
+    // MARK: - Search: indexing time, search speed, and frames while indexing
+
+    /// `-FlowNoteSearchTiming YES -FlowNoteFrameLog YES`: a 100-page text PDF plus 4 pages that are
+    /// pictures of text (text recognition) in a new note, indexed from scratch in the background
+    /// while the note is open; meanwhile 2 s untouched, 1.5 s of scrolling and a page add are
+    /// recorded in the frame log. Then the time until the index is complete, and search speed.
+    /// Results: Documents/search-timing.json and Documents/frame-log.txt.
+    func runSearchTiming() {
+        let library = NoteLibrary.shared
+        for entry in library.list() where entry.title == "検索計測" { try? library.delete(entry.url) }
+        let text = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            for n in 1...100 {
+                context.beginPage(withBounds: CGRect(x: 0, y: 0, width: n % 2 == 0 ? 842 : 595, height: n % 2 == 0 ? 595 : 842),
+                                  pageInfo: [:])
+                for line in 1...14 {
+                    ("第\(n)ページ \(line)行目 search timing text \(n * 100 + line) 日本語の文章" as NSString)
+                        .draw(at: CGPoint(x: 40, y: 40 + CGFloat(line) * 30), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+                }
+            }
+        }
+        let pictures = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 842, height: 595)).pdfData { context in
+            for word in ["画像の文字その一", "画像の文字その二", "SCANNED PAGE THREE", "スキャン四ページ目"] {
+                let image = UIGraphicsImageRenderer(size: CGSize(width: 1684, height: 1190)).image { _ in
+                    UIColor.white.setFill()
+                    UIRectFill(CGRect(x: 0, y: 0, width: 1684, height: 1190))
+                    (word as NSString).draw(at: CGPoint(x: 80, y: 400), withAttributes: [.font: UIFont.systemFont(ofSize: 110, weight: .bold)])
+                }
+                context.beginPage()
+                image.draw(in: CGRect(x: 0, y: 0, width: 842, height: 595))
+            }
+        }
+        guard let url = try? library.create(title: "検索計測", pdf: text) else { return finishCIRun() }
+        SearchIndex.removeAll()
+        FrameLog.shared.clear()
+        let opened = CACurrentMediaTime()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            self.openNote(at: url)
+            guard let editor = self.ciEditor else { return self.finishCIRun() }
+            try? editor.note.insertPDF(pictures, at: 100)
+            self.whenFirstFrameDrawn {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    FrameLog.shared.begin("索引づくり中・手を止めている")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
+                        FrameLog.shared.begin("索引づくり中・スクロール")
+                        var remaining = 90
+                        DisplayLinkLoop { done in
+                            editor.scrollBy(8)
+                            remaining -= 1
+                            done = remaining <= 0
+                        }.start()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
+                            FrameLog.shared.begin("索引づくり中・ページ追加")
+                            editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.finishSearchTiming(editor, opened: opened) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func finishSearchTiming(_ editor: InkNoteViewController, opened: CFTimeInterval) {
+        // Wait (up to 3 minutes) for the index to be complete.
+        let shas = editor.note.toc.attachments.compactMap(\.sha256)
+        let complete = shas.allSatisfy { SearchIndex.load($0)?.isComplete == true }
+        if !complete, CACurrentMediaTime() - opened < 180 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.finishSearchTiming(editor, opened: opened) }
+            return
+        }
+        let wall = CACurrentMediaTime() - opened
+        let queries = ["第50ページ", "search timing text 7305", "日本語の文章", "画像の文字", "scanned page", "存在しない語"]
+        let toc = editor.note.toc
+        let start = CACurrentMediaTime()
+        var counts: [String: Int] = [:]
+        for query in queries { counts[query] = NoteSearch.search(query, toc: toc).count }
+        let searchMs = (CACurrentMediaTime() - start) / Double(queries.count) * 1000
+        let ocrHits = NoteSearch.search("画像の文字", toc: toc).filter { $0.source == "ocr" }.count
+        let result: [String: Any] = [
+            "complete": complete, "wallSeconds": wall,
+            "indexSeconds": shas.reduce(0) { $0 + (SearchIndexer.shared.timings[$1] ?? 0) },
+            "pages": toc.pages.count, "searchAvgMs": searchMs, "hits": counts, "ocrHits": ocrHits,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: ciDocuments.appendingPathComponent("search-timing.json"))
+        }
+        try? FileManager.default.removeItem(at: ciDocuments.appendingPathComponent("frame-log.txt"))
+        try? FileManager.default.copyItem(at: FrameLog.shared.fileURL, to: ciDocuments.appendingPathComponent("frame-log.txt"))
+        finishCIRun()
+    }
+
     // MARK: - .flownotez check
 
     func runExportCheck() {

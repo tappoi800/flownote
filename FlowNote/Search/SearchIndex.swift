@@ -1,0 +1,104 @@
+import CoreGraphics
+import Foundation
+
+/// The search index: a cache, kept outside the notes (Library/Caches/SearchIndex), that can be
+/// deleted and rebuilt at any time; it is not part of a note and not in `.flownotez`.
+///
+/// - One file per PDF *content* (`<sha256>.json`): the same PDF used in several notes (or
+///   twice in one) is indexed once.
+/// - Per PDF page: its text as lines, each with where it sits on the page (for highlighting)
+///   and where it came from (`pdf` text, `ocr` for pages without text, later `ink` for
+///   handwriting — handwriting will be stored the same way, keyed by note page instead of PDF).
+/// - `version`: when the way the index is built changes, bump it; older files are rebuilt.
+enum SearchIndex {
+    /// 1: PDF text lines + Vision OCR for pages without text.
+    static let version = 1
+
+    struct Line: Codable, Equatable {
+        /// The text as found.
+        var text: String
+        /// The same text normalised for matching (see `normalize`).
+        var key: String
+        /// Where it is: page points, top-left origin, the page as displayed.
+        var x: Double, y: Double, w: Double, h: Double
+        /// "pdf", "ocr" (later also "ink").
+        var source: String
+
+        var rect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
+    }
+
+    struct Page: Codable, Equatable {
+        /// 0-based page of the PDF.
+        var page: Int
+        var lines: [Line]
+    }
+
+    struct File: Codable {
+        var version: Int
+        var sha256: String
+        var pageCount: Int
+        /// Pages indexed so far, in order (indexing can stop and continue later).
+        var pages: [Page]
+        var isComplete: Bool { pages.count >= pageCount }
+    }
+
+    // MARK: - Matching
+
+    /// Full-width / half-width, upper / lower case and spaces do not matter:
+    /// ＡＢＣ = ABC = abc, １２３ = 123, ｶﾀｶﾅ = カタカナ (NFKC, then lowercase, without white space).
+    static func normalize(_ text: String) -> String {
+        let folded = text.precomposedStringWithCompatibilityMapping.lowercased()
+        return String(folded.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.map(Character.init))
+    }
+
+    // MARK: - Storage
+
+    static var root: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("SearchIndex")
+    }
+
+    private static let lock = NSLock()
+    private static var memory: [String: File] = [:]
+
+    static func url(for sha256: String) -> URL { root.appendingPathComponent("\(sha256).json") }
+
+    /// The index of a PDF if it exists and is of the current version (complete or not).
+    static func load(_ sha256: String) -> File? {
+        lock.lock()
+        if let file = memory[sha256] {
+            lock.unlock()
+            return file
+        }
+        lock.unlock()
+        guard let data = try? Data(contentsOf: url(for: sha256)),
+              let file = try? JSONDecoder().decode(File.self, from: data), file.version == version else { return nil }
+        lock.lock()
+        memory[sha256] = file
+        lock.unlock()
+        return file
+    }
+
+    static func store(_ file: File) {
+        lock.lock()
+        memory[file.sha256] = file
+        lock.unlock()
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(file) {
+            try? NoteFileStore.atomicWrite(data, to: url(for: file.sha256))
+        }
+    }
+
+    /// Tests / cache trouble: forget everything (it is rebuilt when needed).
+    static func removeAll() {
+        lock.lock()
+        memory.removeAll()
+        lock.unlock()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    static func forgetMemory() {
+        lock.lock()
+        memory.removeAll()
+        lock.unlock()
+    }
+}
