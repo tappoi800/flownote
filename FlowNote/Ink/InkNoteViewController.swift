@@ -1202,6 +1202,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         stroke("right triangle", polyline([P(300, 722), P(402, 820), P(220, 818), P(299, 725)]), hold: true,
                edit: CGPoint(x: -78, y: 0))
 
+        // Row F: a triangle whose apex is moved to make a right isosceles triangle; a triangle
+        // whose base vertex is moved until it is as far from the other base vertex as the third
+        // vertex (isosceles with the held vertex on the base: must NOT snap).
+        stroke("right isosceles", polyline([P(760, 750), P(820, 820), P(720, 820), P(759, 753)]), hold: true,
+               edit: CGPoint(x: 9, y: 19))
+        stroke("base vertex", polyline([P(420, 940), P(220, 940), P(300, 860), P(418, 938)]), hold: true,
+               edit: CGPoint(x: -87, y: 1))
+
         // Row D: scratch-outs stay scratch-outs (held or not; a held scratch-out is never turned into
         // a shape), a shape drawn across ink leaves the ink alone, and the same zigzag drawn fast
         // without holding is a scratch-out.
