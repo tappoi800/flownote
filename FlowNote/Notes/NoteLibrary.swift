@@ -231,9 +231,9 @@ final class NoteLibrary {
     /// The shared instance for the note at `url`; pair every call with `close`.
     func open(_ url: URL) throws -> NoteDocument {
         // Already open: the shared instance (no need to read the file again).
-        if let (id, entry) = openNotes.first(where: { $0.value.document.url.standardizedFileURL == url.standardizedFileURL }) {
-            openNotes[id] = (entry.document, entry.users + 1)
-            return entry.document
+        if let found = openNotes.first(where: { $0.value.document.url.standardizedFileURL == url.standardizedFileURL }) {
+            openNotes[found.key] = (found.value.document, found.value.users + 1)
+            return found.value.document
         }
         let toc = try NoteFileStore.readTOC(at: url)
         if let entry = openNotes[toc.id] {
