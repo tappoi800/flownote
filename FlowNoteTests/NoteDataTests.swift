@@ -23,9 +23,15 @@ final class NoteDataTests: XCTestCase {
     // MARK: - Generated data
 
     private func strokes(_ seed: Int, count: Int = 4) -> [PageStroke] {
-        (0..<count).map { i in
-            PageStroke(p: (0..<12).flatMap { k in [Float(seed * 13 + i * 7) + Float(k) * 9.37, 40 + Float(i) * 21.3 + sin(Float(k)) * 3.1] },
-                       w: 1.2, c: [0.05, 0.33, 0.85])
+        (0..<count).map { i -> PageStroke in
+            var p: [Float] = []
+            for k in 0..<12 {
+                let x: Float = Float(seed * 13 + i * 7) + Float(k) * 9.37
+                let y: Float = 40 + Float(i) * 21.3 + sin(Float(k)) * 3.1
+                p.append(x)
+                p.append(y)
+            }
+            return PageStroke(p: p, w: 1.2, c: [0.05, 0.33, 0.85])
         }
     }
 
