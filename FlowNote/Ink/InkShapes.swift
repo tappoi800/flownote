@@ -550,18 +550,22 @@ struct ShapeEdit {
                 let apex = CGPoint(x: mid.x + normal.x * side * ab * sqrt(3) / 2,
                                    y: mid.y + normal.y * side * ab * sqrt(3) / 2)
                 let offBisector = (p.x - mid.x) * u.x + (p.y - mid.y) * u.y
-                let pa = hypot(p.x - a.x, p.y - a.y), pb = hypot(p.x - b.x, p.y - b.y)
+                // Right isosceles: the right angle at the held vertex (apex half the base above the
+                // base's middle), or at a fixed vertex (the held one as far from it as the other).
+                let rightIsosceles = [
+                    CGPoint(x: mid.x + normal.x * side * ab / 2, y: mid.y + normal.y * side * ab / 2),
+                    CGPoint(x: a.x + normal.x * side * ab, y: a.y + normal.y * side * ab),
+                    CGPoint(x: b.x + normal.x * side * ab, y: b.y + normal.y * side * ab),
+                ].min { hypot($0.x - p.x, $0.y - p.y) < hypot($1.x - p.x, $1.y - p.y) }!
                 if hypot(p.x - apex.x, p.y - apex.y) <= tol {
                     p = apex
                     newSnap = "equilateral"
+                } else if hypot(p.x - rightIsosceles.x, p.y - rightIsosceles.y) <= tol {
+                    p = rightIsosceles
+                    newSnap = "right isosceles"
                 } else if abs(offBisector) <= tol {
-                    p = CGPoint(x: p.x - u.x * offBisector, y: p.y - u.y * offBisector)  // |PA| = |PB|
-                    newSnap = "isosceles"
-                } else if pa > 0, abs(pa - ab) <= tol {
-                    p = CGPoint(x: a.x + (p.x - a.x) / pa * ab, y: a.y + (p.y - a.y) / pa * ab)  // |AP| = |AB|
-                    newSnap = "isosceles"
-                } else if pb > 0, abs(pb - ab) <= tol {
-                    p = CGPoint(x: b.x + (p.x - b.x) / pb * ab, y: b.y + (p.y - b.y) / pb * ab)  // |BP| = |AB|
+                    // Isosceles only with the held vertex as the apex (|PA| = |PB|).
+                    p = CGPoint(x: p.x - u.x * offBisector, y: p.y - u.y * offBisector)
                     newSnap = "isosceles"
                 } else if let q = Self.rightAngle(p, a, b, within: snapAngle) {
                     p = q
