@@ -141,9 +141,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let closeTolSlider = TuningSlider(title: "閉じる距離", range: 0.05...0.5, value: 0.25, format: "%.2f", identifier: "shapeClose")
     private let circleRatioSlider = TuningSlider(title: "円と楕円の境目", range: 0.5...1, value: 0.85, format: "%.2f", identifier: "shapeCircle")
     private let shapeTolSlider = TuningSlider(title: "形のゆるさ", range: 0.02...0.15, value: 0.06, format: "%.2f", identifier: "shapeFit")
-    private let angleSnapSlider = TuningSlider(title: "角度の吸い付き", range: 0...15, value: 5, format: "%.0f°", identifier: "shapeAngleSnap")
-    private let squareSnapSlider = TuningSlider(title: "正方形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeSquareSnap")
-    private let triangleSnapSlider = TuningSlider(title: "三角形の吸い付き", range: 0...0.2, value: 0.06, format: "%.2f", identifier: "shapeTriangleSnap")
+    private let angleSnapSlider = TuningSlider(title: "角度の吸い付き", range: 0...15, value: 3, format: "%.0f°", identifier: "shapeAngleSnap")
+    private let squareSnapSlider = TuningSlider(title: "正方形の吸い付き", range: 0...0.2, value: 0.08, format: "%.2f", identifier: "shapeSquareSnap")
+    private let triangleSnapSlider = TuningSlider(title: "三角形の吸い付き", range: 0...0.2, value: 0.08, format: "%.2f", identifier: "shapeTriangleSnap")
     private let hapticsToggle = TuningToggle(title: "触覚", isOn: true, identifier: "shapeHaptics")
     private var shapeEdit: ShapeEdit?
     private var holdAnchor = CGPoint.zero
