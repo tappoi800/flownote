@@ -249,7 +249,11 @@ final class NoteDocument: NSObject {
 
     /// Tests: waits until every background ink read has finished.
     static func waitForInkLoads() { inkLoadQueue.sync {} }
-    private var loading = Set<UUID>()
+
+    /// Tests: true while some page is being read.
+    var isLoadingInk: Bool { !loading.isEmpty }
+    /// Pages being read in the background, with everyone waiting for each.
+    private var loading: [UUID: [() -> Void]] = [:]
 
     /// Reads and decodes the page's ink on a background queue; `done` runs on the main queue
     /// once it is in memory (right away when it already is).
@@ -259,19 +263,23 @@ final class NoteDocument: NSObject {
             if cache[page.id] == nil { cache[page.id] = [] }
             return done()
         }
-        guard loading.insert(page.id).inserted else { return }
+        if loading[page.id] != nil {
+            loading[page.id]?.append(done)  // already being read: told when it is in
+            return
+        }
+        loading[page.id] = [done]
         let base = url
         FrameLog.shared.mark("線の読み込み開始 p\(index + 1)（裏）")
         Self.inkLoadQueue.async { [weak self] in
             let strokes = (try? NoteFileStore.readInk(at: base, file: file)) ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.loading.remove(page.id)
+                let waiting = self.loading.removeValue(forKey: page.id) ?? []
                 if self.cache[page.id] == nil, self.toc.pages.contains(where: { $0.id == page.id && $0.ink == file }) {
                     self.cache[page.id] = strokes
                 }
                 FrameLog.shared.mark("線の読み込み完了（裏） \(strokes.count)本")
-                done()
+                waiting.forEach { $0() }
             }
         }
     }
