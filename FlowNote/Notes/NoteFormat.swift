@@ -24,6 +24,10 @@ enum NoteFormat {
     /// A note package in one zip file, for sharing.
     static let archiveExtension = "flownotez"
     static let archiveTypeIdentifier = "com.tappoi800.flownote.archive"
+    /// The package's folder name inside a `.flownotez`: ASCII only, so every unzip tool (some
+    /// ignore the UTF-8 name flag) unpacks it. The note's name is its title in `document.json`
+    /// and the `.flownotez` file name.
+    static let archiveFolder = "note.flownote"
     /// Bump when the format changes; `NoteTOC.decode` must keep reading every older version.
     /// 1: first version (build 24). 2: templates defined once in the table of contents.
     static let currentVersion = 2

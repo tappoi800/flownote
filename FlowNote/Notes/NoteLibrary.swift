@@ -80,6 +80,18 @@ final class NoteLibrary {
         watcher = source
     }
 
+    /// Connects to the file coordination service in the background, so opening the first note
+    /// of an app run does not wait for it.
+    func warmUp() {
+        let root = self.root
+        DispatchQueue.global(qos: .userInitiated).async {
+            OpenTimings.measure("0 warm-up: file coordination") {
+                var error: NSError?
+                NSFileCoordinator().coordinate(readingItemAt: root, options: [], error: &error) { _ in }
+            }
+        }
+    }
+
     private func changed() {
         NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
     }
@@ -182,7 +194,8 @@ final class NoteLibrary {
         guard let top = files.first?.split(separator: "/").first.map(String.init) else { throw NoteFileError.notANote }
         let package = temporary.appendingPathComponent(top)
         var toc = try NoteFileStore.readTOC(at: package)
-        var title = package.deletingPathExtension().lastPathComponent
+        // The name: the title kept in the note (the folder inside the zip has a fixed ASCII name).
+        var title = toc.title.trimmingCharacters(in: .whitespaces)
         if title.isEmpty { title = name }
         if list().contains(where: { $0.id == toc.id }) {
             toc.id = UUID()
