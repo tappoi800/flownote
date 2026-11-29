@@ -1,7 +1,9 @@
 import CoreGraphics
 import Foundation
 
-/// Searching notes with the index (never reads PDFs at search time).
+/// Searching notes with the index. Runs only when a search is made, off the main thread.
+/// A PDF that has no index yet (imported before indexes existed) has its text taken out the
+/// first time a search needs it, then the stored index is used.
 ///
 /// A hit names the note page by its id, not its number, so page operations (insert, move,
 /// delete) never make a result point at the wrong page: the number is looked up when shown.
@@ -26,13 +28,21 @@ enum NoteSearch {
         var hits: [Hit]
     }
 
-    /// Hits in one note, in page order (several per page possible).
-    static func search(_ query: String, toc: NoteTOC) -> [Hit] {
+    /// Hits in one note, in page order (several per page possible). With the note's `url`, PDFs
+    /// without an index get one now (call off the main thread); without it, only stored indexes.
+    static func search(_ query: String, toc: NoteTOC, note url: URL? = nil) -> [Hit] {
         let key = SearchIndex.normalize(query)
         guard !key.isEmpty else { return [] }
+        let used = Set(toc.pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
         var indexes: [UUID: SearchIndex.File] = [:]
-        for attachment in toc.attachments {
-            if let sha = attachment.sha256, let file = SearchIndex.load(sha) { indexes[attachment.id] = file }
+        for attachment in toc.attachments where used.contains(attachment.id) {
+            guard let sha = attachment.sha256 else { continue }
+            if let url {
+                let file = url.appendingPathComponent(attachment.file)
+                indexes[attachment.id] = SearchIndexer.shared.index(sha256: sha) { try? Data(contentsOf: file) }
+            } else {
+                indexes[attachment.id] = SearchIndex.load(sha)
+            }
         }
         var hits: [Hit] = []
         for (index, page) in toc.pages.enumerated() {
@@ -73,7 +83,7 @@ enum NoteSearch {
             let toc = library.openDocument(entry.id)?.toc ?? (try? NoteFileStore.readTOC(at: entry.url))
             guard let toc else { return nil }
             let titleMatches = SearchIndex.normalize(entry.title).contains(key)
-            let hits = search(query, toc: toc)
+            let hits = search(query, toc: toc, note: entry.url)
             guard titleMatches || !hits.isEmpty else { return nil }
             return NoteResult(url: entry.url, noteID: toc.id, title: entry.title, titleMatches: titleMatches, hits: hits)
         }

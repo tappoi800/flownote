@@ -7,12 +7,13 @@ import Foundation
 /// - One file per PDF *content* (`<sha256>.json`): the same PDF used in several notes (or
 ///   twice in one) is indexed once.
 /// - Per PDF page: its text as lines, each with where it sits on the page (for highlighting)
-///   and where it came from (`pdf` text, `ocr` for pages without text, later `ink` for
-///   handwriting — handwriting will be stored the same way, keyed by note page instead of PDF).
+///   and where it came from (`pdf` text; later `ink` for handwriting — stored the same way,
+///   keyed by note page instead of PDF). Pictures of text are not indexed.
 /// - `version`: when the way the index is built changes, bump it; older files are rebuilt.
 enum SearchIndex {
     /// 1: PDF text lines + Vision OCR for pages without text.
-    static let version = 1
+    /// 2: PDF text lines only (no text recognition); made at import or at the first search.
+    static let version = 2
 
     struct Line: Codable, Equatable {
         /// The text as found.
@@ -21,7 +22,7 @@ enum SearchIndex {
         var key: String
         /// Where it is: page points, top-left origin, the page as displayed.
         var x: Double, y: Double, w: Double, h: Double
-        /// "pdf", "ocr" (later also "ink").
+        /// "pdf" (later also "ink").
         var source: String
 
         var rect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
@@ -37,9 +38,8 @@ enum SearchIndex {
         var version: Int
         var sha256: String
         var pageCount: Int
-        /// Pages indexed so far, in order (indexing can stop and continue later).
+        /// Every page of the PDF, in order.
         var pages: [Page]
-        var isComplete: Bool { pages.count >= pageCount }
     }
 
     // MARK: - Matching

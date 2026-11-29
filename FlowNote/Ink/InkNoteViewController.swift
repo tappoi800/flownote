@@ -453,8 +453,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         updateLoadedPages()
         doPageWork()
-        SearchIndexer.shared.setInteracting(isBusy || scrollView.isDragging || scrollView.isDecelerating
-                                            || scrollView.isZooming || scrollView.isZoomBouncing)
         if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             let drawStart = CACurrentMediaTime()
             metalView.draw()
