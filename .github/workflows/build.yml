@@ -4,6 +4,7 @@ name: Build and check on iPad simulator
 #   1-launch.png          Ink version right after launch (portrait)
 #   2-ink.png             a sample stroke drawn through the Ink Stroke Modeler
 #   2a-before-scribble.png the demo wave plus a line to its right and a small dot
+#   2e-shapes.png         shapes drawn with the Pencil held still, adjusted, and scratch-outs near them
 #   2b-scribbled.png      after a wavy scratch-out over the wave (grazing the line) and loops round
 #                         the dot, and a sine curve over an x axis: wave and dot erased, the grazed
 #                         line and the axis kept
@@ -124,6 +125,14 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/2b-scribbled.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoShapes YES
+          sleep 10
+          assert_running "demo shapes"
+          xcrun simctl io "$UDID" screenshot shots/2e-shapes.png
+          cp "$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents/shapes.json" shots/shapes.json \
+            || echo "::warning::shapes.json was not written"
+
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoLasso YES
           sleep 10
           assert_running "demo lasso"
@@ -231,6 +240,63 @@ jobs:
               failed |= not ok
           if failed:
               raise SystemExit("::error::Scribble-to-erase did not behave as expected")
+
+          # Shapes (hold the Pencil still): what was recognised, snapped and committed, per case.
+          import math
+          log = json.loads(pathlib.Path("shots/shapes.json").read_text())
+          def events(case, kind):
+              return [e for e in log if e.get("case") == case and e.get("event") == kind]
+          def committed(case):
+              c = events(case, "committed")
+              return c[-1] if c else {}
+          def snaps(case):
+              return [e["snap"] for e in events(case, "snap")]
+          def close(a, b, tol):
+              return abs(a - b) <= tol
+          rec_rect = events("rectangle", "recognized")
+          tri_eq = committed("equilateral").get("sides", [0, 1, 2])
+          tri_is = sorted(committed("isosceles").get("sides", [0, 1, 2]))
+          checks = {
+              "line: recognised as a line": committed("line").get("kind") == "line",
+              "line: adjusted until it snaps horizontal": "horizontal" in snaps("line") and close(committed("line").get("angle", 99) % 180, 0, 0.01),
+              "L shape: polyline with 3 vertices": committed("L").get("kind") == "polyline" and committed("L").get("vertices") == 3,
+              "zigzag: polyline with 5 vertices": committed("zigzag").get("kind") == "polyline" and committed("zigzag").get("vertices") == 5,
+              "circle: recognised and made bigger": committed("circle").get("kind") == "circle"
+                  and committed("circle").get("radius", 0) > (events("circle", "recognized") or [{"radius": 1e9}])[0]["radius"] + 8,
+              "ellipse: recognised, turned until it snaps level": committed("ellipse").get("kind") == "ellipse"
+                  and "axis" in snaps("ellipse") and close(committed("ellipse").get("angle", 99) % 90, 0, 0.01),
+              "rectangle: tilted 4 degrees, recognised level": bool(rec_rect) and rec_rect[0].get("kind") == "rectangle"
+                  and close(rec_rect[0].get("angle", 99), 0, 0.01),
+              "rectangle: pulled into a square": "square" in snaps("rectangle")
+                  and close(committed("rectangle").get("width", 0), committed("rectangle").get("height", -1), 0.05),
+              "triangle: snaps equilateral": committed("equilateral").get("kind") == "triangle" and "equilateral" in snaps("equilateral")
+                  and max(tri_eq) - min(tri_eq) <= 0.05 * max(tri_eq),
+              "triangle: snaps isosceles": committed("isosceles").get("kind") == "triangle" and "isosceles" in snaps("isosceles")
+                  and (close(tri_is[0], tri_is[1], 0.05) or close(tri_is[1], tri_is[2], 0.05)),
+              "scratch-out: not a shape": not events("scribble", "recognized"),
+              "held scratch-out: not a shape": not events("held scribble", "recognized"),
+              "zigzag held over ink: polyline with 13 vertices": committed("zigzag over ink").get("vertices") == 13,
+              "same zigzag drawn fast, not held: not a shape": not events("same zigzag, not held", "recognized"),
+          }
+          # Ink under the row-D strokes (canvas -> screenshot pixels as above).
+          regions = {
+              "line under the scratch-out (must be erased)": ((796, 1366, 868, 1376), "gone"),
+              "line under the held scratch-out (must be erased)": ((996, 1366, 1068, 1376), "gone"),
+              "line under the held zigzag shape (must stay)": ((1276, 1369, 1568, 1373), "kept"),
+              "line under the fast zigzag (must be erased)": ((1676, 1369, 1968, 1373), "gone"),
+          }
+          for name, ok in checks.items():
+              print(f"{name}: {'OK' if ok else 'NG'}")
+              failed |= not ok
+          for name, (box, expect) in regions.items():
+              after = ink_in("shots/2e-shapes.png", box)
+              width = box[2] - box[0]
+              ok = after <= width * 0.5 if expect == "gone" else after >= width * 1.0
+              print(f"{name}: ink pixels {after} -> {'OK' if ok else 'NG'}")
+              failed |= not ok
+          if failed:
+              print(json.dumps(log, ensure_ascii=False, indent=1))
+              raise SystemExit("::error::Shapes did not behave as expected")
           PY
 
       - name: Upload screenshots
