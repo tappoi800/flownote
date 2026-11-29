@@ -5,24 +5,67 @@ protocol LibraryViewControllerDelegate: AnyObject {
     func library(_ library: LibraryViewController, openInNewWindow url: URL)
     func library(_ library: LibraryViewController, willDelete url: URL)
     func library(_ library: LibraryViewController, didRename url: URL)
+    func library(_ library: LibraryViewController, importPDFAsNewNote url: URL)
+    func library(_ library: LibraryViewController, share url: URL, from view: UIView?)
 }
 
 /// The notes on this iPad (prototype look): list, new note (blank or from the bundled test PDF),
 /// open, rename, delete. Long-press a note for "open in a new tab / window".
-final class LibraryViewController: UITableViewController {
+final class LibraryViewController: UITableViewController, UIDocumentPickerDelegate {
     weak var delegate: LibraryViewControllerDelegate?
     private var entries: [NoteLibrary.Entry] = []
+    private var libraryObserver: NSObjectProtocol?
+
+    deinit {
+        if let libraryObserver { NotificationCenter.default.removeObserver(libraryObserver) }
+    }
+
+    private func create(template item: TemplateLibrary.Item) {
+        do {
+            let url = try NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item))
+            reload()
+            delegate?.library(self, open: url, newTab: true)
+        } catch {
+            alert("作成できませんでした", error.localizedDescription)
+        }
+    }
+
+    private func pickPDF() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        for url in urls { delegate?.library(self, importPDFAsNewNote: url) }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "ライブラリ"
         tableView.rowHeight = 96
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "note")
+        let newNote = UIBarButtonItem(title: "新規ノート", menu: UIMenu(children: [UIDeferredMenuElement.uncached { completion in
+            completion(TemplateLibrary.shared.items.map { item in
+                UIAction(title: item.name) { [weak self] _ in self?.create(template: item) }
+            })
+        }]))
         navigationItem.leftBarButtonItems = [
-            UIBarButtonItem(title: "白紙ノート", primaryAction: UIAction { [weak self] _ in self?.create(blank: true) }),
+            newNote,
             UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
+            UIBarButtonItem(title: "PDFを取り込む", primaryAction: UIAction { [weak self] _ in self?.pickPDF() }),
+            UIBarButtonItem(title: "テンプレート", primaryAction: UIAction { [weak self] _ in
+                self?.navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
+            }),
+            UIBarButtonItem(title: "最近削除した項目", primaryAction: UIAction { [weak self] _ in
+                self?.navigationController?.pushViewController(TrashViewController(style: .insetGrouped), animated: true)
+            }),
             UIBarButtonItem(title: "PencilKit版", primaryAction: UIAction { [weak self] _ in self?.showPencilKit() }),
         ]
+        // The Files app (or another window) changed the library.
+        libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.reload()
+        }
         reload()
     }
 
@@ -89,7 +132,7 @@ final class LibraryViewController: UITableViewController {
 
     private func delete(_ entry: NoteLibrary.Entry) {
         let alert = UIAlertController(title: "「\(entry.title)」を削除しますか？",
-                                      message: "このノートは完全に削除され、元に戻せません。", preferredStyle: .alert)
+                                      message: "「最近削除した項目」に移します。30日以内なら元に戻せます。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
         alert.addAction(UIAlertAction(title: "削除", style: .destructive) { [weak self] _ in
             guard let self else { return }
@@ -157,6 +200,14 @@ final class LibraryViewController: UITableViewController {
                     self.delegate?.library(self, openInNewWindow: entry.url)
                 },
                 UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { _ in self.rename(entry) },
+                UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                    let cell = self.tableView.cellForRow(at: indexPath)
+                    do {
+                        self.delegate?.library(self, share: try NoteLibrary.shared.exportArchive(entry.url), from: cell)
+                    } catch {
+                        self.alert("書き出せませんでした", error.localizedDescription)
+                    }
+                },
                 UIAction(title: "削除", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self.delete(entry) },
             ])
         })

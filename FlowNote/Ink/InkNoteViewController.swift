@@ -56,6 +56,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         pendingViewState = state
         super.init(nibName: nil, bundle: nil)
         note.addObserver(self)
+        flushObserver = NotificationCenter.default.addObserver(forName: .flowNoteFlushEdits, object: nil, queue: .main) { [weak self] _ in
+            self?.flushEdits()
+        }
     }
 
     @available(*, unavailable)
@@ -63,6 +66,73 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     deinit {
         note.removeObserver(self)
+        if let flushObserver { NotificationCenter.default.removeObserver(flushObserver) }
+    }
+
+    private var flushObserver: NSObjectProtocol?
+    /// The tab / window asks for: the page list, inserting a PDF at a position, exporting.
+    var onShowPageList: (() -> Void)?
+    var onInsertPDF: ((Int) -> Void)?
+    var onExport: (() -> Void)?
+
+    // Pull past the last page to add a page.
+    private let pullSlider = TuningSlider(title: "追加の引っ張り", range: 30...240, value: 90, format: "%.0f", identifier: "pullToAdd")
+    private let pullLabel = UILabel()
+    private var pullArmed = false
+
+    /// Hands unfinished changes to the note now (the app goes to the background, export, ...).
+    func flushEdits() {
+        if selection != nil { commitSelection() }
+        syncToNote()
+    }
+
+    /// The page in the middle of the screen.
+    var currentPageIndex: Int {
+        let zoom = max(scrollView.zoomScale, 0.0001)
+        return pageIndex(atY: (scrollView.contentOffset.y + scrollView.bounds.height / 2) / zoom)
+    }
+
+    private func currentPageSize() -> CGSize {
+        let page = note.toc.pages[min(currentPageIndex, note.pageCount - 1)]
+        return CGSize(width: page.width, height: page.height)
+    }
+
+    /// The template of the page (blank paper for an imported PDF page).
+    private func template(ofPage index: Int) -> NoteTemplate {
+        let background = note.toc.pages[index].background
+        if background.kind == .template, let def = note.toc.template(background.template) { return def }
+        return TemplateLibrary.builtInPlain
+    }
+
+    /// "ページ" menu: insert a page (choosing a template) before / after the current page,
+    /// insert a PDF, the page list.
+    private func makePageMenu() -> UIMenu {
+        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { return completion([]) }
+            func templates(_ offset: Int) -> [UIAction] {
+                TemplateLibrary.shared.items.map { item in
+                    UIAction(title: item.name) { [weak self] _ in
+                        guard let self else { return }
+                        let index = self.currentPageIndex + offset
+                        self.note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: self.currentPageSize(), at: index)
+                        self.showPage(index)
+                    }
+                }
+            }
+            completion([
+                UIMenu(title: "前にページを挿入", image: UIImage(systemName: "arrow.up.doc"), children: templates(0)),
+                UIMenu(title: "後にページを挿入", image: UIImage(systemName: "arrow.down.doc"), children: templates(1)),
+                UIAction(title: "PDFを挿入…", image: UIImage(systemName: "doc.badge.plus")) { [weak self] _ in
+                    guard let self else { return }
+                    self.flushEdits()
+                    self.onInsertPDF?(self.currentPageIndex + 1)
+                },
+                UIAction(title: "ページ一覧", image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
+                    self?.flushEdits()
+                    self?.onShowPageList?()
+                },
+            ])
+        }])
     }
     private let scrollView = UIScrollView()
     private let contentView = UIView()
@@ -332,8 +402,36 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             b.addAction(UIAction { [weak self] _ in self?.selectPenColor(index) }, for: .touchUpInside)
             colorButtons.append(b)
         }
-        let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton], axis: .horizontal)
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider], axis: .vertical)
+        let pageButton = UIButton(type: .system)
+        pageButton.setTitle("ページ", for: .normal)
+        pageButton.menu = makePageMenu()
+        pageButton.showsMenuAsPrimaryAction = true
+        pageButton.accessibilityIdentifier = "pageMenu"
+        let exportButton = UIButton(type: .system)
+        exportButton.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
+        exportButton.accessibilityLabel = "書き出し"
+        exportButton.addAction(UIAction { [weak self] _ in
+            self?.flushEdits()
+            self?.onExport?()
+        }, for: .touchUpInside)
+        let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton], axis: .horizontal)
+        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        pullLabel.text = "離すとページを追加"
+        pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        pullLabel.textColor = .white
+        pullLabel.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.9)
+        pullLabel.textAlignment = .center
+        pullLabel.layer.cornerRadius = 14
+        pullLabel.clipsToBounds = true
+        pullLabel.isHidden = true
+        pullLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pullLabel)
+        NSLayoutConstraint.activate([
+            pullLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pullLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            pullLabel.widthAnchor.constraint(equalToConstant: 200),
+            pullLabel.heightAnchor.constraint(equalToConstant: 36),
+        ])
         let shapeTuningPanel = makePanel([holdTimeSlider, holdRadiusSlider, lineTolSlider, cornerTolSlider, closeTolSlider,
                                           circleRatioSlider, shapeTolSlider, angleSnapSlider, squareSnapSlider,
                                           triangleSnapSlider, hapticsToggle], axis: .vertical)
@@ -412,6 +510,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {
         reloadPages(pages)
+    }
+
+    func noteWillChangeStructure(_ note: NoteDocument) {
+        flushEdits()
+    }
+
+    func noteDidChangeStructure(_ note: NoteDocument) {
+        guard layoutWidth > 0 else { return }
+        relayout(forWidth: layoutWidth)
     }
 
     func noteHistoryDidChange(_ note: NoteDocument) {
@@ -649,7 +756,25 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         onViewStateChange?(currentViewState())
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isDragging else { return }
+        let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
+        let armed = beyond > CGFloat(pullSlider.value)
+        if armed != pullArmed {
+            pullArmed = armed
+            pullLabel.isHidden = !armed
+            if armed, hapticsToggle.isOn { impactFeedback.impactOccurred() }
+        }
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if pullArmed {
+            pullArmed = false
+            pullLabel.isHidden = true
+            let last = note.pageCount - 1
+            let page = note.toc.pages[last]
+            note.insertPage(template: template(ofPage: last), size: CGSize(width: page.width, height: page.height), at: last + 1)
+        }
         if !decelerate {
             snapContentOffset()
             onViewStateChange?(currentViewState())

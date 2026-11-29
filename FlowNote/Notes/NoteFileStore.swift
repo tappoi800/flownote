@@ -16,6 +16,8 @@ enum NoteFileStore {
         var toc: NoteTOC
         /// New page ink files to write first: relative path and strokes.
         var pages: [(file: String, strokes: [PageStroke])]
+        /// New attachments (relative path and contents), written before the table of contents.
+        var attachments: [(file: String, data: Data)] = []
         /// Optional new cover image (PNG).
         var thumbnail: Data?
     }
@@ -52,7 +54,7 @@ enum NoteFileStore {
 
     /// Commits a save: new page files, then the table of contents (the commit point), then the
     /// cover; finally removes files no longer referred to.
-    static func write(_ snapshot: Snapshot, to package: URL) throws {
+    static func write(_ snapshot: Snapshot, to package: URL, presenter: NSFilePresenter? = nil) throws {
         var writes = 0
         func step() throws {
             writes += 1
@@ -61,9 +63,14 @@ enum NoteFileStore {
                 throw NoteFileError.injectedFault
             }
         }
-        try coordinatedWrite(package) { url in
-            try FileManager.default.createDirectory(at: url.appendingPathComponent(NoteFormat.pagesDirectory),
-                                                    withIntermediateDirectories: true)
+        try coordinatedWrite(package, presenter: presenter) { url in
+            for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
+                try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
+            }
+            for attachment in snapshot.attachments {
+                try step()
+                try atomicWrite(attachment.data, to: url.appendingPathComponent(attachment.file))
+            }
             for page in snapshot.pages {
                 try step()
                 let data = try NoteFormat.encoder().encode(PageInkFile(strokes: page.strokes))
@@ -82,14 +89,14 @@ enum NoteFileStore {
     /// contents does not refer to.
     static func removeUnreferencedFiles(in package: URL, toc: NoteTOC) {
         let fm = FileManager.default
-        let keep = Set(toc.pages.compactMap(\.ink))
+        let keep = Set(toc.pages.compactMap(\.ink)).union(toc.attachments.map(\.file))
         for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
             let dir = directory.isEmpty ? package : package.appendingPathComponent(directory)
             for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
                 let relative = directory.isEmpty ? name : "\(directory)/\(name)"
                 let isTemporary = name.contains(".tmp-")
-                let isStalePage = directory == NoteFormat.pagesDirectory && !keep.contains(relative)
-                if isTemporary || isStalePage {
+                let isStale = directory != "" && !keep.contains(relative)  // old page versions, unused attachments
+                if isTemporary || isStale {
                     try? fm.removeItem(at: dir.appendingPathComponent(name))
                 }
             }
@@ -129,10 +136,10 @@ enum NoteFileStore {
         return try result!.get()
     }
 
-    private static func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+    private static func coordinatedWrite(_ url: URL, presenter: NSFilePresenter? = nil, _ body: (URL) throws -> Void) throws {
         var result: Result<Void, Error>?
         var coordinationError: NSError?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &coordinationError) { url in
+        NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: [], error: &coordinationError) { url in
             result = Result { try body(url) }
         }
         if let coordinationError { throw coordinationError }
