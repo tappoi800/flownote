@@ -81,6 +81,8 @@ final class NoteDocument: NSObject {
         for page in toc.pages {
             revisions[page.id] = Self.revision(of: page.ink) ?? 0
         }
+        let setUpStart = CACurrentMediaTime()
+        defer { OpenTimings.record("2a note set-up: version check", CACurrentMediaTime() - setUpStart) }
         // A version 1 note was read as version 2: write it back in the new form.
         if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
            let header = try? JSONDecoder().decode(VersionHeader.self, from: data),
@@ -92,7 +94,9 @@ final class NoteDocument: NSObject {
         Self.saveQueue.async { NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot) }
         // Registering with the file coordination service waits on it: done off the main thread so
         // opening a note does not.
-        Self.presenterQueue.async { NSFileCoordinator.addFilePresenter(self) }
+        Self.presenterQueue.async {
+            OpenTimings.measure("3 open: file presenter registration (background)") { NSFileCoordinator.addFilePresenter(self) }
+        }
     }
 
     deinit {
@@ -186,6 +190,8 @@ final class NoteDocument: NSObject {
     func ink(_ index: Int) -> [PageStroke] {
         let page = toc.pages[index]
         if let cached = cache[page.id] { return cached }
+        let start = CACurrentMediaTime()
+        defer { OpenTimings.record("5 page ink read (last page read)", CACurrentMediaTime() - start) }
         var strokes: [PageStroke] = []
         if let file = page.ink {
             do {

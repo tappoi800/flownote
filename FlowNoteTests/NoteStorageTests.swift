@@ -258,9 +258,30 @@ final class NoteStorageTests: XCTestCase {
         try writer.saveNow()
         library.close(writer)
 
-        // Opening reads only the table of contents.
-        let reader = NoteLibrary(root: root)
+        // Each stage on its own first, for the record.
         var start = CACurrentMediaTime()
+        _ = try NoteFileStore.readTOC(at: url)
+        let plainRead = CACurrentMediaTime() - start
+        start = CACurrentMediaTime()
+        _ = try NoteFileStore.readTOCForOpening(at: url)
+        let coordinatedRead = CACurrentMediaTime() - start
+        final class Probe: NSObject, NSFilePresenter {
+            let presentedItemURL: URL?
+            let presentedItemOperationQueue = OperationQueue.main
+            init(_ url: URL) { presentedItemURL = url }
+        }
+        let probe = Probe(url)
+        start = CACurrentMediaTime()
+        NSFileCoordinator.addFilePresenter(probe)
+        let presenterAdd = CACurrentMediaTime() - start
+        NSFileCoordinator.removeFilePresenter(probe)
+        print(String(format: "OPEN STAGES (alone): plain read %.4fs, coordinated read %.4fs, presenter registration %.4fs",
+                     plainRead, coordinatedRead, presenterAdd))
+
+        // Opening reads only the table of contents.
+        OpenTimings.reset()
+        let reader = NoteLibrary(root: root)
+        start = CACurrentMediaTime()
         let note = try reader.open(url)
         let openTime = CACurrentMediaTime() - start
         XCTAssertEqual(note.cachedPageCount, 0)
@@ -288,6 +309,9 @@ final class NoteStorageTests: XCTestCase {
             editor.showPage(page)
             steps.append(CACurrentMediaTime() - start)
         }
+        NoteDocument.saveQueue.sync {}
+        Thread.sleep(forTimeInterval: 0.5)  // let the background presenter registration finish
+        print("OPEN STAGES (in open + first show): " + OpenTimings.report())
         let average = jumps.reduce(0, +) / Double(jumps.count)
         print(String(format: "BIG NOTE: open %.3fs, first show %.3fs, jump avg %.3fs max %.3fs, scroll step avg %.4fs max %.3fs",
                      openTime, firstShow, average, jumps.max() ?? 0, steps.reduce(0, +) / 100, steps.max() ?? 0))

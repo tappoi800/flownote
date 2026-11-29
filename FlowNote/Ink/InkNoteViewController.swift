@@ -711,7 +711,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let zoom = scrollView.zoomScale
         let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom)
 
-        let newLayout = PDFLayout(note: note, width: width, pixel: pixel)
+        let newLayout = OpenTimings.measure("4a show: page layout") { PDFLayout(note: note, width: width, pixel: pixel) }
         layout = newLayout
         layoutWidth = width
 
@@ -741,7 +741,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             apply(state)
         }
         renderer.setNeedsRender()
-        updateLoadedPages()
+        OpenTimings.measure("4b show: load ink of the pages around the visible ones") { updateLoadedPages() }
         updateHistoryButtons()
     }
 
