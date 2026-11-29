@@ -90,6 +90,15 @@ final class NoteDocument: NSObject {
     }
 
     deinit {
+        stopPresenting()
+    }
+
+    private var presenting = true
+
+    /// The note is closed: stop following the file (keeps coordinated reads of it fast).
+    func stopPresenting() {
+        guard presenting else { return }
+        presenting = false
         NSFileCoordinator.removeFilePresenter(self)
     }
 

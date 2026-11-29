@@ -230,6 +230,11 @@ final class NoteLibrary {
 
     /// The shared instance for the note at `url`; pair every call with `close`.
     func open(_ url: URL) throws -> NoteDocument {
+        // Already open: the shared instance (no need to read the file again).
+        if let (id, entry) = openNotes.first(where: { $0.value.document.url.standardizedFileURL == url.standardizedFileURL }) {
+            openNotes[id] = (entry.document, entry.users + 1)
+            return entry.document
+        }
         let toc = try NoteFileStore.readTOC(at: url)
         if let entry = openNotes[toc.id] {
             openNotes[toc.id] = (entry.document, entry.users + 1)
@@ -247,6 +252,7 @@ final class NoteLibrary {
             openNotes[document.id] = (entry.document, entry.users - 1)
         } else {
             document.save()
+            document.stopPresenting()
             openNotes[document.id] = nil
         }
     }
@@ -294,6 +300,7 @@ final class NoteLibrary {
         if let toc = try? NoteFileStore.readTOC(at: url), let document = openNotes[toc.id]?.document {
             try? document.saveNow()
             document.isDeleted = true
+            document.stopPresenting()
             openNotes[toc.id] = nil
         }
         NoteDocument.saveQueue.sync {}
