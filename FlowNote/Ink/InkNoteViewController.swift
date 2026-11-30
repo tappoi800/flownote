@@ -122,12 +122,29 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchHighlight.path = nil
     }
 
+    /// What the log should know about the screen: zoom, what kind of page is shown, how many pages.
+    private var frameLogContext: String {
+        var kind = "-"
+        if let layout {
+            let mid = (scrollView.contentOffset.y + scrollView.bounds.height / 2) / scrollView.zoomScale
+            if let index = layout.pages.firstIndex(where: { $0.frame.maxY >= mid }), note.toc.pages.indices.contains(index) {
+                kind = note.toc.pages[index].background.kind == .pdf ? "PDF" : "テンプレート"
+            }
+        }
+        return String(format: "拡大 %.2f / 表示中のページ %@ / 全%dページ", scrollView.zoomScale, kind, note.pageCount)
+    }
+
     /// The highlight follows the page on screen (called every frame).
     private func updateSearchHighlight() {
         guard !searchHits.isEmpty, let layout else {
-            if searchHighlight.path != nil { searchHighlight.path = nil }
+            if searchHighlight.superlayer != nil {
+                searchHighlight.path = nil
+                searchHighlight.removeFromSuperlayer()
+            }
             return
         }
+        // The layer is in the view tree only while hits are shown (nothing extra to composite otherwise).
+        if searchHighlight.superlayer == nil { overlay.view.layer.addSublayer(searchHighlight) }
         let hit = searchHits[searchIndex]
         guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }) else { return }
         let frame = layout.pages[page].frame
@@ -448,8 +465,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if Self.ciFrameLog != nil {
                 Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
             }
-            FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, draw: drawTime * 1000,
-                                        y: Double(scrollView.contentOffset.y))
+            if FrameLog.shared.isRunning {
+                let gpu = renderer.takeGPUTimes()
+                FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, draw: drawTime * 1000,
+                                            wait: drawTime > 0 ? renderer.lastDrawableWait : 0,
+                                            gpu: gpu.max() ?? 0, tiles: drawTime > 0 ? renderer.lastTileCount : 0,
+                                            y: Double(scrollView.contentOffset.y))
+                FrameLog.shared.context = frameLogContext
+            }
         }
         updateLoadedPages()
         doPageWork()
@@ -547,7 +570,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
         searchHighlight.strokeColor = UIColor.systemOrange.cgColor
         searchHighlight.lineWidth = 1.5
-        overlay.view.layer.addSublayer(searchHighlight)
         func stepButton(_ name: String, _ label: String, _ action: @escaping () -> Void) -> UIButton {
             let b = UIButton(type: .system, primaryAction: UIAction { _ in action() })
             b.setImage(UIImage(systemName: name), for: .normal)
@@ -1149,6 +1171,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit }
 
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        if phase == .down { FrameLog.shared.begin("書く（ペンを置いた）") }
         // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
         // touching elsewhere.
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
