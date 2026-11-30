@@ -64,6 +64,25 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
     private let gpuLock = NSLock()
     private var gpuTimes: [Double] = []
 
+    /// Frames handed to the screen that it has not shown yet (when each was handed over).
+    private var waitingToShow: [CFTimeInterval] = []
+
+    /// A drawable is free now, so drawing does not stop the main thread to wait for one.
+    ///
+    /// The layer has 3 drawables: one on screen and the frames waiting to be shown. When 2 are
+    /// waiting, asking for another blocks until the screen lets one go (8–16 ms). The main thread
+    /// then misses the next tick, its own screen update comes late, the screen lets go later
+    /// still, and frames alternate 8 / 17 ms for as long as it lasts (seen on device in builds
+    /// 29–31). Skipping that tick instead lets the queue drain; the frame waiting is shown anyway.
+    var canDrawWithoutWaiting: Bool {
+        gpuLock.lock()
+        defer { gpuLock.unlock() }
+        // A frame the screen never reports (view off screen...) stops counting after 0.1 s.
+        let now = CACurrentMediaTime()
+        waitingToShow.removeAll { now - $0 > 0.1 }
+        return waitingToShow.count < 2
+    }
+
     /// GPU times (ms) of frames finished since the last call.
     func takeGPUTimes() -> [Double] {
         gpuLock.lock()
@@ -214,6 +233,16 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
         }
 
         encoder.endEncoding()
+        let handedOver = CACurrentMediaTime()
+        gpuLock.lock()
+        waitingToShow.append(handedOver)
+        gpuLock.unlock()
+        drawable.addPresentedHandler { [weak self] _ in
+            guard let self else { return }
+            self.gpuLock.lock()
+            if let index = self.waitingToShow.firstIndex(of: handedOver) { self.waitingToShow.remove(at: index) }
+            self.gpuLock.unlock()
+        }
         commands.present(drawable)
         if FrameLog.shared.isRunning {
             commands.addCompletedHandler { [weak self] buffer in
