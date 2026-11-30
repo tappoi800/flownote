@@ -57,6 +57,21 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
     private var selectionCount = 0
     private var selectionVersion = -1
     private(set) var needsRender = true
+    /// Frame log: the last draw's wait for a drawable (ms), tiles drawn, and the GPU time of the
+    /// last finished frame (ms, written from Metal's completion thread).
+    private(set) var lastDrawableWait: Double = 0
+    private(set) var lastTileCount = 0
+    private let gpuLock = NSLock()
+    private var gpuTimes: [Double] = []
+
+    /// GPU times (ms) of frames finished since the last call.
+    func takeGPUTimes() -> [Double] {
+        gpuLock.lock()
+        defer { gpuLock.unlock() }
+        let times = gpuTimes
+        gpuTimes.removeAll(keepingCapacity: true)
+        return times
+    }
     private(set) var lastTransform: CanvasTransform?
 
     static let deskColor = SIMD4<Float>(0.898, 0.898, 0.918, 1)
@@ -90,8 +105,11 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         needsRender = false
+        let waitStart = CACurrentMediaTime()
+        let pass = view.currentRenderPassDescriptor
+        lastDrawableWait = (CACurrentMediaTime() - waitStart) * 1000
         guard let transform = transformProvider?(),
-              let pass = view.currentRenderPassDescriptor,
+              let pass,
               let drawable = view.currentDrawable,
               let commands = queue.makeCommandBuffer(),
               let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -140,6 +158,7 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
 
             let level = PDFTileCache.level(forPixelsPerUnit: pixelsPerUnit)
             let drawList = tiles.tilesToDraw(visible: visible, prefetch: prefetch, level: level)
+            lastTileCount = drawList.count
             encoder.setRenderPipelineState(tilePipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             encoder.setFragmentSamplerState(sampler, index: 0)
@@ -196,6 +215,14 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
 
         encoder.endEncoding()
         commands.present(drawable)
+        if FrameLog.shared.isRunning {
+            commands.addCompletedHandler { [weak self] buffer in
+                guard let self, buffer.gpuEndTime > buffer.gpuStartTime else { return }
+                self.gpuLock.lock()
+                self.gpuTimes.append((buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
+                self.gpuLock.unlock()
+            }
+        }
         commands.commit()
     }
 }
