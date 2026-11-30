@@ -16,7 +16,7 @@ final class FrameLog: NSObject {
 
     private struct Frame {
         var t: CFTimeInterval; var dt: Double; var work: Double; var draw: Double
-        var wait: Double; var gpu: Double; var tiles: Int; var y: Double
+        var wait: Double; var gpu: Double; var tiles: Int; var skipped: Bool; var y: Double
     }
     private struct Event {
         var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]
@@ -29,7 +29,7 @@ final class FrameLog: NSObject {
     private var recent: [Frame] = []           // the last 0.5 s, always
     private var recentMarks: [(CFTimeInterval, String)] = []
     private var events: [Event] = []           // open events (until 2 s after their start)
-    private var pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, y: 0)
+    private var pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, skipped: false, y: 0)
     /// What the editor shows (zoom, page kind...), written in each event's header.
     var context = ""
     var isRunning: Bool { link != nil }
@@ -57,13 +57,14 @@ final class FrameLog: NSObject {
 
     /// The editor reports its frame work, Metal draw (of which waiting for a drawable), the GPU
     /// time of frames finished meanwhile, tiles drawn and the scroll position.
-    func editorFrame(work: Double, draw: Double, wait: Double, gpu: Double, tiles: Int, y: Double) {
+    func editorFrame(work: Double, draw: Double, wait: Double, gpu: Double, tiles: Int, skipped: Bool, y: Double) {
         guard link != nil else { return }
         pending.work += work
         pending.draw += draw
         pending.wait += wait
         pending.gpu = max(pending.gpu, gpu)
         pending.tiles = max(pending.tiles, tiles)
+        pending.skipped = pending.skipped || skipped
         pending.y = y
     }
 
@@ -90,7 +91,7 @@ final class FrameLog: NSObject {
         var frame = pending
         frame.t = link.timestamp
         frame.dt = (link.timestamp - last) * 1000
-        pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, y: pending.y)
+        pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, skipped: false, y: pending.y)
         recent.append(frame)
         recent.removeAll { link.timestamp - $0.t > 0.5 }
         recentMarks.removeAll { link.timestamp - $0.0 > 0.5 }
@@ -112,9 +113,9 @@ final class FrameLog: NSObject {
         let gpus = after.map(\.gpu).filter { $0 > 0 }.sorted()
         let waits = after.filter { $0.draw > 0 }.map(\.wait).sorted()
         func median(_ xs: [Double]) -> Double { xs.isEmpty ? 0 : xs[xs.count / 2] }
-        text += String(format: "後: 間隔が乱れたコマ %d / %d（%.0f%%） / 描画 中央 %.1fms（うち画面待ち %.1fms） / GPU 中央 %.1fms 最大 %.1fms\n",
+        text += String(format: "後: 間隔が乱れたコマ %d / %d（%.0f%%） / 描画 中央 %.1fms（うち画面待ち %.1fms） / GPU 中央 %.1fms 最大 %.1fms / 見送り %d\n",
                        late.count, after.count, after.isEmpty ? 0 : Double(late.count) / Double(after.count) * 100,
-                       median(drawn), median(waits), median(gpus), gpus.last ?? 0)
+                       median(drawn), median(waits), median(gpus), gpus.last ?? 0, after.filter(\.skipped).count)
         text += "状態: \(event.context) / \(Self.deviceState)\n"
         text += "   時刻ms   長さms  止まりms  処理ms  描画ms  画面待ち   GPUms タイル   位置y\n"
         var marks = event.marks.sorted { $0.0 < $1.0 }
@@ -126,7 +127,7 @@ final class FrameLog: NSObject {
             let stall = max(0, frame.dt - frameTime * 1000)
             text += String(format: "%8.1f %8.1f %8.1f %7.1f %7.1f %8.1f %7.1f %5d %8.1f%@\n", (frame.t - event.start) * 1000,
                            frame.dt, stall, frame.work, frame.draw, frame.wait, frame.gpu, frame.tiles, frame.y,
-                           frame.dt > frameTime * 1500 ? "  ★" : "")
+                           (frame.skipped ? "  見送り" : "") + (frame.dt > frameTime * 1500 ? "  ★" : ""))
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
         text += "\n"
