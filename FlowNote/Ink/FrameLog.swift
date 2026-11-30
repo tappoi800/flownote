@@ -14,8 +14,14 @@ final class FrameLog: NSObject {
 
     var isEnabled: Bool { UserDefaults.standard.bool(forKey: Self.defaultsKey) }
 
-    private struct Frame { var t: CFTimeInterval; var dt: Double; var work: Double; var draw: Double; var y: Double }
-    private struct Event { var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]; var marks: [(CFTimeInterval, String)] }
+    private struct Frame {
+        var t: CFTimeInterval; var dt: Double; var work: Double; var draw: Double
+        var wait: Double; var gpu: Double; var tiles: Int; var y: Double
+    }
+    private struct Event {
+        var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]
+        var marks: [(CFTimeInterval, String)]; var context: String
+    }
 
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -23,7 +29,10 @@ final class FrameLog: NSObject {
     private var recent: [Frame] = []           // the last 0.5 s, always
     private var recentMarks: [(CFTimeInterval, String)] = []
     private var events: [Event] = []           // open events (until 2 s after their start)
-    private var pending: (work: Double, draw: Double, y: Double) = (0, 0, 0)
+    private var pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, y: 0)
+    /// What the editor shows (zoom, page kind...), written in each event's header.
+    var context = ""
+    var isRunning: Bool { link != nil }
 
     var fileURL: URL {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -46,10 +55,16 @@ final class FrameLog: NSObject {
         last = 0
     }
 
-    /// The editor reports its frame work, Metal draw and scroll position for the current frame.
-    func editorFrame(work: Double, draw: Double, y: Double) {
+    /// The editor reports its frame work, Metal draw (of which waiting for a drawable), the GPU
+    /// time of frames finished meanwhile, tiles drawn and the scroll position.
+    func editorFrame(work: Double, draw: Double, wait: Double, gpu: Double, tiles: Int, y: Double) {
         guard link != nil else { return }
-        pending = (pending.work + work, pending.draw + draw, y)
+        pending.work += work
+        pending.draw += draw
+        pending.wait += wait
+        pending.gpu = max(pending.gpu, gpu)
+        pending.tiles = max(pending.tiles, tiles)
+        pending.y = y
     }
 
     /// Something happened (shown in the log at this time).
@@ -65,15 +80,17 @@ final class FrameLog: NSObject {
         guard link != nil else { return }
         let now = CACurrentMediaTime()
         events.append(Event(name: name, start: now, end: now + 2, frames: recent,
-                            marks: recentMarks.filter { now - $0.0 <= 0.5 } + [(now, "▶︎ \(name)")]))
+                            marks: recentMarks.filter { now - $0.0 <= 0.5 } + [(now, "▶︎ \(name)")], context: context))
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         if link.targetTimestamp > link.timestamp { frameTime = link.targetTimestamp - link.timestamp }
         defer { last = link.timestamp }
         guard last > 0 else { return }
-        let frame = Frame(t: link.timestamp, dt: (link.timestamp - last) * 1000, work: pending.work, draw: pending.draw, y: pending.y)
-        pending = (0, 0, pending.y)
+        var frame = pending
+        frame.t = link.timestamp
+        frame.dt = (link.timestamp - last) * 1000
+        pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, y: pending.y)
         recent.append(frame)
         recent.removeAll { link.timestamp - $0.t > 0.5 }
         recentMarks.removeAll { link.timestamp - $0.0 > 0.5 }
@@ -85,11 +102,21 @@ final class FrameLog: NSObject {
 
     private func write(_ event: Event) {
         var text = "=== \(event.name)  \(Date())  1コマ \(String(format: "%.1f", frameTime * 1000))ms ===\n"
-        let late = event.frames.filter { $0.t >= event.start && $0.dt > frameTime * 1500 }
+        let after = event.frames.filter { $0.t >= event.start }
+        let late = after.filter { $0.dt > frameTime * 1500 }
         let dropped = late.reduce(0) { $0 + Int(($1.dt / (frameTime * 1000)).rounded()) - 1 }
-        let longest = event.frames.filter { $0.t >= event.start }.map(\.dt).max() ?? 0
+        let longest = after.map(\.dt).max() ?? 0
         text += String(format: "後: 落ちたコマ %d / 最長 %.1fms\n", dropped, longest)
-        text += "   時刻ms   長さms  止まりms  処理ms  描画ms   位置y\n"
+        // Uneven pace (8 ms and 17 ms frames mixed) shows as judder even without long frames.
+        let drawn = after.filter { $0.draw > 0 }.map(\.draw).sorted()
+        let gpus = after.map(\.gpu).filter { $0 > 0 }.sorted()
+        let waits = after.filter { $0.draw > 0 }.map(\.wait).sorted()
+        func median(_ xs: [Double]) -> Double { xs.isEmpty ? 0 : xs[xs.count / 2] }
+        text += String(format: "後: 間隔が乱れたコマ %d / %d（%.0f%%） / 描画 中央 %.1fms（うち画面待ち %.1fms） / GPU 中央 %.1fms 最大 %.1fms\n",
+                       late.count, after.count, after.isEmpty ? 0 : Double(late.count) / Double(after.count) * 100,
+                       median(drawn), median(waits), median(gpus), gpus.last ?? 0)
+        text += "状態: \(event.context) / \(Self.deviceState)\n"
+        text += "   時刻ms   長さms  止まりms  処理ms  描画ms  画面待ち   GPUms タイル   位置y\n"
         var marks = event.marks.sorted { $0.0 < $1.0 }
         for frame in event.frames {
             while let mark = marks.first, mark.0 <= frame.t {
@@ -97,8 +124,9 @@ final class FrameLog: NSObject {
                 marks.removeFirst()
             }
             let stall = max(0, frame.dt - frameTime * 1000)
-            text += String(format: "%8.1f %8.1f %8.1f %7.1f %7.1f %8.1f%@\n", (frame.t - event.start) * 1000, frame.dt, stall,
-                           frame.work, frame.draw, frame.y, frame.dt > frameTime * 1500 ? "  ★" : "")
+            text += String(format: "%8.1f %8.1f %8.1f %7.1f %7.1f %8.1f %7.1f %5d %8.1f%@\n", (frame.t - event.start) * 1000,
+                           frame.dt, stall, frame.work, frame.draw, frame.wait, frame.gpu, frame.tiles, frame.y,
+                           frame.dt > frameTime * 1500 ? "  ★" : "")
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
         text += "\n"
@@ -110,6 +138,19 @@ final class FrameLog: NSObject {
         } else {
             try? data.write(to: fileURL)
         }
+    }
+
+    /// Heat and Low Power Mode (either can make iPadOS slow the screen down).
+    private static var deviceState: String {
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "平常"
+        case .fair: heat = "やや熱い"
+        case .serious: heat = "熱い"
+        case .critical: heat = "とても熱い"
+        @unknown default: heat = "不明"
+        }
+        return "本体の熱 \(heat) / 低電力モード \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "オン" : "オフ")"
     }
 
     func clear() {
