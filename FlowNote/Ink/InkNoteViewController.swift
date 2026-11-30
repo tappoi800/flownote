@@ -461,6 +461,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard renderer.layout != nil else { return }
         let tickStart = CACurrentMediaTime()
         var drawTime: Double = 0
+        var skipped = false
         defer {
             if Self.ciFrameLog != nil {
                 Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
@@ -470,13 +471,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, draw: drawTime * 1000,
                                             wait: drawTime > 0 ? renderer.lastDrawableWait : 0,
                                             gpu: gpu.max() ?? 0, tiles: drawTime > 0 ? renderer.lastTileCount : 0,
-                                            y: Double(scrollView.contentOffset.y))
+                                            skipped: skipped, y: Double(scrollView.contentOffset.y))
                 FrameLog.shared.context = frameLogContext
             }
         }
         updateLoadedPages()
         doPageWork()
-        if renderer.needsRender || renderer.lastTransform != canvasTransform() {
+        if renderer.needsRender || renderer.lastTransform != canvasTransform(), !renderer.canDrawWithoutWaiting {
+            // The screen still has frames to show: draw next tick instead of stopping here.
+            skipped = true
+        } else if renderer.needsRender || renderer.lastTransform != canvasTransform() {
             let drawStart = CACurrentMediaTime()
             metalView.draw()
             drawTime = CACurrentMediaTime() - drawStart
