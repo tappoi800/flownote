@@ -233,6 +233,8 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
         }
 
         encoder.endEncoding()
+        // The simulator SDK has no presented handler (and no real screen to wait for).
+        #if !targetEnvironment(simulator)
         let handedOver = CACurrentMediaTime()
         gpuLock.lock()
         waitingToShow.append(handedOver)
@@ -243,6 +245,7 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
             if let index = self.waitingToShow.firstIndex(of: handedOver) { self.waitingToShow.remove(at: index) }
             self.gpuLock.unlock()
         }
+        #endif
         commands.present(drawable)
         if FrameLog.shared.isRunning {
             commands.addCompletedHandler { [weak self] buffer in
