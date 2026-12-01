@@ -198,6 +198,10 @@ struct NotePage: Codable, Equatable {
     var background: NoteBackground
     /// The file holding this page's ink, relative to the package; nil when the page is empty.
     var ink: String?
+    /// A picture pasted over the background, under the ink, that cannot be moved: things brought
+    /// in from another app that FlowNote cannot edit yet (text boxes, sticky notes, images), page
+    /// `page` of PDF attachment `attachment`, drawn at the page's size. Nil for most pages.
+    var overlay: NoteOverlay? = nil
     /// The page's earlier ink files, newest first ("" for empty), as far back as 30 saves: tells
     /// which of two versions written on different devices is the newer one (`NoteMerge`).
     /// Missing in notes written before it existed.
@@ -205,6 +209,11 @@ struct NotePage: Codable, Equatable {
 
     /// What `history` records for the current ink.
     var inkMark: String { ink ?? "" }
+}
+
+struct NoteOverlay: Codable, Equatable {
+    var attachment: UUID
+    var page: Int
 }
 
 /// What is behind a page's ink:

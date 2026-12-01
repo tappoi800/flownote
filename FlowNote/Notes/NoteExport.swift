@@ -30,6 +30,7 @@ enum NoteExport {
         let paper: PaperStyle?
         let pdf: CGPDFPage?
         let fitPDF: Bool
+        var overlay: CGPDFPage? = nil
         let ink: [PageStroke]?
         let inkFile: String?
     }
@@ -76,7 +77,7 @@ enum NoteExport {
             // Page points, y down.
             ctx.translateBy(x: 0, y: media.height)
             ctx.scaleBy(x: s, y: -s)
-            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, in: ctx)
+            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, overlay: page.overlay, in: ctx)
             let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
             InkDrawing.draw(ink, unit: unit, in: ctx)
             ctx.restoreGState()
@@ -153,6 +154,18 @@ enum Zip {
     /// Unpacks into `directory`; returns the relative paths written.
     @discardableResult
     static func extract(_ data: Data, to directory: URL) throws -> [String] {
+        var written: [String] = []
+        for (name, content) in try entries(data) {
+            let target = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: target)
+            written.append(name)
+        }
+        return written
+    }
+
+    /// Every file in the zip, in memory (path, contents), in the zip's order. Nothing is written.
+    static func entries(_ data: Data) throws -> [(name: String, data: Data)] {
         let bytes = [UInt8](data)
         func u16(_ at: Int) throws -> Int {
             guard at + 2 <= bytes.count else { throw NoteFileError.io("壊れたzipです") }
@@ -172,7 +185,7 @@ enum Zip {
         guard end >= 0 else { throw NoteFileError.io("zipではありません") }
         let count = try u16(end + 10)
         var at = try u32(end + 16)
-        var written: [String] = []
+        var found: [(name: String, data: Data)] = []
         for _ in 0..<count {
             guard try u32(at) == 0x0201_4b50 else { throw NoteFileError.io("壊れたzipです") }
             let method = try u16(at + 10)
@@ -199,12 +212,9 @@ enum Zip {
             default: throw NoteFileError.io("対応していない圧縮方式です")
             }
             guard crc32(content) == crc else { throw NoteFileError.io("zipの中身が壊れています: \(name)") }
-            let target = directory.appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try content.write(to: target)
-            written.append(name)
+            found.append((name, content))
         }
-        return written
+        return found
     }
 
     // MARK: - Helpers
