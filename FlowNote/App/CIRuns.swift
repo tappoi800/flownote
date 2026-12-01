@@ -292,15 +292,22 @@ extension RootViewController {
             let gn: CGFloat = 1091.35 / 595.28
             let size = CGSize(width: 595.28, height: 841.89)
             let lecture = GoodnotesTestFile.pdf(Array(repeating: size, count: 120))
+            // A photo, a sticky note and a text box on every fourth page (pasted as pictures).
+            let photo = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 320)).jpegData(withCompressionQuality: 0.8) { context in
+                UIColor.systemTeal.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 400, height: 320))
+            }
             let pages = (0..<120).map { page in
                 GoodnotesTestFile.Page(pdf: 0, pdfPage: page + 1, size: CGSize(width: size.width * gn, height: size.height * gn),
                                        lines: (0..<40).map { i in
                                            GoodnotesTestFile.Line(points: (0..<30).map { k in
                                                CGPoint(x: 80 + CGFloat(k) * 25, y: 100 + CGFloat(i) * 35 + sin(CGFloat(k + page)) * 6)
                                            }, width: 2)
-                                       })
+                                       },
+                                       image: page % 4 == 0 ? 0 : nil, sticky: page % 4 == 0 ? "付箋 \(page + 1)" : nil,
+                                       textBox: page % 4 == 0 ? "文字ボックス \(page + 1)" : nil)
             }
-            try? GoodnotesTestFile.make(pdfs: [lecture], pages: pages).write(to: source)
+            try? GoodnotesTestFile.make(pdfs: [lecture], images: [photo], pages: pages).write(to: source)
             DispatchQueue.main.async {
                 self.openNote(at: url) {
                     self.whenFirstFrameDrawn {
@@ -340,7 +347,7 @@ extension RootViewController {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             let seconds = CACurrentMediaTime() - started
             importing = false
-            let outcomes = GoodnotesImporter.shared.takeOutcomes()
+            let outcomes = GoodnotesImporter.shared.history.suffix(1)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 var row = recorder.stop()
                 row["importSeconds"] = seconds
@@ -348,6 +355,7 @@ extension RootViewController {
                 if case .imported(let url, let report)? = outcomes.first {
                     row["pages"] = report.pages
                     row["strokes"] = report.strokes
+                    row["pasted"] = report.pasted.count
                     row["note"] = url.lastPathComponent
                 } else {
                     row["pages"] = 0
@@ -363,10 +371,46 @@ extension RootViewController {
                 try? FileManager.default.removeItem(at: self.ciDocuments.appendingPathComponent("frame-log.txt"))
                 try? FileManager.default.copyItem(at: FrameLog.shared.flushedFileURL(),
                                                   to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                self.writePressureComparison()
                 self.finishCIRun()
             }
         }
         GoodnotesImporter.shared.importFiles([source])
+    }
+
+    /// For scripts/compare_goodnotes_pdf.sh: lines whose width changes (pressure), drawn as
+    /// Goodnotes draws them (the width changing all along) in goodnotes-pressure-reference.pdf,
+    /// and as FlowNote exports them after importing them (short strokes of near-equal width) in
+    /// goodnotes-pressure-flownote.pdf. Compared, the joints must not show.
+    private func writePressureComparison() {
+        let a4 = CGSize(width: 1091.35, height: 1543.47)
+        let lines: [GoodnotesTestFile.Line] = (0..<6).map { row in
+            let top = 150 + CGFloat(row) * 220
+            let thick: CGFloat = [4, 8, 14, 20, 30, 40][row]
+            let period: CGFloat = 50 + CGFloat(row) * 10
+            let points: [CGPoint] = (0...180).map { i -> CGPoint in
+                let x: CGFloat = 80 + CGFloat(i) * 5
+                let y: CGFloat = top + 60 * sin(x / period)
+                return CGPoint(x: x, y: y)
+            }
+            let widths: [CGFloat] = (0...180).map { i -> CGFloat in
+                let wave: CGFloat = 0.5 + 0.5 * sin(CGFloat(i) / 9)
+                return thick * (0.15 + 0.85 * wave)
+            }
+            return GoodnotesTestFile.Line(points: points, width: 1, widths: widths)
+        }
+        let data = GoodnotesTestFile.make(pdfs: [], pages: [.init(pdf: nil, size: a4, lines: lines)])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pressure-\(UUID().uuidString).flownote")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard (try? GoodnotesImport.build(data, name: "筆圧", into: folder)) != nil, let note = try? NoteDocument(url: folder),
+              let file = try? GoodnotesFile.read(data) else { return }
+        let overlay = GoodnotesImport.Overlay()
+        _ = overlay.begin(size: CGSize(width: 595.28, height: 841.89), scale: 595.28 / 1091.35)
+        for case .stroke(let stroke) in file.pages[0].elements { overlay.draw(stroke) }
+        overlay.end()
+        try? overlay.finish()?.write(to: ciDocuments.appendingPathComponent("goodnotes-pressure-reference.pdf"))
+        try? NoteExport.pdf(note, width: .original).write(to: ciDocuments.appendingPathComponent("goodnotes-pressure-flownote.pdf"))
+        note.stopPresenting()
     }
 
     // MARK: - Sync: writing while another device's changes come in

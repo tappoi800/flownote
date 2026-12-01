@@ -34,7 +34,11 @@ final class GoodnotesImporter {
     /// What is being imported now (main thread).
     private(set) var state: State?
     /// The outcomes since the last time they were shown (main thread).
-    private(set) var outcomes: [Outcome] = []
+    private(set) var outcomes: [Outcome] = [] {
+        didSet { if outcomes.count > oldValue.count { history += outcomes[oldValue.count...] } }
+    }
+    /// Every outcome since the app started (the library takes `outcomes` to show them; CI reads this).
+    private(set) var history: [Outcome] = []
     private var waiting: [URL] = []
     private var total = 0
     private var done = 0
