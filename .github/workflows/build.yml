@@ -272,6 +272,29 @@ jobs:
               raise SystemExit("::error::Search: text not taken out at import / first search, or work ran while in use")
           PY
 
+          # Sync: writing in a note while "another device" changes it every 0.3 s (as iCloud
+          # brings changes in): the main thread must not stall, and no stroke of either side may go.
+          run_app sync -FlowNoteSyncTiming YES -FlowNoteFrameLog YES
+          cp "$DATA/Documents/sync-timing.json" shots/sync-timing.json
+          cp "$DATA/Documents/frame-log.txt" shots/sync-frame-log.txt || true
+          python3 - <<'PY'
+          import json, re
+          r = json.load(open("shots/sync-timing.json"))
+          print(f"SYNC: main dropped {r['afterDropped']} longest {r['afterLongestMs']:.0f}ms | other device wrote {r['otherWrites']}, "
+                f"missing {r['otherMissing']} | own strokes written {r['ownWritten']}, stored {r['ownStored']} | pages {r['pages']}")
+          try:
+              log = open("shots/sync-frame-log.txt", encoding="utf-8").read()
+              for name, summary in re.findall(r"=== (\S+) .*?===\n(後: [^\n]*)", log):
+                  print(f"SYNC frames {name}: {summary}")
+              print("SYNC merges put in:", log.count("ほかの端末の変更を反映"))
+          except FileNotFoundError:
+              print("SYNC frames: no frame log")
+          if r["otherWrites"] < 5 or r["otherMissing"] > 0 or r["ownStored"] < r["ownWritten"]:
+              raise SystemExit("::error::Sync: a stroke was lost")
+          if r["afterLongestMs"] > 150:
+              raise SystemExit("::error::Sync: the main thread stalled while changes came in")
+          PY
+
           # .flownotez: unpacked with the usual tools, every file must match the package.
           run_app export -FlowNoteExportCheck YES
           xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
