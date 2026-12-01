@@ -32,7 +32,7 @@ final class SettingsViewController: UITableViewController {
             content.text = "ノートの保存場所"
             switch CloudStorage.shared.location?.isCloud {
             case true?: content.secondaryText = CloudStorage.viewingOnly ? "iCloud Drive（この端末では見るだけ）" : "iCloud Drive の FlowNote フォルダ"
-            case false?: content.secondaryText = "このiPad内（iCloud Driveがオフ、またはサインインしていません）"
+            case false?: content.secondaryText = "\(CloudStorage.deviceName)内（iCloud Driveがオフ、またはサインインしていません）"
             case nil: content.secondaryText = "確認中…"
             }
         } else if indexPath.section == 0, indexPath.row == 2 {

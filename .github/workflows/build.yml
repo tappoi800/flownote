@@ -508,6 +508,30 @@ jobs:
               raise SystemExit("::error::Shapes did not behave as expected")
           PY
 
+      # iPhone: the same app, viewing only. The library and a note, on an iPhone simulator.
+      - name: "iPhone: viewing only"
+        run: |
+          set -eu
+          PHONE=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")]
+          print(phones[-1]["udid"])')
+          xcrun simctl list devices | grep "$PHONE"
+          xcrun simctl boot "$PHONE"
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl install "$PHONE" build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
+          xcrun simctl launch "$PHONE" com.tappoi800.flownote
+          sleep 10
+          pgrep -f "FlowNote.app/FlowNote" >/dev/null || { echo "::error::FlowNote is not running on iPhone"; exit 1; }
+          xcrun simctl io "$PHONE" screenshot shots/6-iphone-library.png
+          xcrun simctl terminate "$PHONE" com.tappoi800.flownote
+          xcrun simctl launch "$PHONE" com.tappoi800.flownote -FlowNoteOpenDemo YES
+          sleep 12
+          pgrep -f "FlowNote.app/FlowNote" >/dev/null || { echo "::error::FlowNote is not running on iPhone (note)"; exit 1; }
+          xcrun simctl io "$PHONE" screenshot shots/6-iphone-note.png
+          xcrun simctl shutdown "$PHONE" || true
+
       - name: Upload screenshots
         if: ${{ always() }}
         uses: actions/upload-artifact@v7

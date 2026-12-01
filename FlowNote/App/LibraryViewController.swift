@@ -62,7 +62,11 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
             guard let self else { return }
             self.delegate?.libraryOpensSearch(self)
         })
-        navigationItem.leftBarButtonItems = [
+        // Viewing only (iPhone): the notes, search and settings; nothing that writes.
+        let settings = UIBarButtonItem(title: "設定", primaryAction: UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
+        })
+        navigationItem.leftBarButtonItems = CloudStorage.viewingOnly ? [settings] : [
             newNote,
             UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
             UIBarButtonItem(title: "PDFを取り込む", primaryAction: UIAction { [weak self] _ in self?.pickPDF() }),
@@ -73,9 +77,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
                 self?.navigationController?.pushViewController(TrashViewController(style: .insetGrouped), animated: true)
             }),
             UIBarButtonItem(title: "PencilKit版", primaryAction: UIAction { [weak self] _ in self?.showPencilKit() }),
-            UIBarButtonItem(title: "設定", primaryAction: UIAction { [weak self] _ in
-                self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
-            }),
+            settings,
         ]
         // The Files app (or another window) changed the library.
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
@@ -98,7 +100,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         } else if storage.location == nil {
             navigationItem.prompt = nil
         } else {
-            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "このiPad内（iCloud Driveはオフ）"
+            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "\(CloudStorage.deviceName)内（iCloud Driveはオフ）"
         }
     }
 
@@ -219,6 +221,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
 
     override func tableView(_ tableView: UITableView,
                             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard !CloudStorage.viewingOnly else { return UISwipeActionsConfiguration(actions: []) }
         let entry = entries[indexPath.row]
         let delete = UIContextualAction(style: .destructive, title: "削除") { [weak self] _, _, done in
             self?.delete(entry)
@@ -236,6 +239,13 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         let entry = entries[indexPath.row]
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             guard let self else { return nil }
+            if CloudStorage.viewingOnly {
+                return UIMenu(children: [
+                    UIAction(title: "新しいタブで開く", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                        self.delegate?.library(self, open: entry.url, newTab: true)
+                    },
+                ])
+            }
             return UIMenu(children: [
                 UIAction(title: "新しいタブで開く", image: UIImage(systemName: "plus.square.on.square")) { _ in
                     self.delegate?.library(self, open: entry.url, newTab: true)

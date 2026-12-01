@@ -390,6 +390,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Fingers scroll and zoom; the Pencil draws.
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         scrollView.panGestureRecognizer.allowedTouchTypes = fingers
+        // Viewing only (iPhone): scrolling, zooming and search; nothing that writes.
+        guard !viewingOnly else {
+            setUpControls()
+            return
+        }
         input.coordinateView = contentView
         input.onInput = { [weak self] phase, samples in self?.handle(phase, samples) }
         if UserDefaults.standard.bool(forKey: "FlowNoteFingerDraws") {
@@ -560,7 +565,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchButton.setImage(UIImage(systemName: "magnifyingglass"), for: .normal)
         searchButton.accessibilityLabel = "検索"
         searchButton.addAction(UIAction { [weak self] _ in self?.onSearch?() }, for: .touchUpInside)
-        let toolbar = makePanel([toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton, searchButton],
+        let toolbar = makePanel(viewingOnly ? [searchButton]
+                                    : [toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton, searchButton],
                                 axis: .horizontal)
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
         searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
@@ -609,6 +615,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         view.addSubview(toolbar)
         view.addSubview(tuning)
         view.addSubview(shapeTuningPanel)
+        tuning.isHidden = tuning.isHidden || viewingOnly
+        shapeTuningPanel.isHidden = shapeTuningPanel.isHidden || viewingOnly
         NSLayoutConstraint.activate([
             shapeTuningPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             shapeTuningPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
@@ -618,6 +626,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             tuning.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
     }
+
+    /// The note is only viewed here (iPhone): no writing, erasing, lasso, pages or undo.
+    private var viewingOnly: Bool { note.policy.readOnly }
 
     @objc private func toolSwitched() {
         tool = [Tool.pen, .eraser, .lasso][toolSwitch.selectedSegmentIndex]
@@ -1165,7 +1176,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView.isDragging else { return }
+        guard scrollView.isDragging, !viewingOnly else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
         setPullArmed(beyond > CGFloat(pullSlider.value))
     }
