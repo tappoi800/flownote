@@ -99,7 +99,7 @@ final class GoodnotesPastedTests: XCTestCase {
         XCTAssertEqual(elements[1].fill?[0] ?? 0, 0.98, accuracy: 0.001)
         XCTAssertEqual(elements[2].text, "文字ボックス")
         XCTAssertEqual(elements[0].frame[0], 50 / Double(perPoint), accuracy: 0.01)
-        XCTAssertEqual(elements[2].frame[2], 140 / Double(perPoint), accuracy: 0.01, "text 120 wide and 10 on each side")
+        XCTAssertEqual(elements[2].frame[2], 164 / Double(perPoint), accuracy: 0.01, "text 6 x 24 wide and 10 on each side")
         let image = try XCTUnwrap(elements[0].file)
         XCTAssertEqual(try Data(contentsOf: note.url.appendingPathComponent(image)), teal, "the image file as it was")
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.appendingPathComponent("page-2.pb").path))
