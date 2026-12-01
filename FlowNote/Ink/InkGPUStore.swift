@@ -73,8 +73,10 @@ final class InkGPUStore {
     /// Brings the GPU copy up to date with `strokes` (spending at most `budget` seconds appending).
     /// Returns true when what is drawn changed (strokes added or taken away).
     @discardableResult
+    /// `urgent`: strokes just written; they go to the GPU first (within the first 16 appended,
+    /// so always in this frame), before a page's strokes still waiting.
     func sync(_ strokes: [RenderStroke], version: Int, edited: Set<ObjectIdentifier>, fullRebuild: Bool,
-              budget: CFTimeInterval) -> Bool {
+              budget: CFTimeInterval, urgent: Set<ObjectIdentifier> = []) -> Bool {
         let deadline = CACurrentMediaTime() + budget
         var changed = false
         if version != syncedVersion || fullRebuild {
@@ -94,6 +96,9 @@ final class InkGPUStore {
                 return true
             }
             pending = strokes.filter { !kept.contains($0.id) }
+            if !urgent.isEmpty, pending.count > 1 {
+                pending = pending.filter { urgent.contains($0.id) } + pending.filter { !urgent.contains($0.id) }
+            }
             // Compact only when most of the buffer is no longer drawn.
             let live = ranges.reduce(0) { $0 + $1.count }
             if used > 200_000, live < used / 4 {
