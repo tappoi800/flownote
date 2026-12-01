@@ -123,7 +123,7 @@ final class NoteDocument: NSObject {
         }
         let pdfs = openPDFs(toc.attachments, in: url)
         let syncBase = policy.shared ? SyncBase.read(toc.id) : nil
-        let unsaved = policy.shared && !policy.readOnly ? UnsavedChanges.read(toc.id) : nil
+        let unsaved = policy.shared && !policy.readOnly ? UnsavedChanges.read(toc.id, device: policy.device) : nil
         return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs, policy: policy, syncBase: syncBase,
                        unsaved: unsaved)
     }
@@ -836,8 +836,8 @@ final class NoteDocument: NSObject {
         if dirty.isEmpty { tocDirty = false }
         // Everything is in the note's folder now: the copy kept on this device goes.
         if policy.shared, dirty.isEmpty, !tocDirty {
-            let id = self.id
-            Self.saveQueue.async { UnsavedChanges.remove(id) }
+            let id = self.id, device = policy.device
+            Self.saveQueue.async { UnsavedChanges.remove(id, device: device) }
         }
     }
 
@@ -903,7 +903,7 @@ final class NoteDocument: NSObject {
         var pages: [UUID: [PageStroke]] = [:]
         for id in dirty { pages[id] = cache[id] ?? [] }
         guard !pages.isEmpty || tocDirty else { return nil }
-        return UnsavedChanges(id: id, base: savedTOC, toc: toc, pages: pages, kept: Date())
+        return UnsavedChanges(id: id, device: policy.device, base: savedTOC, toc: toc, pages: pages, kept: Date())
     }
 
     /// Puts changes kept on this device back (opening the note): together with what is on
