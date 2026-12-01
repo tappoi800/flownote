@@ -42,14 +42,17 @@ final class GoodnotesPastedTests: XCTestCase {
         // Under the sticky note (written before it), and over it (written after).
         let under = GoodnotesTestFile.Line(points: [CGPoint(x: 0, y: 420), CGPoint(x: 400, y: 420)], width: 4)
         let over = GoodnotesTestFile.Line(points: [CGPoint(x: 0, y: 450), CGPoint(x: 400, y: 450)], width: 4)
+        // Written on the sticky note (its record first): drawn over it, 60 units left of where it
+        // was written (the sticky note was at x 100 then, it is at 40 now).
+        let onSticky = GoodnotesTestFile.Line(points: [CGPoint(x: 150, y: 480), CGPoint(x: 200, y: 480)], width: 4)
         let page = GoodnotesTestFile.Page(pdf: nil, size: a4, lines: [under], image: 0, sticky: "付箋の文字",
-                                          textBox: "文字ボックス", linesOnTop: [over])
+                                          textBox: "文字ボックス", linesOnTop: [over], onSticky: [onSticky])
         let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], images: [teal], pages: [.init(pdf: nil, size: a4), page]))
 
         // The report: what was pasted on which page.
         XCTAssertEqual(report.pasted.map(\.page), [2, 2, 2])
         XCTAssertEqual(report.pasted.map(\.kind), ["画像", "付箋", "文字ボックス"])
-        XCTAssertEqual(report.strokesInPictures, 1)
+        XCTAssertEqual(report.strokesInPictures, 2, "the line under the sticky note, the one written on it")
         XCTAssertTrue(report.skipped.isEmpty)
         XCTAssertEqual(ImportResultsViewController.pastedRows(report.pasted), ["2ページ：絵として貼った要素 画像1・付箋1・文字ボックス1"])
 
@@ -74,6 +77,8 @@ final class GoodnotesPastedTests: XCTestCase {
         near(color(280, 420), [250, 231, 120], 4, "the line under the sticky note is hidden by it")
         near(color(20, 420), [0, 0, 0], 40, "the line under the sticky note, outside it")
         near(color(280, 450), [0, 0, 0], 40, "the line over the sticky note")
+        near(color(115, 480), [0, 0, 0], 40, "the line written on the sticky note, where the sticky note is now")
+        near(color(180, 480), [250, 231, 120], 4, "not where it was written")
         near(color(5, 200), [255, 255, 255], 2, "the paper")
         XCTAssertGreaterThan(picture.dark(in: CGRect(x: 40 + 8, y: 300 + 8, width: 120, height: 30), perPoint: perPoint), 20,
                              "the sticky note's text")
@@ -89,6 +94,7 @@ final class GoodnotesPastedTests: XCTestCase {
         XCTAssertEqual(elements.map(\.kind), ["image", "sticky", "textBox"])
         XCTAssertEqual(elements.map(\.page), [2, 2, 2])
         XCTAssertEqual(elements[1].text, "付箋の文字")
+        XCTAssertEqual(elements[1].strokes?.count, 1, "the line written on it is kept with it")
         XCTAssertEqual(elements[1].font, "Helvetica Neue")
         XCTAssertEqual(elements[1].fill?[0] ?? 0, 0.98, accuracy: 0.001)
         XCTAssertEqual(elements[2].text, "文字ボックス")

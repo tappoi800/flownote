@@ -22,6 +22,9 @@ enum GoodnotesTestFile {
         var sticky: String? = nil      // at (40, 300), 256 x 256, yellow
         var textBox: String? = nil     // at (300, 500), text 120 x 58, insets 10
         var linesOnTop: [Line] = []    // lines written after the image, sticky and text box
+        /// Lines written on the sticky note, as Goodnotes keeps them: before the sticky note's
+        /// record, in page units of when the sticky note was at (100, 300), with offset (-100, -300).
+        var onSticky: [Line] = []
     }
 
     static func make(pdfs: [Data], images: [Data] = [], pages: [Page], title: String = "テスト") -> Data {
@@ -39,7 +42,7 @@ enum GoodnotesTestFile {
             events.append(Proto().string(1, attachment).message(6, Proto().string(1, attachment).string(2, attachment)).record)
         }
         for page in pages {
-            let pageID = id(), layer = id()
+            let pageID = id(), layer = id(), stickyID = id()
             var p = Proto().string(1, doc).string(2, pageID)
                 .message(8, Proto().float(1, Float(page.size.width)).float(2, Float(page.size.height)))
             if let pdf = page.pdf { p = p.string(4, pdfIDs[pdf]) }
@@ -56,6 +59,12 @@ enum GoodnotesTestFile {
                 notes.append(header(element).record)
                 notes.append(Proto().message(7, stroke(element, line)).record)
             }
+            for line in page.onSticky where page.sticky != nil {
+                let element = id()
+                notes.append(header(element).record)
+                notes.append(Proto().message(7, stroke(element, line).message(6, Proto().float(1, -100).float(2, -300))
+                    .message(100, Proto().string(1, stickyID))).record)
+            }
             if let image = page.image {
                 let element = id()
                 notes.append(header(element).string(4, imageIDs[image]).record)
@@ -64,7 +73,7 @@ enum GoodnotesTestFile {
                     .string(4, imageIDs[image])).record)
             }
             if let sticky = page.sticky {
-                let element = id()
+                let element = stickyID
                 notes.append(header(element).record)
                 notes.append(Proto().message(20, Proto().string(1, element)
                     .message(20, Proto().message(1, Proto().float(1, 40).float(2, 300)).float(3, 1))
