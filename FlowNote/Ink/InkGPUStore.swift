@@ -63,12 +63,14 @@ final class InkGPUStore {
     }
 
     /// Brings the GPU copy up to date with `strokes` (spending at most `budget` seconds appending).
-    /// Returns true once `edited` / `fullRebuild` have been taken into account.
+    /// Returns true when what is drawn changed (strokes added or taken away).
     @discardableResult
     func sync(_ strokes: [RenderStroke], version: Int, edited: Set<ObjectIdentifier>, fullRebuild: Bool,
               budget: CFTimeInterval) -> Bool {
         let deadline = CACurrentMediaTime() + budget
+        var changed = false
         if version != syncedVersion || fullRebuild {
+            changed = true
             syncedVersion = version
             if fullRebuild {
                 rebuild(strokes)
@@ -98,7 +100,7 @@ final class InkGPUStore {
             if appended % 16 == 0, CACurrentMediaTime() > deadline { break }
         }
         pending.removeFirst(appended)
-        return true
+        return changed || appended > 0
     }
 
     private func append(_ stroke: RenderStroke) {

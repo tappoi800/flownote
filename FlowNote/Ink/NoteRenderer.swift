@@ -569,14 +569,12 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         lastLinkTime = update.targetTimestamp
         take()
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
-        let synced = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
-                                fullRebuild: state.fullRebuild, budget: 0.003)
-        if synced {
-            state.editedStrokes.removeAll()
-            state.fullRebuild = false
-        }
+        let inkChanged = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
+                                    fullRebuild: state.fullRebuild, budget: 0.003)
+        state.editedStrokes.removeAll()
+        state.fullRebuild = false
         let transform = self.transform(at: update.targetTimestamp)
-        let changed = needsDraw || drawnGeneration != state.generation || drawnTransform != transform || store.hasPending
+        let changed = needsDraw || inkChanged || drawnGeneration != state.generation || drawnTransform != transform
         guard changed, let transform, layout != nil, state.viewSize.width > 0 else {
             idleFrames += 1
             RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: false, cpu: 0, tiles: 0))
