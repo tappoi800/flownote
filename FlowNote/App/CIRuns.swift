@@ -102,8 +102,9 @@ extension RootViewController {
     /// Opens a note and reports the time until its first frame is drawn.
     private func timeOpen(_ url: URL, newTab: Bool = false, done: @escaping (Double) -> Void) {
         let start = CACurrentMediaTime()
-        openNote(at: url, newTab: newTab)
-        whenFirstFrameDrawn { done(CACurrentMediaTime() - start) }
+        openNote(at: url, newTab: newTab) {
+            self.whenFirstFrameDrawn { done(CACurrentMediaTime() - start) }
+        }
     }
 
     private func reopen(_ url: URL, times: Int, record: @escaping (Double) -> Void, then: @escaping () -> Void) {
@@ -256,9 +257,10 @@ extension RootViewController {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.openNote(at: url)
-            self.whenFirstFrameDrawn {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { step(0) }
+            self.openNote(at: url) {
+                self.whenFirstFrameDrawn {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { step(0) }
+                }
             }
         }
     }
@@ -302,26 +304,27 @@ extension RootViewController {
                 if !SearchIndexer.shared.isIdle { busy += 1 }
                 done = !watching
             }.start()
-            openNote(at: url)
-            guard let editor = ciEditor else { return finishCIRun() }
-            whenFirstFrameDrawn {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    FrameLog.shared.begin("手を止めている")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
-                        FrameLog.shared.begin("スクロール")
-                        var remaining = 90
-                        DisplayLinkLoop { done in
-                            editor.scrollBy(8)
-                            remaining -= 1
-                            done = remaining <= 0
-                        }.start()
+            openNote(at: url) {
+                guard let editor = self.ciEditor else { return self.finishCIRun() }
+                self.whenFirstFrameDrawn {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        FrameLog.shared.begin("手を止めている")
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
-                            FrameLog.shared.begin("ページ追加")
-                            editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                                watching = false
-                                self.finishSearchTiming(editor, sha: sha, importSeconds: importSeconds,
-                                                        madeAtImport: madeAtImport, busyFrames: busy)
+                            FrameLog.shared.begin("スクロール")
+                            var remaining = 90
+                            DisplayLinkLoop { done in
+                                editor.scrollBy(8)
+                                remaining -= 1
+                                done = remaining <= 0
+                            }.start()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
+                                FrameLog.shared.begin("ページ追加")
+                                editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                    watching = false
+                                    self.finishSearchTiming(editor, sha: sha, importSeconds: importSeconds,
+                                                            madeAtImport: madeAtImport, busyFrames: busy)
+                                }
                             }
                         }
                     }

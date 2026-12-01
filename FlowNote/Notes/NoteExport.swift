@@ -20,23 +20,54 @@ enum NoteExport {
     /// with the ink on top as vector paths. Ink keeps the same thickness relative to the page
     /// as in the app, whatever the page width.
     static func pdf(_ note: NoteDocument, pages: [Int]? = nil, width: Width = .a4) -> Data {
-        let indices = (pages ?? Array(0..<note.pageCount)).filter { $0 >= 0 && $0 < note.pageCount }
+        pdf(note.exportSource(pages: pages), width: width)
+    }
+
+    /// One page to export: everything taken from the note on the main thread, so the PDF can be
+    /// made on another thread. Ink not in memory is read from `inkFile` there.
+    struct Page {
+        let size: CGSize
+        let paper: PaperStyle?
+        let pdf: CGPDFPage?
+        let fitPDF: Bool
+        let ink: [PageStroke]?
+        let inkFile: String?
+    }
+
+    struct Source {
+        let package: URL
+        let unitWidth: Double
+        let widest: CGFloat
+        let first: CGFloat
+        let pages: [Page]
+    }
+
+    /// Makes the PDF without the main thread waiting: on the save queue (after any save in
+    /// progress, so the ink files it reads are the latest); `done` gets it on the main thread.
+    static func pdf(_ note: NoteDocument, pages: [Int]?, width: Width, done: @escaping (Data) -> Void) {
+        let source = note.exportSource(pages: pages)
+        NoteDocument.saveQueue.async(qos: .userInitiated) {
+            let data = pdf(source, width: width)
+            DispatchQueue.main.async { done(data) }
+        }
+    }
+
+    static func pdf(_ source: Source, width: Width) -> Data {
         let target: CGFloat?
         switch width {
         case .original: target = nil
         case .a4: target = 595.28
-        case .widest: target = CGFloat(note.toc.pages.map(\.width).max() ?? 595)
-        case .first: target = CGFloat(note.toc.pages.first?.width ?? 595)
+        case .widest: target = source.widest
+        case .first: target = source.first
         }
         let data = NSMutableData()
         var defaultBox = CGRect(x: 0, y: 0, width: 595, height: 842)
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox,
                                   [kCGPDFContextCreator as String: "FlowNote"] as CFDictionary) else { return Data() }
-        let unit = CGFloat(note.toc.unitWidth) / 1000  // page points per ink unit
-        for index in indices {
-            let page = note.toc.pages[index]
-            let size = CGSize(width: page.width, height: page.height)
+        let unit = CGFloat(source.unitWidth) / 1000  // page points per ink unit
+        for page in source.pages {
+            let size = page.size
             let s = target.map { $0 / size.width } ?? 1
             var media = CGRect(x: 0, y: 0, width: size.width * s, height: size.height * s)
             let info = [kCGPDFContextMediaBox as String: Data(bytes: &media, count: MemoryLayout<CGRect>.size)] as CFDictionary
@@ -45,8 +76,9 @@ enum NoteExport {
             // Page points, y down.
             ctx.translateBy(x: 0, y: media.height)
             ctx.scaleBy(x: s, y: -s)
-            PageArt.draw(paper: note.paper(index), pdf: note.pdfPage(index), fitPDF: note.fitsPDF(index), size: size, in: ctx)
-            InkDrawing.draw(note.ink(index), unit: unit, in: ctx)
+            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, in: ctx)
+            let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
+            InkDrawing.draw(ink, unit: unit, in: ctx)
             ctx.restoreGState()
             ctx.endPDFPage()
         }
