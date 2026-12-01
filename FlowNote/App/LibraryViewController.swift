@@ -196,7 +196,14 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         var content = cell.defaultContentConfiguration()
         content.text = entry.title
         let date = DateFormatter.localizedString(from: entry.modified, dateStyle: .medium, timeStyle: .short)
-        content.secondaryText = entry.id == nil ? "iCloudから読み込み中…" : "\(entry.pageCount)ページ ・ \(date)"
+        var detail = entry.id == nil ? "iCloudから読み込み中…" : "\(entry.pageCount)ページ ・ \(date)"
+        switch CloudWatcher.shared.states[NoteLibrary.key(entry.url)] {
+        case .synced?: detail += " ・ 同期済み"
+        case .syncing?: detail += " ・ 同期中"
+        case .cloudOnly?: detail += " ・ クラウドにだけある"
+        case nil: break
+        }
+        content.secondaryText = detail
         content.image = entry.thumbnail ?? UIImage(systemName: "doc")
         content.imageProperties.maximumSize = CGSize(width: 60, height: 84)
         content.imageProperties.reservedLayoutSize = CGSize(width: 60, height: 84)

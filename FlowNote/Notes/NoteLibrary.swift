@@ -353,7 +353,10 @@ final class NoteLibrary {
         }
         opening[key] = [done]
         let policy = self.policy
+        let asked = CACurrentMediaTime()
         NoteDocument.saveQueue.async(qos: .userInitiated) {
+            // Time spent behind saves in progress (the queue keeps reads after writes).
+            OpenTimings.record("0 open: waiting behind saves", CACurrentMediaTime() - asked)
             let result = Result { try NoteDocument.prepare(url, policy: policy) }
             DispatchQueue.main.async {
                 let waiting = self.opening.removeValue(forKey: key) ?? []
@@ -416,6 +419,12 @@ final class NoteLibrary {
     }
 
     func openDocument(_ id: UUID) -> NoteDocument? { openNotes[id]?.document }
+
+    /// The open note at `url`, if it is open.
+    func openDocument(at url: URL) -> NoteDocument? {
+        let key = Self.key(url)
+        return openNotes.values.first(where: { Self.key($0.document.url) == key })?.document
+    }
 
     /// Saves every open note now: editors hand over their changes first (no autosave delay).
     func saveAll() {
