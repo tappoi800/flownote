@@ -80,5 +80,19 @@ final class StrokeHandoffTests: XCTestCase {
         store.sync(first + [one], version: 2, edited: [], fullRebuild: false, budget: 0)
         XCTAssertTrue(store.isOnGPU(one.id))
         XCTAssertFalse(store.hasPending)
+
+        // A stroke written while a page's strokes are still waiting: it goes first.
+        let page = (0..<400).map { i -> RenderStroke in
+            let s = InkStroke(width: 2)
+            s.points = (0..<50).map { CGPoint(x: Double($0), y: Double(1000 + i)) }
+            return RenderStroke(s)
+        }
+        store.sync(first + [one] + page, version: 3, edited: [], fullRebuild: false, budget: 0)
+        XCTAssertTrue(store.hasPending, "the page is still being put on the GPU")
+        let next = InkStroke(width: 2)
+        next.points = [CGPoint(x: 5, y: 5), CGPoint(x: 60, y: 40)]
+        let two = RenderStroke(next)
+        store.sync(first + [one] + page + [two], version: 4, edited: [], fullRebuild: false, budget: 0, urgent: [two.id])
+        XCTAssertTrue(store.isOnGPU(two.id), "a stroke just written does not wait behind a page")
     }
 }
