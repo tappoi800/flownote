@@ -476,7 +476,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateLoadedPages()
         doPageWork()
         renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
-        if let done = onFirstFrame {
+        // The first frame counts once the visible pages' ink is in it.
+        if let done = onFirstFrame, visibleInkPending.isEmpty {
             onFirstFrame = nil
             renderer.afterNextFrame(done)
         }
@@ -830,18 +831,26 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard layout != nil, !isBusy else { return }
         var grouped: [Int: [InkStroke]] = [:]
         for stroke in inkView.strokes { grouped[pageIndex(of: stroke), default: []].append(stroke) }
-        // Strokes moved onto a page that is not loaded: bring that page's ink in first.
+        // Strokes moved onto a page that is not loaded: that page's ink comes in first. If it is
+        // not in memory it is read in the background, and those strokes are handed over then
+        // (they stay on screen meanwhile).
         let missing = Set(grouped.keys).subtracting(loadedPages)
         if !missing.isEmpty {
             var added: [InkStroke] = []
+            var arrived = Set<Int>()
             for page in missing {
-                let existing = note.ink(page).map { canvasStroke($0, page: page) }
+                guard let ink = note.cachedInk(page) else {
+                    note.loadInk(page) { [weak self] in self?.scheduleSync() }
+                    continue
+                }
+                let existing = ink.map { canvasStroke($0, page: page) }
                 syncedPages[page] = existing
                 grouped[page] = existing + (grouped[page] ?? [])
                 added += existing
+                arrived.insert(page)
             }
-            loadedPages.formUnion(missing)
-            inkView.strokes = added + inkView.strokes
+            loadedPages.formUnion(arrived)
+            if !added.isEmpty { inkView.strokes = added + inkView.strokes }
         }
         var changes: [Int: [PageStroke]] = [:]
         for page in loadedPages {
@@ -862,12 +871,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             return
         }
         pendingReload.subtract(pages)
-        let affected = pages.intersection(loadedPages)
+        var affected = pages.intersection(loadedPages)
+        // Ink that is not in memory (rare: it was just changed elsewhere) is read in the
+        // background first; those pages are reloaded when it is in.
+        for page in affected where note.cachedInk(page) == nil {
+            affected.remove(page)
+            note.loadInk(page) { [weak self] in self?.reloadPages([page]) }
+        }
         guard !affected.isEmpty else { return }
         let old = Set(affected.flatMap { syncedPages[$0] ?? [] }.map(ObjectIdentifier.init))
         var strokes = inkView.strokes.filter { !old.contains(ObjectIdentifier($0)) }
         for page in affected.sorted() {
-            let fresh = note.ink(page).map { canvasStroke($0, page: page) }
+            let fresh = (note.cachedInk(page) ?? []).map { canvasStroke($0, page: page) }
             syncedPages[page] = fresh
             strokes += fresh
         }
@@ -975,13 +990,39 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         FrameLog.shared.mark(String(format: "離れたページを片付け p%d（%.1fms）", page + 1, (CACurrentMediaTime() - start) * 1000))
     }
 
-    /// The visible pages right away (opening a note: its first frame shows the ink).
-    private func loadVisiblePagesNow() {
+    /// The visible pages first (opening a note): ink already in memory goes in now, the rest is
+    /// read in the background and goes in as soon as it is read. The note is shown once the
+    /// visible pages have their ink (`visibleInkPending`), so it never appears without it.
+    private func loadVisiblePages() {
         guard let visible = visiblePages() else { return }
+        let generation = layoutGeneration
         for page in visible where !loadedPages.contains(page) {
-            _ = note.ink(page)
-            integrate(page)
+            if note.cachedInk(page) != nil {
+                integrate(page)
+                continue
+            }
+            visibleInkPending.insert(page)
+            note.loadInk(page) { [weak self] in
+                guard let self else { return }
+                guard self.layoutGeneration == generation else {
+                    // Laid out again meanwhile: page numbers may have changed; show the note.
+                    self.visibleInkPending.removeAll()
+                    return self.showWhenVisibleInkIsIn()
+                }
+                self.visibleInkPending.remove(page)
+                if !self.loadedPages.contains(page), page < self.note.pageCount { self.integrate(page) }
+                self.showWhenVisibleInkIsIn()
+            }
         }
+        showWhenVisibleInkIsIn()
+    }
+
+    /// Visible pages whose ink is still being read (the note is not shown until it is in).
+    private var visibleInkPending = Set<Int>()
+
+    private func showWhenVisibleInkIsIn() {
+        let ready = visibleInkPending.isEmpty
+        if metalView.isHidden == ready { metalView.isHidden = !ready }
     }
 
     /// Tests: finish every pending read and step (as if enough frames had passed).
@@ -1093,8 +1134,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setNeedsRender()
         requestedPages.removeAll()
         readyPages.removeAll()
-        OpenTimings.measure("4b show: load ink of the pages around the visible ones") {
-            loadVisiblePagesNow()
+        OpenTimings.measure("4b show: ask for the ink of the visible pages and those around") {
+            visibleInkPending.removeAll()
+            loadVisiblePages()
             updateLoadedPages()
         }
         if let pending = pendingSearch {

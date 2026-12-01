@@ -24,10 +24,12 @@ final class SearchIndexer {
 
     /// Import: take the PDF's text out once, in the background.
     func extractAtImport(sha256: String, data: Data) {
-        if SearchIndex.load(sha256) != nil { return }
         begin()
         queue.async {
-            autoreleasepool { _ = self.extract(sha256, data) }
+            // Already taken out (looked up here, not on the caller's thread).
+            if SearchIndex.load(sha256) == nil {
+                autoreleasepool { _ = self.extract(sha256, data) }
+            }
             self.end()
         }
     }

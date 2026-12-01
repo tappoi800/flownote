@@ -27,12 +27,28 @@ final class TemplateLibrary {
 
     let root: URL
     private(set) var userItems: [Item] = []
+    /// The user templates' PDFs, read in the background (a note copies one in when it uses it).
+    private var pdfData: [String: Data] = [:]
+    /// Reads and writes of the collection, in order, off the main thread.
+    private let queue = DispatchQueue(label: "flownote.templates", qos: .userInitiated)
 
-    init(root: URL) {
+    /// The collection is read in the background (until then only the built-in papers are
+    /// listed); `loaded` is for tests.
+    init(root: URL, loaded: (() -> Void)? = nil) {
         self.root = root
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: indexURL), let items = try? JSONDecoder().decode([Item].self, from: data) {
-            userItems = items
+        let indexURL = root.appendingPathComponent("index.json")
+        queue.async {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let items = (try? Data(contentsOf: indexURL)).flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
+            var data: [String: Data] = [:]
+            for file in items.compactMap(\.file) {
+                data[file] = try? Data(contentsOf: root.appendingPathComponent(file))
+            }
+            DispatchQueue.main.async {
+                self.userItems = items + self.userItems.filter { added in !items.contains { $0.id == added.id } }
+                self.pdfData.merge(data) { mine, _ in mine }
+                loaded?()
+            }
         }
     }
 
@@ -46,16 +62,22 @@ final class TemplateLibrary {
                                     source: item.id)
         if let file = item.file {
             template.attachment = UUID()  // replaced by the note's own attachment id
-            template.pdfData = try? Data(contentsOf: root.appendingPathComponent(file))
+            template.pdfData = pdfData[file]
         }
         return template
     }
 
     var plain: NoteTemplate { noteTemplate(Self.builtIn[0]) }
 
+    /// Writes the list in the background (in order with the other writes).
     private func store() throws {
-        try NoteFileStore.atomicWrite(JSONEncoder().encode(userItems), to: indexURL)
+        let data = try JSONEncoder().encode(userItems)
+        let url = indexURL
+        queue.async { try? NoteFileStore.atomicWrite(data, to: url) }
     }
+
+    /// Tests: waits until every write has been done.
+    func waitForWrites() { queue.sync {} }
 
     /// Adds a template from a PDF (its first page is the template).
     @discardableResult
@@ -64,7 +86,9 @@ final class TemplateLibrary {
             throw NoteFileError.io("PDFを読めません")
         }
         let item = Item(id: UUID(), name: name, paper: nil, file: "\(UUID().uuidString).pdf")
-        try NoteFileStore.atomicWrite(data, to: root.appendingPathComponent(item.file!))
+        let target = root.appendingPathComponent(item.file!)
+        queue.async { try? NoteFileStore.atomicWrite(data, to: target) }
+        pdfData[item.file!] = data
         userItems.append(item)
         try store()
         return item
@@ -92,6 +116,10 @@ final class TemplateLibrary {
         guard let index = userItems.firstIndex(where: { $0.id == id }) else { return }
         let item = userItems.remove(at: index)
         try store()
-        if let file = item.file { try? FileManager.default.removeItem(at: root.appendingPathComponent(file)) }
+        if let file = item.file {
+            pdfData[file] = nil
+            let target = root.appendingPathComponent(file)
+            queue.async { try? FileManager.default.removeItem(at: target) }
+        }
     }
 }

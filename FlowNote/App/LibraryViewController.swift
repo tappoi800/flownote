@@ -22,11 +22,17 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     }
 
     private func create(template item: TemplateLibrary.Item) {
-        do {
-            let url = try NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item))
+        NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item)) { [weak self] result in
+            self?.created(result)
+        }
+    }
+
+    private func created(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
             reload()
             delegate?.library(self, open: url, newTab: true)
-        } catch {
+        case .failure(let error):
             alert("作成できませんでした", error.localizedDescription)
         }
     }
@@ -82,24 +88,27 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         reload()
     }
 
+    /// Shows the list as last read at once, and reads it again in the background.
     func reload() {
-        entries = NoteLibrary.shared.list()
+        entries = NoteLibrary.shared.entries
         if isViewLoaded { tableView.reloadData() }
+        NoteLibrary.shared.refreshList { [weak self] entries in
+            guard let self else { return }
+            self.entries = entries
+            if self.isViewLoaded { self.tableView.reloadData() }
+        }
     }
 
     private func create(blank: Bool) {
-        do {
-            let url: URL
-            if blank {
-                url = try NoteLibrary.shared.createBlank(title: "白紙ノート")
-            } else {
-                guard let pdf = NoteLibrary.bundledPDF else { return }
-                url = try NoteLibrary.shared.create(title: "テストPDF", pdf: pdf)
+        if blank {
+            NoteLibrary.shared.createBlank(title: "白紙ノート") { [weak self] in self?.created($0) }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let pdf = NoteLibrary.bundledPDF else { return }
+            DispatchQueue.main.async {
+                NoteLibrary.shared.create(title: "テストPDF", pdf: pdf) { [weak self] in self?.created($0) }
             }
-            reload()
-            delegate?.library(self, open: url, newTab: true)
-        } catch {
-            alert("作成できませんでした", error.localizedDescription)
         }
     }
 
@@ -127,12 +136,15 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
         alert.addAction(UIAlertAction(title: "変更", style: .default) { [weak self, weak alert] _ in
             guard let self, let title = alert?.textFields?.first?.text, !title.isEmpty else { return }
-            do {
-                let url = try NoteLibrary.shared.rename(entry.url, to: title)
-                self.reload()
-                self.delegate?.library(self, didRename: url)
-            } catch {
-                self.alert("変更できませんでした", error.localizedDescription)
+            NoteLibrary.shared.rename(entry.url, to: title) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let url):
+                    self.reload()
+                    self.delegate?.library(self, didRename: url)
+                case .failure(let error):
+                    self.alert("変更できませんでした", error.localizedDescription)
+                }
             }
         })
         present(alert, animated: true)
@@ -145,12 +157,10 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         alert.addAction(UIAlertAction(title: "削除", style: .destructive) { [weak self] _ in
             guard let self else { return }
             self.delegate?.library(self, willDelete: entry.url)
-            do {
-                try NoteLibrary.shared.delete(entry.url)
-            } catch {
-                self.alert("削除できませんでした", error.localizedDescription)
+            NoteLibrary.shared.delete(entry.url) { [weak self] result in
+                if case .failure(let error) = result { self?.alert("削除できませんでした", error.localizedDescription) }
+                self?.reload()
             }
-            self.reload()
         })
         present(alert, animated: true)
     }
@@ -168,7 +178,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         content.text = entry.title
         let date = DateFormatter.localizedString(from: entry.modified, dateStyle: .medium, timeStyle: .short)
         content.secondaryText = "\(entry.pageCount)ページ ・ \(date)"
-        content.image = UIImage(contentsOfFile: entry.thumbnailURL.path) ?? UIImage(systemName: "doc")
+        content.image = entry.thumbnail ?? UIImage(systemName: "doc")
         content.imageProperties.maximumSize = CGSize(width: 60, height: 84)
         content.imageProperties.reservedLayoutSize = CGSize(width: 60, height: 84)
         cell.contentConfiguration = content
@@ -209,11 +219,14 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
                 },
                 UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { _ in self.rename(entry) },
                 UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                    let cell = self.tableView.cellForRow(at: indexPath)
-                    do {
-                        self.delegate?.library(self, share: try NoteLibrary.shared.exportArchive(entry.url), from: cell)
-                    } catch {
-                        self.alert("書き出せませんでした", error.localizedDescription)
+                    NoteLibrary.shared.exportArchive(entry.url) { [weak self] result in
+                        guard let self else { return }
+                        switch result {
+                        case .success(let file):
+                            self.delegate?.library(self, share: file, from: self.tableView.cellForRow(at: indexPath))
+                        case .failure(let error):
+                            self.alert("書き出せませんでした", error.localizedDescription)
+                        }
                     }
                 },
                 UIAction(title: "削除", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self.delete(entry) },
