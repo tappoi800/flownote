@@ -256,6 +256,7 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
             }
         }
         commands.commit()
+        RenderStats.presented()
     }
 }
 
