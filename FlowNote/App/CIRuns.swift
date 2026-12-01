@@ -25,7 +25,8 @@ import UIKit
 extension RootViewController {
     static let timingNotes = ["計測ノートA", "計測ノートB", "計測ノートC"]
 
-    var ciDocuments: URL { NoteLibrary.shared.root }
+    /// The app's Documents folder (where CI looks), whatever folder the library is using.
+    var ciDocuments: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
     func finishCIRun() {
         let token = UserDefaults.standard.string(forKey: "FlowNoteRunToken") ?? "done"
@@ -67,7 +68,9 @@ extension RootViewController {
         }
         var results: [[String: Any]] = []
         func record(_ kind: String, _ seconds: Double) {
-            results.append(["category": kind, "seconds": seconds, "run": mode])
+            // Where the time went (stages of the open just measured), for slow ones.
+            let stages = OpenTimings.snapshot.mapValues { ($0 * 1000).rounded() }
+            results.append(["category": kind, "seconds": seconds, "run": mode, "stagesMs": stages])
         }
         // The library is on screen for a moment first (the launch warm-up runs meanwhile).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -101,8 +104,10 @@ extension RootViewController {
 
     /// Opens a note and reports the time until its first frame is drawn.
     private func timeOpen(_ url: URL, newTab: Bool = false, done: @escaping (Double) -> Void) {
+        OpenTimings.reset()
         let start = CACurrentMediaTime()
         openNote(at: url, newTab: newTab) {
+            OpenTimings.record("9 open: note handed to the tab", CACurrentMediaTime() - start)
             self.whenFirstFrameDrawn { done(CACurrentMediaTime() - start) }
         }
     }
@@ -269,6 +274,179 @@ extension RootViewController {
                 }
             }
         }
+    }
+
+    // MARK: - Sync: writing while another device's changes come in
+
+    /// `-FlowNoteSyncTiming YES -FlowNoteFrameLog YES`: a note in a shared folder (as in iCloud
+    /// Drive) is open and written in with the Pencil (1.2 s of strokes, then 0.8 s rest, 5 times).
+    /// Meanwhile "another device" (a background queue, mark "bbbb") changes the note every 0.3 s
+    /// as iCloud would bring it in: a new page file and a new table of contents, written with file
+    /// coordination; every other change is on the page being written on. Recorded: the main
+    /// thread's dropped frames over the whole time (and the frame log), how many changes were put
+    /// in, and, from storage at the end, whether every stroke of both sides is in the note.
+    /// Results in Documents/sync-timing.json.
+    /// CI: how far a run got (printed by CI when a run does not finish).
+    func ciStep(_ text: String) {
+        let file = ciDocuments.appendingPathComponent("ci-progress.txt")
+        let line = Data("\(String(format: "%.2f", CACurrentMediaTime())) \(text)\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(line)
+            try? handle.close()
+        } else {
+            try? line.write(to: file)
+        }
+    }
+
+    func runSyncTiming() {
+        try? FileManager.default.removeItem(at: ciDocuments.appendingPathComponent("ci-progress.txt"))
+        ciStep("start")
+        let folder = ciDocuments.appendingPathComponent("SyncCI")
+        try? FileManager.default.removeItem(at: folder)
+        var policy = StoragePolicy()
+        policy.device = "aaaa"
+        policy.shared = true
+        NoteLibrary.shared.use(root: folder, trash: ciDocuments.appendingPathComponent("SyncCI-deleted"), policy: policy)
+        FrameLog.shared.clear()
+        NoteDocument.saveQueue.async {
+            guard let url = try? NoteLibrary.shared.createBlank(title: "同期計測", pages: 6) else {
+                return DispatchQueue.main.async { self.finishCIRun() }
+            }
+            DispatchQueue.main.async {
+                self.ciStep("created")
+                self.openNote(at: url) {
+                    self.ciStep("opened")
+                    self.whenFirstFrameDrawn {
+                        self.ciStep("first frame")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.syncSessions(url) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncSessions(_ url: URL) {
+        guard let editor = ciEditor else { return finishCIRun() }
+        let other = DispatchQueue(label: "ci.other-device")
+        var otherWrites: [Float] = []
+        var running = true
+        // Another device's change every 0.3 s.
+        func otherDevice(_ k: Int) {
+            guard running else { return }
+            other.async {
+                let marker = Float(1000 + k)
+                if Self.writeAsOtherDevice(url, page: k % 2 == 0 ? 4 : 0, marker: marker) {
+                    DispatchQueue.main.async { otherWrites.append(marker) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { otherDevice(k + 1) }
+            }
+        }
+        let recorder = FrameRecorder()
+        recorder.start()
+        recorder.mark()
+        RenderStats.start()
+        otherDevice(0)
+        var session = 0
+        var written = 0
+        func write() {
+            guard session < 5 else { return finish() }
+            ciStep("session \(session), other device wrote \(otherWrites.count)")
+            FrameLog.shared.begin("同期を受けながら書く")
+            var frame = 0
+            let origin = CGPoint(x: editor.view.bounds.midX - 300, y: 140 + CGFloat(session) * 40)
+            DisplayLinkLoop { done in
+                let stroke = frame / 18, inStroke = frame % 18
+                let base = CGPoint(x: origin.x + CGFloat(stroke % 4) * 150, y: origin.y)
+                func point(_ t: CGFloat) -> PencilStrokeRecognizer.Sample {
+                    .init(location: CGPoint(x: base.x + t * 6, y: base.y + sin(t * 0.7) * 10), time: CACurrentMediaTime())
+                }
+                let t = CGFloat(inStroke * 2)
+                if inStroke == 0 { editor.handle(.down, [point(0)]) }
+                if inStroke == 17 {
+                    editor.handle(.up, [point(t)])
+                    written += 1
+                } else {
+                    editor.handle(.move, [point(t + 1), point(t + 2)])
+                }
+                frame += 1
+                done = frame >= 72
+            }.start()
+            session += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { write() }
+        }
+        func finish() {
+            running = false
+            // The last changes go in (no one writes now), then everything is saved.
+            ciStep("finishing")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.ciStep("last changes")
+                editor.note.storageChanged()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    var row = recorder.stop()
+                    _ = RenderStats.stop()
+                    editor.syncToNote()
+                    self.ciStep("saving")
+                    // Saved for good: a save may stop once to put a late change in first.
+                    func saved(_ tries: Int, then: @escaping () -> Void) {
+                        editor.note.save {
+                            if editor.note.hasUnsavedChanges, tries > 0 {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { saved(tries - 1, then: then) }
+                            } else {
+                                then()
+                            }
+                        }
+                    }
+                    saved(20) {
+                        self.ciStep("saved")
+                        NoteDocument.saveQueue.async {
+                            let note = try? NoteDocument(url: url)
+                            let strokes = note.map { n in (0..<n.pageCount).flatMap { n.ink($0) } } ?? []
+                            DispatchQueue.main.async {
+                                let markers = Set(strokes.compactMap { $0.p.count == 4 ? $0.p[1] : nil })
+                                row["otherWrites"] = otherWrites.count
+                                row["otherMissing"] = otherWrites.filter { !markers.contains($0) }.count
+                                row["ownWritten"] = written
+                                row["ownStored"] = strokes.filter { $0.p.count > 4 }.count
+                                row["pages"] = note?.pageCount ?? 0
+                                if let data = try? JSONSerialization.data(withJSONObject: row, options: [.prettyPrinted, .sortedKeys]) {
+                                    try? data.write(to: self.ciDocuments.appendingPathComponent("sync-timing.json"))
+                                }
+                                try? FileManager.default.removeItem(at: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                                try? FileManager.default.copyItem(at: FrameLog.shared.flushedFileURL(),
+                                                                  to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                                self.finishCIRun()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        write()
+    }
+
+    /// Another device's change as iCloud brings it in: one stroke (a marker in y) added to a page,
+    /// in a new page file of its own, and the table of contents replaced, both coordinated.
+    private static func writeAsOtherDevice(_ url: URL, page index: Int, marker: Float) -> Bool {
+        var ok = false
+        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil) { url in
+            guard var toc = try? NoteFileStore.readTOC(at: url), toc.pages.indices.contains(index) else { return }
+            var page = toc.pages[index]
+            let existing = page.ink.flatMap { try? NoteFileStore.readInk(at: url, file: $0) } ?? []
+            let revision = (page.ink.flatMap(NoteFormat.parsePageFile)?.revision ?? 0) + 1
+            let file = NoteFormat.pageInkFile(page: page.id, revision: revision, device: "bbbb")
+            let strokes = existing + [PageStroke(p: [20, marker, 300, marker], w: 2, c: [1, 0, 0])]
+            guard let data = try? NoteFormat.encoder().encode(PageInkFile(strokes: strokes)) else { return }
+            try? NoteFileStore.atomicWrite(data, to: url.appendingPathComponent(file))
+            page.history = [page.inkMark] + (page.history ?? [])
+            page.ink = file
+            toc.pages[index] = page
+            toc.modified = Date()
+            if let tocData = try? NoteFormat.encoder().encode(toc) {
+                ok = (try? NoteFileStore.atomicWrite(tocData, to: url.appendingPathComponent(NoteFormat.tocFile))) != nil
+            }
+        }
+        return ok
     }
 
     // MARK: - Search: taking text out of PDFs, search speed, and nothing running meanwhile

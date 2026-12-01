@@ -189,7 +189,35 @@ jobs:
               if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
               sleep 1
             done
-            echo "::error::CI run '$*' did not finish"; exit 1
+            echo "::error::CI run '$*' did not finish"
+            cat "$DATA/Documents/ci-progress.txt" 2>/dev/null || true
+            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
+              echo "FlowNote is still running (stuck): every thread's calls"
+              sample "$PID" 2 -mayDie -file /tmp/flownote-sample.txt >/dev/null 2>&1 || true
+              # Each thread's deepest calls (the call graph, trimmed to what fits).
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/flownote-sample.txt | cut -c1-200 | head -400 || true
+            else
+              echo "FlowNote is not running (crashed?)"
+            fi
+            xcrun simctl spawn "$UDID" log show --last 4m --style compact --predicate 'process == "FlowNote"' 2>/dev/null | tail -60 || true
+            ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i flownote | tail -3 || true
+            # The crash report (every thread at the crash) goes with the screenshots.
+            cp ~/Library/Logs/DiagnosticReports/FlowNote*.ips shots/ 2>/dev/null || true
+            for f in ~/Library/Logs/DiagnosticReports/FlowNote*.ips; do
+              [ -f "$f" ] || continue
+              python3 - "$f" <<'PY' || true
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text[text.index("\n") + 1:])
+          print("CRASH:", body.get("exception"), "thread", body.get("faultingThread"))
+          for i, t in enumerate(body.get("threads", [])):
+              frames = [f"{body['usedImages'][f['imageIndex']].get('name', '?')} {f.get('symbol', '?')}" for f in t.get("frames", [])[:14]]
+              if i == body.get("faultingThread") or any("FlowNote" in f for f in frames):
+                  print(f"-- thread {i} {t.get('name', '')} {t.get('queue', '')}")
+                  for f in frames: print("   ", f)
+          PY
+            done
+            exit 1
           }
           # Three 100-page notes; each opened for the first time in a fresh app run; then the
           # app quit and started again three times, opening a note opened before. Every run
@@ -212,6 +240,9 @@ jobs:
               ok = bool(xs) and avg <= limit
               print(f"OPEN SPEED {cat} ({names[cat]}): n={len(xs)} avg={avg:.3f}s min={min(xs or [0]):.3f}s max={max(xs or [0]):.3f}s limit={limit}s -> {'OK' if ok else 'NG'}")
               failed |= not ok
+          for r in sorted(rows, key=lambda r: -r["seconds"])[:3]:
+              if r["seconds"] > 1.0:
+                  print(f"OPEN SPEED slow {r['category']} {r['seconds']:.2f}s stages (ms): {r.get('stagesMs')}")
           if failed:
               raise SystemExit("::error::Opening notes is too slow")
           PY
@@ -278,6 +309,29 @@ jobs:
               print("SEARCH frames: no frame log")
           if not r["madeAtImport"] or not r["complete"] or r["firstSearchHits"] < 1 or r["busyFramesWhileUsing"] > 0:
               raise SystemExit("::error::Search: text not taken out at import / first search, or work ran while in use")
+          PY
+
+          # Sync: writing in a note while "another device" changes it every 0.3 s (as iCloud
+          # brings changes in): the main thread must not stall, and no stroke of either side may go.
+          run_app sync -FlowNoteSyncTiming YES -FlowNoteFrameLog YES
+          cp "$DATA/Documents/sync-timing.json" shots/sync-timing.json
+          cp "$DATA/Documents/frame-log.txt" shots/sync-frame-log.txt || true
+          python3 - <<'PY'
+          import json, re
+          r = json.load(open("shots/sync-timing.json"))
+          print(f"SYNC: main dropped {r['afterDropped']} longest {r['afterLongestMs']:.0f}ms | other device wrote {r['otherWrites']}, "
+                f"missing {r['otherMissing']} | own strokes written {r['ownWritten']}, stored {r['ownStored']} | pages {r['pages']}")
+          try:
+              log = open("shots/sync-frame-log.txt", encoding="utf-8").read()
+              for name, summary in re.findall(r"=== (\S+) .*?===\n(後: [^\n]*)", log):
+                  print(f"SYNC frames {name}: {summary}")
+              print("SYNC merges put in:", log.count("ほかの端末の変更を反映"))
+          except FileNotFoundError:
+              print("SYNC frames: no frame log")
+          if r["otherWrites"] < 5 or r["otherMissing"] > 0 or r["ownStored"] < r["ownWritten"]:
+              raise SystemExit("::error::Sync: a stroke was lost")
+          if r["afterLongestMs"] > 150:
+              raise SystemExit("::error::Sync: the main thread stalled while changes came in")
           PY
 
           # .flownotez: unpacked with the usual tools, every file must match the package.

@@ -31,6 +31,9 @@ enum NoteFileStore {
     /// Tests only: the next save throws after this many files were written (a crash mid-save).
     static var faultAfterWrites: Int?
 
+    /// Tests: every save in a shared folder stops as if another device's version had arrived.
+    static var stopEverySharedSaveForTesting = false
+
     /// Shared folders: own old page files are kept this long after they were written.
     static let sharedPageGrace: TimeInterval = 86_400
 
@@ -124,6 +127,13 @@ enum NoteFileStore {
             }
         }
         try coordinatedWrite(package, presenter: presenter) { url in
+            // Shared folder: another device's table of contents may have arrived since this one
+            // last read it. Then nothing is written: the caller puts the two together first.
+            if policy.shared, let base,
+               let onStorage = try? readTOC(at: url), onStorage != base, onStorage != snapshot.toc {
+                throw NoteFileError.changedOnStorage
+            }
+            if policy.shared, stopEverySharedSaveForTesting { throw NoteFileError.changedOnStorage }
             for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
                 try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
             }
@@ -339,5 +349,95 @@ enum NoteFileStore {
         }
         if let coordinationError { throw coordinationError }
         try result!.get()
+    }
+}
+
+// MARK: - Versions iCloud kept apart
+
+extension NoteFileStore {
+    /// A file two devices wrote at the same time (the cover): the newest version is kept, the
+    /// others are marked resolved and removed. Coordinated; off the main thread.
+    static func keepNewestVersion(of url: URL) {
+        let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []
+        guard !conflicts.isEmpty else { return }
+        let current = NSFileVersion.currentVersionOfItem(at: url)
+        let newest = conflicts.max { ($0.modificationDate ?? .distantPast) < ($1.modificationDate ?? .distantPast) }
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: nil) { url in
+            if let newest, (newest.modificationDate ?? .distantPast) > (current?.modificationDate ?? .distantPast) {
+                _ = try? newest.replaceItem(at: url)
+            }
+            for version in conflicts { version.isResolved = true }
+            try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+        }
+    }
+
+    /// Versions of the table of contents that were put together into the current one.
+    static func markResolved(_ versions: [NSFileVersion], of url: URL) {
+        guard !versions.isEmpty else { return }
+        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil) { url in
+            for version in versions { version.isResolved = true }
+            try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+        }
+    }
+}
+
+/// Changes a save in a shared folder keeps on this device first (Application Support/Unsaved
+/// Changes, outside the note), until a save that has them gets through: so a save that keeps
+/// stopping (another device's version arriving first), the app closing or a crash never loses
+/// what was written. Put back when the note opens next.
+struct UnsavedChanges: Codable {
+    var id: UUID
+    /// The install that made them (each keeps its own file).
+    var device: String
+    /// The note's table of contents on storage when these changes were made.
+    var base: NoteTOC
+    /// This device's table of contents (pages in order, with the changed ones).
+    var toc: NoteTOC
+    /// The changed pages' strokes, by page id.
+    var pages: [UUID: [PageStroke]]
+    var kept: Date
+
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Unsaved Changes")
+    }
+
+    private static func file(_ id: UUID, _ device: String) -> URL {
+        folder.appendingPathComponent("\(id.uuidString)-\(device).json")
+    }
+
+    static func read(_ id: UUID, device: String = NoteFormat.deviceTag) -> UnsavedChanges? {
+        (try? Data(contentsOf: file(id, device))).flatMap { try? JSONDecoder().decode(UnsavedChanges.self, from: $0) }
+    }
+
+    /// Off the main thread (the save queue).
+    static func write(_ changes: UnsavedChanges) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(changes) {
+            try? NoteFileStore.atomicWrite(data, to: file(changes.id, changes.device))
+        }
+    }
+
+    static func remove(_ id: UUID, device: String = NoteFormat.deviceTag) {
+        try? FileManager.default.removeItem(at: file(id, device))
+    }
+}
+
+/// What this device last had in common with the others, per note (kept on the device, outside
+/// the note: Application Support/Sync Base). Used as the starting point when two devices changed
+/// a note apart (`NoteMerge`).
+enum SyncBase {
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sync Base")
+    }
+
+    static func read(_ id: UUID) -> NoteTOC? {
+        (try? Data(contentsOf: folder.appendingPathComponent("\(id.uuidString).json"))).flatMap { try? NoteTOC.decode($0) }
+    }
+
+    static func write(_ toc: NoteTOC) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? NoteFormat.encoder().encode(toc) {
+            try? NoteFileStore.atomicWrite(data, to: folder.appendingPathComponent("\(toc.id.uuidString).json"))
+        }
     }
 }

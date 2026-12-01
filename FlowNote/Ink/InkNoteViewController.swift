@@ -687,6 +687,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         flushEdits()
     }
 
+    /// When the Pencil last touched (changes from other devices wait until it has rested a moment).
+    private var lastPencilInput: CFTimeInterval = 0
+
+    func noteCanTakeChangesNow(_ note: NoteDocument) -> Bool {
+        !isBusy && CACurrentMediaTime() - lastPencilInput > 0.5
+    }
+
     func noteDidChangeStructure(_ note: NoteDocument) {
         guard layoutWidth > 0 else { return }
         let start = CACurrentMediaTime()
@@ -1254,6 +1261,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        lastPencilInput = CACurrentMediaTime()
         inkView.batch { handleInput(phase, samples) }
     }
 

@@ -13,7 +13,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 2 : 1 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : 3 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 3 : 3 }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         section == 1 ? "開発者向け" : nil
@@ -28,7 +28,17 @@ final class SettingsViewController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
         var content = cell.defaultContentConfiguration()
         cell.accessoryView = nil
-        if indexPath.section == 0 {
+        if indexPath.section == 0, indexPath.row == 1 {
+            content.text = "ノートの保存場所"
+            switch CloudStorage.shared.location?.isCloud {
+            case true?: content.secondaryText = CloudStorage.viewingOnly ? "iCloud Drive（この端末では見るだけ）" : "iCloud Drive の FlowNote フォルダ"
+            case false?: content.secondaryText = "このiPad内（iCloud Driveがオフ、またはサインインしていません）"
+            case nil: content.secondaryText = "確認中…"
+            }
+        } else if indexPath.section == 0, indexPath.row == 2 {
+            content.text = "「ダウンロードを保持」の設定方法"
+            content.textProperties.color = .systemBlue
+        } else if indexPath.section == 0 {
             let info = Bundle.main.infoDictionary
             content.text = "バージョン"
             content.secondaryText = "\(info?["CFBundleShortVersionString"] ?? "") (\(info?["CFBundleVersion"] ?? ""))"
@@ -53,8 +63,11 @@ final class SettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 0, indexPath.row == 2 {
+            return present(CloudStorage.keepDownloadedGuide(), animated: true)
+        }
         if indexPath.section == 0 {
-            guard !showDeveloper else { return }
+            guard indexPath.row == 0, !showDeveloper else { return }
             versionTaps += 1
             if versionTaps >= 5 {
                 showDeveloper = true
