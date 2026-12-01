@@ -36,8 +36,17 @@ final class PageListViewController: UITableViewController {
         var content = cell.defaultContentConfiguration()
         content.text = "\(i + 1)"
         content.secondaryText = "\(Int(page.width)) × \(Int(page.height))"
+        // Ink not in memory is read in the background; the row is drawn again when it is in.
+        let ink = note.cachedInk(i)
+        if ink == nil {
+            let id = page.id
+            note.loadInk(i) { [weak self] in
+                guard let self, let row = self.note.toc.pages.firstIndex(where: { $0.id == id }) else { return }
+                self.tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
+            }
+        }
         content.image = NoteThumbnail.image(page: page, paper: note.paper(i), pdf: note.pdfPage(i), fitPDF: note.fitsPDF(i),
-                                            ink: note.ink(i), unitWidth: note.toc.unitWidth, width: 80)
+                                            ink: ink ?? [], unitWidth: note.toc.unitWidth, width: 80)
         content.imageProperties.maximumSize = CGSize(width: 80, height: 113)
         cell.contentConfiguration = content
         return cell
@@ -61,8 +70,11 @@ final class PageListViewController: UITableViewController {
                             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         let i = indexPath.row
         let duplicate = UIContextualAction(style: .normal, title: "複製") { [weak self] _, _, done in
-            self?.note.duplicatePage(i)
-            self?.tableView.reloadData()
+            // Its ink is read first (in the background) if it is not in memory.
+            self?.note.loadInk(i) {
+                self?.note.duplicatePage(i)
+                self?.tableView.reloadData()
+            }
             done(true)
         }
         let delete = UIContextualAction(style: .destructive, title: "削除") { [weak self] _, _, done in
@@ -70,8 +82,11 @@ final class PageListViewController: UITableViewController {
             let alert = UIAlertController(title: "\(i + 1)ページ目を削除しますか？", message: "ページの削除は取り消せません。", preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
             alert.addAction(UIAlertAction(title: "削除", style: .destructive) { _ in
-                self.note.deletePage(i)
-                self.tableView.reloadData()
+                // Its ink (kept for undo) is read first, in the background, if it is not in memory.
+                self.note.loadInk(i) {
+                    self.note.deletePage(i)
+                    self.tableView.reloadData()
+                }
             })
             self.present(alert, animated: true)
             done(false)
@@ -131,22 +146,36 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
         return UISwipeActionsConfiguration(actions: [delete, rename])
     }
 
+    /// The picked files (copies in the app's inbox) are read in the background.
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        for url in urls {
-            let name = url.deletingPathExtension().lastPathComponent
-            do {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let files = urls.map { url -> (name: String, pdf: Data?, image: UIImage?) in
+                let name = url.deletingPathExtension().lastPathComponent
                 if UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true {
-                    try TemplateLibrary.shared.importPDF(Data(contentsOf: url), name: name)
-                } else if let image = UIImage(contentsOfFile: url.path) {
-                    try TemplateLibrary.shared.importImage(image, name: name)
+                    return (name, try? Data(contentsOf: url), nil)
                 }
-            } catch {
-                let alert = UIAlertController(title: "追加できませんでした", message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                present(alert, animated: true)
+                return (name, nil, UIImage(contentsOfFile: url.path)?.preparingForDisplay())
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for file in files {
+                    do {
+                        if let pdf = file.pdf {
+                            try TemplateLibrary.shared.importPDF(pdf, name: file.name)
+                        } else if let image = file.image {
+                            try TemplateLibrary.shared.importImage(image, name: file.name)
+                        } else {
+                            throw NoteFileError.io("読めません")
+                        }
+                    } catch {
+                        let alert = UIAlertController(title: "追加できませんでした", message: error.localizedDescription, preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: "OK", style: .default))
+                        self.present(alert, animated: true)
+                    }
+                }
+                self.tableView.reloadData()
             }
         }
-        tableView.reloadData()
     }
 }
 
@@ -162,8 +191,10 @@ final class TrashViewController: UITableViewController {
     }
 
     private func reload() {
-        entries = NoteLibrary.shared.trashed()
-        tableView.reloadData()
+        NoteLibrary.shared.trashed { [weak self] entries in
+            self?.entries = entries
+            self?.tableView.reloadData()
+        }
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { entries.count }
@@ -183,16 +214,14 @@ final class TrashViewController: UITableViewController {
                             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         let entry = entries[indexPath.row]
         let restore = UIContextualAction(style: .normal, title: "元に戻す") { [weak self] _, _, done in
-            _ = try? NoteLibrary.shared.restore(entry)
-            self?.reload()
+            NoteLibrary.shared.restore(entry) { _ in self?.reload() }
             done(true)
         }
         let delete = UIContextualAction(style: .destructive, title: "完全に削除") { [weak self] _, _, done in
             let alert = UIAlertController(title: "「\(entry.title)」を完全に削除しますか？", message: "元に戻せません。", preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
             alert.addAction(UIAlertAction(title: "完全に削除", style: .destructive) { _ in
-                try? NoteLibrary.shared.deleteForever(entry)
-                self?.reload()
+                NoteLibrary.shared.deleteForever(entry) { _ in self?.reload() }
             })
             self?.present(alert, animated: true)
             done(false)

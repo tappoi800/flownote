@@ -81,28 +81,63 @@ final class NoteDocument: NSObject {
     /// The cover file is known to be on disk (no need to look on the main thread at each save).
     private var thumbnailOnDisk = false
 
+    /// Everything opening a note reads from storage, read off the main thread (`prepare`).
+    struct Opening {
+        let url: URL
+        let toc: NoteTOC
+        /// The file is an older format version (written back in the new form by the next save).
+        let needsUpgrade: Bool
+        /// The note's PDFs, opened (and their page lists read) in the background.
+        let pdfs: [UUID: CGPDFDocument]
+    }
+
+    /// Reads what opening the note needs. Off the main thread only (it reads files and may wait
+    /// for file coordination); runs on `saveQueue`, so it comes after any save in progress.
+    static func prepare(_ url: URL) throws -> Opening {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let toc = try OpenTimings.measure("1 open: coordinated table-of-contents read") {
+            try NoteFileStore.readTOCForOpening(at: url)
+        }
+        // PDFs this table of contents uses again come back from `unused/` before anything reads them.
+        _ = NoteFileStore.restoreReferenced(in: url, toc: toc)
+        var needsUpgrade = false
+        if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
+           let header = try? JSONDecoder().decode(VersionHeader.self, from: data) {
+            needsUpgrade = header.formatVersion < NoteFormat.currentVersion
+        }
+        let pdfs = openPDFs(toc.attachments, in: url)
+        return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs)
+    }
+
+    /// Tests only (reads files on the calling thread).
     convenience init(url: URL) throws {
         try self.init(url: url, toc: NoteFileStore.readTOC(at: url))
     }
 
-    init(url: URL, toc: NoteTOC) throws {
-        self.url = url
-        self.toc = toc
-        // PDFs this table of contents uses again come back from `unused/` before anything reads them.
-        Self.saveQueue.sync { _ = NoteFileStore.restoreReferenced(in: url, toc: toc) }
-        id = toc.id
+    /// Tests only (reads files on the calling thread).
+    convenience init(url: URL, toc: NoteTOC) throws {
+        _ = NoteFileStore.restoreReferenced(in: url, toc: toc)
+        var needsUpgrade = false
+        if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
+           let header = try? JSONDecoder().decode(VersionHeader.self, from: data) {
+            needsUpgrade = header.formatVersion < NoteFormat.currentVersion
+        }
+        self.init(opening: Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: Self.openPDFs(toc.attachments, in: url)))
+    }
+
+    /// Sets the note up from what `prepare` read. Reads no files.
+    init(opening: Opening) {
+        url = opening.url
+        toc = opening.toc
+        id = opening.toc.id
+        pdfs = opening.pdfs
         super.init()
+        let toc = opening.toc, url = opening.url
         for page in toc.pages {
             revisions[page.id] = Self.revision(of: page.ink) ?? 0
         }
-        let setUpStart = CACurrentMediaTime()
-        defer { OpenTimings.record("2a note set-up: version check", CACurrentMediaTime() - setUpStart) }
         // A version 1 note was read as version 2: write it back in the new form.
-        if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
-           let header = try? JSONDecoder().decode(VersionHeader.self, from: data),
-           header.formatVersion < NoteFormat.currentVersion {
-            tocDirty = true
-        }
+        if opening.needsUpgrade { tocDirty = true }
         // Attachments and templates no page uses (kept for undo before the note was closed) go.
         pruneUnused()
         // Notes from version 1 have no hash on their attachments: computed in the background.
@@ -187,12 +222,10 @@ final class NoteDocument: NSObject {
     /// The PDF behind an attachment (opened once and kept).
     func pdf(_ attachment: UUID) -> CGPDFDocument? {
         if let pdf = pdfs[attachment] { return pdf }
-        var document: CGPDFDocument?
-        if let data = pendingAttachments[attachment], let provider = CGDataProvider(data: data as CFData) {
-            document = CGPDFDocument(provider)
-        } else if let entry = toc.attachments.first(where: { $0.id == attachment }) {
-            document = CGPDFDocument(url.appendingPathComponent(entry.file) as CFURL)
-        }
+        // Never read from storage here (main thread): the note's PDFs were opened in the
+        // background when it was opened; a new one is still in memory until it is saved.
+        guard let data = pendingAttachments[attachment], let provider = CGDataProvider(data: data as CFData),
+              let document = CGPDFDocument(provider) else { return nil }
         pdfs[attachment] = document
         return document
     }
@@ -302,6 +335,21 @@ final class NoteDocument: NSObject {
         }
         cache[page.id] = strokes
         return strokes
+    }
+
+    /// What a PDF export needs, taken now (main thread) so the PDF can be made elsewhere: ink in
+    /// memory is copied, the rest is named by its file.
+    func exportSource(pages: [Int]?) -> NoteExport.Source {
+        let indices = (pages ?? Array(0..<pageCount)).filter { $0 >= 0 && $0 < pageCount }
+        return NoteExport.Source(
+            package: url, unitWidth: toc.unitWidth,
+            widest: CGFloat(toc.pages.map(\.width).max() ?? 595), first: CGFloat(toc.pages.first?.width ?? 595),
+            pages: indices.map { index in
+                let page = toc.pages[index]
+                return NoteExport.Page(size: CGSize(width: page.width, height: page.height), paper: paper(index),
+                                       pdf: pdfPage(index), fitPDF: fitsPDF(index), ink: cache[page.id],
+                                       inkFile: cache[page.id] == nil ? page.ink : nil)
+            })
     }
 
     /// Drops cached ink of pages nobody shows (unsaved pages are kept until saved).
@@ -491,7 +539,9 @@ final class NoteDocument: NSObject {
         var def = template
         def.id = UUID()
         if let data = template.pdfData {
-            def.attachment = attach(pdf: data)
+            // Not looked for among the PDFs set aside (that would wait for the save queue): a
+            // second copy at worst, and the set-aside one goes after 7 days.
+            def.attachment = attach(pdf: data, lookInUnused: false)
             if let same = toc.templates.first(where: { $0.attachment == def.attachment && $0.page == def.page }) {
                 return same.id
             }
@@ -507,12 +557,13 @@ final class NoteDocument: NSObject {
     }
 
     /// Stores a PDF in the note once (the same PDF again gives the same attachment; one that was
-    /// set aside as unused within the last 7 days is taken back).
-    func attach(pdf data: Data) -> UUID {
+    /// set aside as unused within the last 7 days is taken back). Tests only: it waits for the
+    /// save queue (the app uses `insertPDF(_:pages:at:done:)`).
+    func attach(pdf data: Data, lookInUnused: Bool = true) -> UUID {
         let hash = Self.sha256(data)
         if let existing = toc.attachments.first(where: { $0.sha256 == hash }) { return existing.id }
         let base = url
-        if let restored = Self.saveQueue.sync(execute: { NoteFileStore.restoreUnused(sha256: hash, in: base) }) {
+        if lookInUnused, let restored = Self.saveQueue.sync(execute: { NoteFileStore.restoreUnused(sha256: hash, in: base) }) {
             toc.attachments.append(restored)
             touch()
             return restored.id
@@ -525,7 +576,49 @@ final class NoteDocument: NSObject {
         return id
     }
 
-    /// Inserts pages of a PDF (all, or the given 0-based page numbers) at `index`.
+    /// Inserts pages of a PDF (all, or the given 0-based page numbers) at `index`, without the
+    /// main thread waiting: the PDF is read and hashed, and looked for among the PDFs set aside
+    /// as unused, in the background; the pages go in on the main thread, then `done` runs.
+    func insertPDF(_ data: Data, pages numbers: [Int]? = nil, at index: Int, done: @escaping (Error?) -> Void) {
+        let known = Dictionary(toc.attachments.compactMap { entry in entry.sha256.map { ($0, entry.id) } }, uniquingKeysWith: { a, _ in a })
+        let base = url
+        Self.saveQueue.async(qos: .userInitiated) {
+            guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider), pdf.numberOfPages > 0 else {
+                return DispatchQueue.main.async { done(NoteFileError.io("PDFを読めません")) }
+            }
+            let wanted = (numbers ?? Array(0..<pdf.numberOfPages)).filter { $0 >= 0 && $0 < pdf.numberOfPages }
+            let sizes = wanted.compactMap { number in pdf.page(at: number + 1).map { (number, PageArt.pdfSize($0)) } }
+            let hash = Self.sha256(data)
+            let restored = known[hash] == nil ? NoteFileStore.restoreUnused(sha256: hash, in: base) : nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard !sizes.isEmpty else { return done(nil) }
+                let attachment: UUID
+                if let existing = self.toc.attachments.first(where: { $0.sha256 == hash }) {
+                    attachment = existing.id
+                } else if let restored, self.url == base {
+                    self.toc.attachments.append(restored)
+                    self.pdfs[restored.id] = pdf
+                    self.touch()
+                    attachment = restored.id
+                } else {
+                    attachment = UUID()
+                    self.toc.attachments.append(NoteAttachment(id: attachment, file: NoteFormat.attachmentFile(attachment), sha256: hash))
+                    self.pendingAttachments[attachment] = data
+                    self.touch()
+                    SearchIndexer.shared.extractAtImport(sha256: hash, data: data)
+                }
+                let pages = sizes.map { number, size in
+                    NotePage(id: UUID(), width: Double(size.width), height: Double(size.height),
+                             background: .pdf(attachment, page: number), ink: nil)
+                }
+                self.insertPages(pages, at: index)
+                done(nil)
+            }
+        }
+    }
+
+    /// Tests only: the same on the calling thread (it waits for the save queue).
     func insertPDF(_ data: Data, pages numbers: [Int]? = nil, at index: Int) throws {
         guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider), pdf.numberOfPages > 0 else {
             throw NoteFileError.io("PDFを読めません")
@@ -550,10 +643,29 @@ final class NoteDocument: NSObject {
         touch()
     }
 
-    /// The package moved (renamed); later saves go to the new place.
+    /// The package moved (renamed); later saves go to the new place. The PDFs are opened again
+    /// from there in the background (the ones open now are used until then).
     func moved(to newURL: URL) {
         url = newURL
-        pdfs.removeAll()
+        let attachments = toc.attachments
+        Self.saveQueue.async {
+            let pdfs = Self.openPDFs(attachments, in: newURL)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.url == newURL else { return }
+                self.pdfs.merge(pdfs) { _, new in new }
+            }
+        }
+    }
+
+    /// Opens the attachments' PDFs and reads their page lists. Off the main thread only.
+    static func openPDFs(_ attachments: [NoteAttachment], in package: URL) -> [UUID: CGPDFDocument] {
+        var pdfs: [UUID: CGPDFDocument] = [:]
+        for entry in attachments {
+            guard let pdf = CGPDFDocument(package.appendingPathComponent(entry.file) as CFURL) else { continue }
+            for number in stride(from: 1, through: pdf.numberOfPages, by: 1) { _ = pdf.page(at: number) }
+            pdfs[entry.id] = pdf
+        }
+        return pdfs
     }
 
     // MARK: - Saving
@@ -637,7 +749,10 @@ final class NoteDocument: NSObject {
             }
         }
         for (file, _) in snapshot.attachments {
-            if let entry = toc.attachments.first(where: { $0.file == file }) { pendingAttachments[entry.id] = nil }
+            if let entry = toc.attachments.first(where: { $0.file == file }) {
+                _ = pdf(entry.id)  // kept open from memory: never read again on the main thread
+                pendingAttachments[entry.id] = nil
+            }
         }
         if dirty.isEmpty { tocDirty = false }
     }
@@ -661,7 +776,10 @@ final class NoteDocument: NSObject {
             defer { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
             // Deleted meanwhile: do not bring the package back.
             guard FileManager.default.fileExists(atPath: target.appendingPathComponent(NoteFormat.tocFile).path) else {
-                DispatchQueue.main.async { self?.saveInFlight = false }
+                DispatchQueue.main.async {
+                    self?.saveInFlight = false
+                    self?.savedSoFar()
+                }
                 return
             }
             let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self) }
@@ -674,8 +792,28 @@ final class NoteDocument: NSObject {
                     self.saveAgain = false
                     self.save()
                 }
+                if !self.saveInFlight { self.savedSoFar() }
             }
         }
+    }
+
+    /// Saves now; `done` runs on the main thread once every change made so far has been written
+    /// (or the write failed: `lastSaveError`). The main thread never waits for it.
+    func save(then done: @escaping () -> Void) {
+        save()
+        if saveInFlight {
+            savedWaiters.append(done)
+        } else {
+            done()
+        }
+    }
+
+    private var savedWaiters: [() -> Void] = []
+
+    private func savedSoFar() {
+        let waiters = savedWaiters
+        savedWaiters.removeAll()
+        waiters.forEach { $0() }
     }
 
     /// Drops attachments and templates that no page uses (and no undo step can bring back).

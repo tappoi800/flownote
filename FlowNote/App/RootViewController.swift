@@ -39,6 +39,8 @@ final class RootViewController: UIViewController {
     private let tabBar = UIStackView()
     private var tabPanel: UIView!
     private let isDemo: Bool
+    /// The remembered tabs are being read back: nothing is remembered meanwhile.
+    private var restoringSession = false
     private var libraryObserver: NSObjectProtocol?
 
     init(sessionID: String) {
@@ -102,49 +104,101 @@ final class RootViewController: UIViewController {
 
     // MARK: - Tabs
 
-    /// Opens a note in a new tab (or selects the tab already showing it, unless `newTab`).
-    func openNote(at url: URL, newTab: Bool = false) {
-        do {
-            let note = try NoteLibrary.shared.open(url)
-            if !newTab, let index = tabNotes.firstIndex(where: { $0 === note }) {
-                NoteLibrary.shared.close(note)
-                select(index)
-                return
+    /// Opens a note in a new tab (or selects the tab already showing it, unless `newTab`). The
+    /// note is read in the background; `opened` runs once its tab is shown.
+    func openNote(at url: URL, newTab: Bool = false, opened: (() -> Void)? = nil) {
+        showLoading(true)
+        NoteLibrary.shared.open(url) { [weak self] result in
+            guard let self else { return }
+            self.showLoading(false)
+            switch result {
+            case .success(let note):
+                if !newTab, let index = self.tabNotes.firstIndex(where: { $0 === note }) {
+                    NoteLibrary.shared.close(note)
+                    self.select(index)
+                } else {
+                    self.tabs.append(Tab(noteID: note.id, state: nil))
+                    self.tabNotes.append(note)
+                    self.select(self.tabs.count - 1)
+                }
+                opened?()
+            case .failure(let error):
+                self.showError(error)
             }
-            tabs.append(Tab(noteID: note.id, state: nil))
-            tabNotes.append(note)
-            select(tabs.count - 1)
-        } catch {
-            showError(error)
         }
     }
 
     func openNote(id: UUID) {
-        guard let url = NoteLibrary.shared.url(of: id) else { return }
-        openNote(at: url, newTab: true)
+        if let url = NoteLibrary.shared.url(of: id) { return openNote(at: url, newTab: true) }
+        NoteLibrary.shared.refreshList { [weak self] _ in
+            guard let url = NoteLibrary.shared.url(of: id) else { return }
+            self?.openNote(at: url, newTab: true)
+        }
     }
 
     /// A note package tapped in the Files app: opened in place when it is in the library,
-    /// otherwise copied into the library first.
+    /// otherwise copied into the library first (in the background).
     func openFile(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            switch url.pathExtension.lowercased() {
-            case NoteFormat.archiveExtension:
-                openNote(at: try NoteLibrary.shared.importArchive(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent))
-            case "pdf":
-                receivePDF(try Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent)
-            default:
-                let library = NoteLibrary.shared.root.standardizedFileURL.path
-                if url.standardizedFileURL.deletingLastPathComponent().path == library {
-                    openNote(at: url)
-                } else {
-                    openNote(at: try NoteLibrary.shared.importNote(from: url))
+        switch url.pathExtension.lowercased() {
+        case "pdf":
+            let scoped = url.startAccessingSecurityScopedResource()
+            showLoading(true)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = Result { try Data(contentsOf: url) }
+                if scoped { url.stopAccessingSecurityScopedResource() }
+                DispatchQueue.main.async { [weak self] in
+                    self?.showLoading(false)
+                    switch data {
+                    case .success(let data): self?.receivePDF(data, name: url.deletingPathExtension().lastPathComponent)
+                    case .failure(let error): self?.showError(error)
+                    }
                 }
             }
-        } catch {
-            showError(error)
+        default:
+            let library = NoteLibrary.shared.root.standardizedFileURL.path
+            if url.pathExtension.lowercased() == NoteFormat.fileExtension,
+               url.standardizedFileURL.deletingLastPathComponent().path == library {
+                return openNote(at: url)
+            }
+            showLoading(true)
+            NoteLibrary.shared.importFile(url) { [weak self] result in
+                self?.showLoading(false)
+                switch result {
+                case .success(let imported): self?.openNote(at: imported)
+                case .failure(let error): self?.showError(error)
+                }
+            }
+        }
+    }
+
+    // MARK: - Waiting for the background
+
+    private var loadingCount = 0
+    private lazy var spinner: UIActivityIndicatorView = {
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.hidesWhenStopped = true
+        return spinner
+    }()
+
+    /// A spinner while something is read or written in the background (shown only if it takes
+    /// a moment; the screen keeps working meanwhile).
+    private func showLoading(_ on: Bool) {
+        loadingCount = max(loadingCount + (on ? 1 : -1), 0)
+        if loadingCount == 0 {
+            spinner.stopAnimating()
+            return
+        }
+        guard on, loadingCount == 1 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.loadingCount > 0 else { return }
+            if self.spinner.superview == nil {
+                self.view.addSubview(self.spinner)
+                NSLayoutConstraint.activate([self.spinner.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+                                             self.spinner.centerYAnchor.constraint(equalTo: self.view.centerYAnchor)])
+            }
+            self.view.bringSubviewToFront(self.spinner)
+            self.spinner.startAnimating()
         }
     }
 
@@ -168,10 +222,13 @@ final class RootViewController: UIViewController {
     }
 
     private func createNote(fromPDF data: Data, name: String) {
-        do {
-            openNote(at: try NoteLibrary.shared.create(title: name, pdf: data), newTab: true)
-        } catch {
-            showError(error)
+        showLoading(true)
+        NoteLibrary.shared.create(title: name, pdf: data) { [weak self] result in
+            self?.showLoading(false)
+            switch result {
+            case .success(let url): self?.openNote(at: url, newTab: true)
+            case .failure(let error): self?.showError(error)
+            }
         }
     }
 
@@ -187,11 +244,14 @@ final class RootViewController: UIViewController {
         for (title, index) in positions {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self, weak alert] _ in
                 let pages = Self.parsePages(alert?.textFields?.first?.text ?? "", count: pageCount)
-                do {
-                    try editor.note.insertPDF(data, pages: pages, at: index)
+                self?.showLoading(true)
+                editor.note.insertPDF(data, pages: pages, at: index) { error in
+                    self?.showLoading(false)
+                    if let error {
+                        self?.showError(error)
+                        return
+                    }
                     editor.showPage(index)
-                } catch {
-                    self?.showError(error)
                 }
             })
         }
@@ -235,10 +295,13 @@ final class RootViewController: UIViewController {
         })
         sheet.addAction(UIAlertAction(title: "ノート（.flownotez）", style: .default) { [weak self] _ in
             guard let self else { return }
-            do {
-                self.share(try NoteLibrary.shared.exportArchive(editor.note.url), from: nil)
-            } catch {
-                self.showError(error)
+            self.showLoading(true)
+            NoteLibrary.shared.exportArchive(editor.note.url) { [weak self] result in
+                self?.showLoading(false)
+                switch result {
+                case .success(let file): self?.share(file, from: nil)
+                case .failure(let error): self?.showError(error)
+                }
             }
         })
         sheet.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
@@ -255,15 +318,25 @@ final class RootViewController: UIViewController {
         for (title, width) in choices {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self else { return }
-                let data = NoteExport.pdf(editor.note, pages: pages, width: width)
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
-                let file = folder.appendingPathComponent("\(editor.note.title).pdf")
-                do {
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try data.write(to: file)
-                    self.share(file, from: nil)
-                } catch {
-                    self.showError(error)
+                editor.flushEdits()
+                self.showLoading(true)
+                let title = editor.note.title
+                NoteExport.pdf(editor.note, pages: pages, width: width) { data in
+                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
+                    let file = folder.appendingPathComponent("\(title).pdf")
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let written = Result {
+                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            try data.write(to: file)
+                        }
+                        DispatchQueue.main.async { [weak self] in
+                            self?.showLoading(false)
+                            switch written {
+                            case .success: self?.share(file, from: nil)
+                            case .failure(let error): self?.showError(error)
+                            }
+                        }
+                    }
                 }
             })
         }
@@ -439,26 +512,54 @@ final class RootViewController: UIViewController {
     // MARK: - Remembering tabs
 
     func saveSession() {
-        guard !isDemo else { return }
+        guard !isDemo, !restoringSession else { return }
         if let editor, let i = selected, i < tabs.count { tabs[i].state = editor.currentViewState() }
         if let data = try? JSONEncoder().encode(Session(tabs: tabs, selected: selected)) {
             UserDefaults.standard.set(data, forKey: sessionKey)
         }
     }
 
+    /// The tabs of the last run come back: the library is listed and the notes are read in the
+    /// background (the library shows meanwhile).
     private func restoreSession() {
         guard let data = UserDefaults.standard.data(forKey: sessionKey),
-              let session = try? JSONDecoder().decode(Session.self, from: data) else {
-            select(nil)
-            return
+              let session = try? JSONDecoder().decode(Session.self, from: data), !session.tabs.isEmpty else { return select(nil) }
+        restoringSession = true
+        select(nil)
+        showLoading(true)
+        NoteLibrary.shared.refreshList { [weak self] _ in
+            guard let self else { return }
+            var opened = [NoteDocument?](repeating: nil, count: session.tabs.count)
+            var remaining = session.tabs.count
+            func finished() {
+                remaining -= 1
+                guard remaining == 0 else { return }
+                self.showLoading(false)
+                self.restoringSession = false
+                // Tabs opened by hand meanwhile stay, after the remembered ones.
+                let restored = zip(session.tabs, opened).compactMap { tab, note in note.map { (tab, $0) } }
+                self.tabs = restored.map(\.0) + self.tabs
+                self.tabNotes = restored.map(\.1) + self.tabNotes
+                let wasShowingLibrary = self.selected == nil
+                if wasShowingLibrary, let index = session.selected, index < restored.count {
+                    self.select(index)
+                } else {
+                    if let s = self.selected { self.selected = s + restored.count }
+                    self.refresh()
+                    self.saveSession()
+                }
+            }
+            for (i, tab) in session.tabs.enumerated() {
+                guard let url = NoteLibrary.shared.url(of: tab.noteID) else {
+                    finished()
+                    continue
+                }
+                NoteLibrary.shared.open(url) { result in
+                    opened[i] = try? result.get()
+                    finished()
+                }
+            }
         }
-        for tab in session.tabs {
-            guard let url = NoteLibrary.shared.url(of: tab.noteID), let note = try? NoteLibrary.shared.open(url) else { continue }
-            tabs.append(tab)
-            tabNotes.append(note)
-        }
-        let index = session.selected.flatMap { $0 < tabs.count ? $0 : nil }
-        select(index)
     }
 
     // MARK: - CI
@@ -477,9 +578,24 @@ final class RootViewController: UIViewController {
 
 extension RootViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let pending = pendingInsert, let url = urls.first, let data = try? Data(contentsOf: url) else { return }
+        guard let pending = pendingInsert, let url = urls.first else { return }
         pendingInsert = nil
-        insertPDF(data, into: pending.editor, at: pending.index)
+        readInBackground(url) { [weak self] data in self?.insertPDF(data, into: pending.editor, at: pending.index) }
+    }
+
+    /// Reads a picked file (a copy in the app's inbox) off the main thread.
+    private func readInBackground(_ url: URL, then use: @escaping (Data) -> Void) {
+        showLoading(true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = Result { try Data(contentsOf: url) }
+            DispatchQueue.main.async { [weak self] in
+                self?.showLoading(false)
+                switch data {
+                case .success(let data): use(data)
+                case .failure(let error): self?.showError(error)
+                }
+            }
+        }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -489,16 +605,17 @@ extension RootViewController: UIDocumentPickerDelegate {
 
 extension RootViewController: LibraryViewControllerDelegate {
     func library(_ library: LibraryViewController, importPDFAsNewNote url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
-        createNote(fromPDF: data, name: url.deletingPathExtension().lastPathComponent)
+        readInBackground(url) { [weak self] data in
+            self?.createNote(fromPDF: data, name: url.deletingPathExtension().lastPathComponent)
+        }
     }
 
     func libraryOpensSearch(_ library: LibraryViewController) {
         let search = SearchViewController(scope: .library)
         search.onSelectNote = { [weak self] url, hits, index in
-            guard let self else { return }
-            self.openNote(at: url)
-            if let index, let editor = self.ciEditor { editor.showSearchHits(hits, current: index) }
+            self?.openNote(at: url) {
+                if let index, let editor = self?.ciEditor { editor.showSearchHits(hits, current: index) }
+            }
         }
         present(UINavigationController(rootViewController: search), animated: true)
     }
@@ -512,14 +629,14 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, openInNewWindow url: URL) {
-        guard let id = try? NoteFileStore.readTOC(at: url).id else { return }
+        guard let id = NoteLibrary.shared.id(of: url) else { return }
         let activity = NSUserActivity(activityType: Self.openNoteActivity)
         activity.userInfo = ["noteID": id.uuidString]
         UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: nil)
     }
 
     func library(_ library: LibraryViewController, willDelete url: URL) {
-        guard let id = try? NoteFileStore.readTOC(at: url).id else { return }
+        guard let id = NoteLibrary.shared.id(of: url) else { return }
         // Close every tab of the note in this window first.
         while let index = tabNotes.firstIndex(where: { $0.id == id }) { closeTab(index) }
         select(nil)
