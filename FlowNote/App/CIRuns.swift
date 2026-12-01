@@ -276,6 +276,99 @@ extension RootViewController {
         }
     }
 
+    // MARK: - Goodnotes import: a big file, while writing in another note
+
+    /// `-FlowNoteGoodnotesTiming YES -FlowNoteFrameLog YES`: a generated 120-page `.goodnotes`
+    /// (a 120-page lecture PDF, 40 lines on every page) is imported while the Pencil writes in
+    /// another note without a break. Recorded: the import time, the main thread's dropped frames
+    /// and longest frame while writing, and the imported note's pages and lines. Results in
+    /// Documents/goodnotes-timing.json.
+    func runGoodnotesTiming() {
+        let library = NoteLibrary.shared
+        for entry in library.list() where entry.title.hasPrefix("取り込み計測") || entry.title == "書きながら" { try? library.delete(entry.url) }
+        guard let url = try? library.createBlank(title: "書きながら", pages: 3) else { return finishCIRun() }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("取り込み計測.goodnotes")
+        DispatchQueue.global(qos: .utility).async {
+            let gn: CGFloat = 1091.35 / 595.28
+            let size = CGSize(width: 595.28, height: 841.89)
+            let lecture = GoodnotesTestFile.pdf(Array(repeating: size, count: 120))
+            let pages = (0..<120).map { page in
+                GoodnotesTestFile.Page(pdf: 0, pdfPage: page + 1, size: CGSize(width: size.width * gn, height: size.height * gn),
+                                       lines: (0..<40).map { i in
+                                           GoodnotesTestFile.Line(points: (0..<30).map { k in
+                                               CGPoint(x: 80 + CGFloat(k) * 25, y: 100 + CGFloat(i) * 35 + sin(CGFloat(k + page)) * 6)
+                                           }, width: 2)
+                                       })
+            }
+            try? GoodnotesTestFile.make(pdfs: [lecture], pages: pages).write(to: source)
+            DispatchQueue.main.async {
+                self.openNote(at: url) {
+                    self.whenFirstFrameDrawn {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.importWhileWriting(source) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func importWhileWriting(_ source: URL) {
+        guard let editor = ciEditor else { return finishCIRun() }
+        let recorder = FrameRecorder()
+        recorder.start()
+        recorder.mark()
+        FrameLog.shared.begin("取り込み中に書く")
+        var importing = true
+        var frame = 0
+        let origin = CGPoint(x: editor.view.bounds.midX - 300, y: 160)
+        DisplayLinkLoop { done in
+            let stroke = frame / 18, inStroke = frame % 18
+            let base = CGPoint(x: origin.x + CGFloat(stroke % 4) * 150, y: origin.y + CGFloat((stroke / 4) % 12) * 50)
+            func point(_ t: CGFloat) -> PencilStrokeRecognizer.Sample {
+                .init(location: CGPoint(x: base.x + t * 6, y: base.y + sin(t * 0.7) * 10), time: CACurrentMediaTime())
+            }
+            let t = CGFloat(inStroke * 2)
+            if inStroke == 0 { editor.handle(.down, [point(0)]) }
+            if inStroke == 17 { editor.handle(.up, [point(t)]) } else { editor.handle(.move, [point(t + 1), point(t + 2)]) }
+            frame += 1
+            if frame % 120 == 0 { FrameLog.shared.begin("取り込み中に書く") }
+            done = !importing && inStroke == 17
+        }.start()
+        let started = CACurrentMediaTime()
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: .flowNoteImportChanged, object: nil, queue: .main) { _ in
+            guard GoodnotesImporter.shared.state == nil else { return }
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            let seconds = CACurrentMediaTime() - started
+            importing = false
+            let outcomes = GoodnotesImporter.shared.takeOutcomes()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                var row = recorder.stop()
+                row["importSeconds"] = seconds
+                row["writtenFrames"] = frame
+                if case .imported(let url, let report)? = outcomes.first {
+                    row["pages"] = report.pages
+                    row["strokes"] = report.strokes
+                    row["note"] = url.lastPathComponent
+                } else {
+                    row["pages"] = 0
+                    if case .failed(_, let message)? = outcomes.first {
+                        row["error"] = message
+                    } else {
+                        row["error"] = "no outcome"
+                    }
+                }
+                if let data = try? JSONSerialization.data(withJSONObject: row, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: self.ciDocuments.appendingPathComponent("goodnotes-timing.json"))
+                }
+                try? FileManager.default.removeItem(at: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                try? FileManager.default.copyItem(at: FrameLog.shared.flushedFileURL(),
+                                                  to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                self.finishCIRun()
+            }
+        }
+        GoodnotesImporter.shared.importFiles([source])
+    }
+
     // MARK: - Sync: writing while another device's changes come in
 
     /// `-FlowNoteSyncTiming YES -FlowNoteFrameLog YES`: a note in a shared folder (as in iCloud
