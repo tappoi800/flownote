@@ -1,4 +1,6 @@
-import MetalKit
+import Metal
+import os
+import QuartzCore
 import simd
 import UIKit
 
@@ -30,120 +32,607 @@ struct QuadVertex {
 struct CanvasTransform: Equatable {
     var origin: CGPoint
     var scale: CGFloat
+
+    /// Between `a` (f = 0) and `b` (f = 1).
+    static func mix(_ a: CanvasTransform, _ b: CanvasTransform, _ f: CGFloat) -> CanvasTransform {
+        CanvasTransform(origin: CGPoint(x: a.origin.x + (b.origin.x - a.origin.x) * f, y: a.origin.y + (b.origin.y - a.origin.y) * f),
+                        scale: a.scale + (b.scale - a.scale) * f)
+    }
 }
 
-/// Draws one frame of the note with Metal: desk, white pages, PDF tiles, then ink.
-///
-/// PDF and ink are drawn in the same pass with the same transform, so they can never drift apart,
-/// whatever the scroll view is doing (pinching, decelerating, bouncing). Ink is rendered every
-/// frame at the current zoom and the screen's resolution; committed strokes stay in a GPU buffer
-/// and only the transform changes when zooming or scrolling. Only pages and strokes whose bounds
-/// intersect the visible area are drawn.
-final class NoteRenderer: NSObject, MTKViewDelegate {
-    let device: MTLDevice
-    let scene = InkScene()
-    let tiles: PDFTileCache
-    var layout: PDFLayout?
-    /// Supplies the transform for the frame being drawn (read from the scroll view's on-screen state).
-    var transformProvider: (() -> CanvasTransform)?
+/// A stroke as the render thread sees it: its own copy of the points, width and colour, taken on
+/// the main thread. The main thread can go on editing its `InkStroke` meanwhile; the render
+/// thread never reads it (`owner` only keeps its identity alive while the GPU copy exists).
+struct RenderStroke {
+    let owner: InkStroke
+    let points: [CGPoint]
+    let width: CGFloat
+    let color: SIMD3<Float>
+    let bounds: CGRect
 
-    private let queue: MTLCommandQueue
-    private let inkPipeline: MTLRenderPipelineState
-    private let tilePipeline: MTLRenderPipelineState
-    private let solidPipeline: MTLRenderPipelineState
-    private let sampler: MTLSamplerState
+    var id: ObjectIdentifier { ObjectIdentifier(owner) }
+
+    /// A committed stroke (with its bounds, for culling).
+    init(_ stroke: InkStroke) {
+        owner = stroke
+        points = stroke.points
+        width = stroke.width
+        color = stroke.color
+        bounds = stroke.bounds
+    }
+
+    /// The stroke being written, with the predicted points after it (no bounds needed).
+    init(live stroke: InkStroke, prediction: [CGPoint]) {
+        owner = stroke
+        points = prediction.isEmpty ? stroke.points : stroke.points + prediction
+        width = stroke.width
+        color = stroke.color
+        bounds = .null
+    }
+}
+
+struct RenderSelection {
+    var strokes: [RenderStroke]
+    var transform: CGAffineTransform
+    var version: Int
+}
+
+/// One scroll / zoom position and the display time it was computed for (the main display link's
+/// target time). The render thread draws the position for its own frame time from these.
+struct TransformSample {
+    var time: CFTimeInterval
+    var transform: CanvasTransform
+}
+
+/// Things the render thread must do in order (tiles follow the page layout).
+enum RenderCommand {
+    /// A new page layout; `pageMap` (old index -> new index) keeps tiles of pages that stay,
+    /// nil drops every tile (new width).
+    case layout(PDFLayout, pageMap: [Int: Int]?)
+    /// Draw these tiles before any other; `done` runs on the main thread once they are ready.
+    case prepare(region: CGRect, level: Int, done: () -> Void)
+    /// `done` runs on the main thread after the next frame with everything handed over so far.
+    case afterFrame(() -> Void)
+    /// The editor appeared (the display link runs) or went away (it stops).
+    case running(Bool)
+}
+
+/// Everything the render thread needs, as values. The main thread writes it under a lock it
+/// only ever *tries* (it never waits for the render thread); the render thread takes it.
+struct RenderState {
+    var generation = 0
+    var strokes: [RenderStroke] = []
+    var strokesVersion = -1
+    var editedStrokes = Set<ObjectIdentifier>()
+    var fullRebuild = false
+    var live: RenderStroke?
+    var selection: RenderSelection?
+    var samples: [TransformSample] = []
+    var viewSize = CGSize.zero
+    var screenScale: CGFloat = 2
+    var commands: [RenderCommand] = []
+}
+
+/// os_unfair_lock that the main thread can try without waiting.
+final class UnfairLock {
+    private let pointer: os_unfair_lock_t
+
+    init() {
+        pointer = .allocate(capacity: 1)
+        pointer.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        pointer.deinitialize(count: 1)
+        pointer.deallocate()
+    }
+
+    func lock() { os_unfair_lock_lock(pointer) }
+    func unlock() { os_unfair_lock_unlock(pointer) }
+    func tryLock() -> Bool { os_unfair_lock_trylock(pointer) }
+}
+
+/// The hand-over between the main thread and the render thread.
+final class RenderMailbox {
+    let lock = UnfairLock()
+    var state = RenderState()
+    /// Something new since the render thread last took the state.
+    var changed = false
+    /// The render thread's display link is paused (nothing to draw); the next change wakes it.
+    var paused = false
+}
+
+/// The view the note is drawn into: a CAMetalLayer, filled by the render thread.
+final class MetalCanvasView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+}
+
+/// The main thread's side of the renderer.
+///
+/// The note is drawn on its own thread (`RenderThread`), paced by a `CAMetalDisplayLink`: it
+/// hands out a drawable for each display frame, so getting one never stops anything, and a wait
+/// for the screen can only ever happen on the render thread. The main thread only receives pen
+/// and touch input, moves the views, and hands over what to draw (`publish`): strokes as value
+/// copies, the stroke being written, the scroll / zoom position with its display time, and the
+/// page layout. It never waits for the render thread: the hand-over lock is only tried, and a
+/// hand-over that finds it taken is done again a moment later.
+final class NoteRenderer {
+    let scene = InkScene()
+    let view: MetalCanvasView
+    private(set) var layout: PDFLayout?
+
+    private let mailbox = RenderMailbox()
+    private let core: RenderCore
+    private let thread: RenderThread
+
+    private var out = RenderState()
+    private var newCommands: [RenderCommand] = []
+    private var newSamples: [TransformSample] = []
+    private var newEdited = Set<ObjectIdentifier>()
+    private var newFullRebuild = false
+    private var contentChanged = true
+    private var lastSample: TransformSample?
+    private var sampleMoving = false
+    private var retryScheduled = false
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        view = MetalCanvasView()
+        let layer = view.metalLayer
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = true
+        layer.isOpaque = true
+        layer.maximumDrawableCount = 3
+        layer.presentsWithTransaction = false
+        view.isOpaque = true
+        view.backgroundColor = UIColor(red: CGFloat(RenderCore.deskColor.x), green: CGFloat(RenderCore.deskColor.y),
+                                       blue: CGFloat(RenderCore.deskColor.z), alpha: 1)
+        core = RenderCore(layer: layer, device: device, mailbox: mailbox)
+        thread = RenderThread(core: core)
+        thread.start()
+        scene.onChange = { [weak self] in self?.setNeedsRender() }
+    }
+
+    deinit {
+        thread.stop()
+    }
+
+    // MARK: Main thread API
+
+    /// A new page layout (pages inserted, moved or removed: `pageMap` keeps their tiles; nil:
+    /// new width, every tile drawn again).
+    func setLayout(_ layout: PDFLayout, pageMap: [Int: Int]?) {
+        self.layout = layout
+        newCommands.append(.layout(layout, pageMap: pageMap))
+        setNeedsRender()
+    }
+
+    /// Draws the tiles of `region` first; `done` (main thread) once they are ready.
+    func prepareTiles(region: CGRect, level: Int, done: @escaping () -> Void) {
+        newCommands.append(.prepare(region: region, level: level, done: done))
+        publish()
+    }
+
+    /// `done` (main thread) after the next frame showing everything handed over until now.
+    func afterNextFrame(_ done: @escaping () -> Void) {
+        newCommands.append(.afterFrame(done))
+        setNeedsRender()
+    }
+
+    /// The editor is on screen (frames are drawn) or not.
+    func setRunning(_ running: Bool) {
+        newCommands.append(.running(running))
+        setNeedsRender()
+    }
+
+    func setViewSize(_ size: CGSize, scale: CGFloat) {
+        guard out.viewSize != size || out.screenScale != scale else { return }
+        out.viewSize = size
+        out.screenScale = scale
+        setNeedsRender()
+    }
+
+    /// The scroll / zoom position for the display frame at `time` (main display link, every tick).
+    /// Handed over when it moved, and once more when it stops (so the render thread knows).
+    func setTransform(_ transform: CanvasTransform, at time: CFTimeInterval) {
+        let moved = lastSample?.transform != transform
+        guard moved || sampleMoving else { return }
+        sampleMoving = moved
+        let sample = TransformSample(time: time, transform: transform)
+        lastSample = sample
+        newSamples.append(sample)
+        publish()
+    }
+
+    /// The latest position handed over (overlays, tests).
+    var currentTransform: CanvasTransform? { lastSample?.transform }
+
+    /// Something to draw changed (ink, selection, layout).
+    func setNeedsRender() {
+        contentChanged = true
+        publish()
+    }
+
+    /// Hands what changed to the render thread. Never waits: if the render thread is taking the
+    /// state at this very moment, it is tried again on the next main-queue turn.
+    func publish() {
+        if contentChanged {
+            contentChanged = false
+            out.generation &+= 1
+            if scene.needsFullRebuild {
+                scene.needsFullRebuild = false
+                newFullRebuild = true
+            }
+            newEdited.formUnion(scene.takeEditedStrokes())
+            if scene.version != out.strokesVersion {
+                out.strokesVersion = scene.version
+                out.strokes = scene.strokes.map(RenderStroke.init)
+            }
+            out.live = scene.live.map { RenderStroke(live: $0, prediction: scene.prediction) }
+            if let selection = scene.selection {
+                if out.selection?.version != selection.version {
+                    out.selection = RenderSelection(strokes: selection.strokes.map(RenderStroke.init),
+                                                    transform: selection.transform, version: selection.version)
+                } else {
+                    out.selection?.transform = selection.transform
+                }
+            } else {
+                out.selection = nil
+            }
+        }
+        guard mailbox.lock.tryLock() else {
+            if !retryScheduled {
+                retryScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.retryScheduled = false
+                    self?.publish()
+                }
+            }
+            return
+        }
+        let shared = mailbox
+        shared.state.generation = out.generation
+        shared.state.strokes = out.strokes
+        shared.state.strokesVersion = out.strokesVersion
+        shared.state.live = out.live
+        shared.state.selection = out.selection
+        shared.state.viewSize = out.viewSize
+        shared.state.screenScale = out.screenScale
+        shared.state.editedStrokes.formUnion(newEdited)
+        shared.state.fullRebuild = shared.state.fullRebuild || newFullRebuild
+        shared.state.commands += newCommands
+        shared.state.samples += newSamples
+        if shared.state.samples.count > 8 { shared.state.samples.removeFirst(shared.state.samples.count - 8) }
+        shared.changed = true
+        let wake = shared.paused || !newCommands.isEmpty
+        shared.paused = false
+        shared.lock.unlock()
+        newEdited.removeAll()
+        newFullRebuild = false
+        newCommands.removeAll()
+        newSamples.removeAll()
+        if wake { thread.wake() }
+    }
+}
+
+/// The render thread: a run loop with the display link, the tile results and wake-ups.
+final class RenderThread: Thread {
+    private let core: RenderCore
+
+    init(core: RenderCore) {
+        self.core = core
+        super.init()
+        name = "FlowNote render"
+        qualityOfService = .userInteractive
+    }
+
+    override func main() {
+        let runLoop = RunLoop.current
+        runLoop.add(Port(), forMode: .default)  // keeps the run loop alive between frames
+        core.attach(to: self)
+        while !isCancelled {
+            _ = autoreleasepool { runLoop.run(mode: .default, before: .distantFuture) }
+        }
+        core.detach()
+    }
+
+    /// Runs `block` on the render thread soon (never waits).
+    func async(_ block: @escaping () -> Void) {
+        perform(#selector(run(_:)), on: self, with: BlockBox(block), waitUntilDone: false, modes: [RunLoop.Mode.default.rawValue])
+    }
+
+    @objc private func run(_ box: BlockBox) {
+        box.block()
+    }
+
+    /// Something was handed over: take it now (and resume the display link if it was paused).
+    func wake() {
+        async { [core] in core.wake() }
+    }
+
+    func stop() {
+        async { [weak self] in self?.cancel() }
+    }
+}
+
+final class BlockBox: NSObject {
+    let block: () -> Void
+    init(_ block: @escaping () -> Void) { self.block = block }
+}
+
+/// What the frame log learns about each render-thread frame.
+struct RenderFrameRecord {
+    var time: CFTimeInterval
+    /// Time since the previous display-link frame (ms); more than one display frame = a frame
+    /// the screen did not get.
+    var gap: Double
+    var drew: Bool
+    var cpu: Double
+    var tiles: Int
+}
+
+/// The render thread's frame records, read by the frame log on the main thread (with `tryLock`
+/// only: the main thread never waits for them).
+final class RenderLog {
+    static let shared = RenderLog()
+    private let lock = UnfairLock()
+    private var enabled = false
+    private var frames: [RenderFrameRecord] = []
+    private var gpu: [Double] = []
+
+    func setEnabled(_ on: Bool) {
+        lock.lock()
+        enabled = on
+        frames.removeAll()
+        gpu.removeAll()
+        lock.unlock()
+    }
+
+    var isEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    func add(_ record: RenderFrameRecord) {
+        lock.lock()
+        if enabled {
+            frames.append(record)
+            if frames.count > 600 { frames.removeFirst(frames.count - 600) }
+        }
+        lock.unlock()
+    }
+
+    func addGPU(_ ms: Double) {
+        lock.lock()
+        if enabled { gpu.append(ms) }
+        lock.unlock()
+    }
+
+    /// Main thread: what was recorded since the last call (nil when the lock is busy right now).
+    func take() -> (frames: [RenderFrameRecord], gpu: [Double])? {
+        guard lock.tryLock() else { return nil }
+        defer { lock.unlock() }
+        let result = (frames, gpu)
+        frames.removeAll(keepingCapacity: true)
+        gpu.removeAll(keepingCapacity: true)
+        return result
+    }
+}
+
+/// Everything that runs on the render thread: takes the hand-over, keeps the strokes in a GPU
+/// buffer and the PDF tiles, and draws one frame per display frame, within its deadline.
+final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
+    static let deskColor = SIMD4<Float>(0.898, 0.898, 0.918, 1)
+
+    private let layer: CAMetalLayer
+    private let device: MTLDevice
+    private let mailbox: RenderMailbox
+    private weak var thread: RenderThread?
+    private var resources: RendererResources?
     private let store: InkGPUStore
+    private let tiles: PDFTileCache
+
+    private var link: CAMetalDisplayLink?
+    private var running = false
+    private var layout: PDFLayout?
+    private var state = RenderState()
+    private var history: [TransformSample] = []
+    private var drawnGeneration = -1
+    private var drawnTransform: CanvasTransform?
+    private var needsDraw = true
+    private var idleFrames = 0
+    private var lastLinkTime: CFTimeInterval = 0
+    private var frameInterval: CFTimeInterval = 1.0 / 120
+    private var waitingForFrame: [() -> Void] = []
     private var selectionBuffer: MTLBuffer?
     private var selectionCount = 0
     private var selectionVersion = -1
-    private(set) var needsRender = true
-    /// Frame log: the last draw's wait for a drawable (ms), tiles drawn, and the GPU time of the
-    /// last finished frame (ms, written from Metal's completion thread).
-    private(set) var lastDrawableWait: Double = 0
-    private(set) var lastTileCount = 0
-    private let gpuLock = NSLock()
-    private var gpuTimes: [Double] = []
 
-    /// Frames handed to the screen that it has not shown yet (when each was handed over).
-    private var waitingToShow: [CFTimeInterval] = []
-
-    /// A drawable is free now, so drawing does not stop the main thread to wait for one.
-    ///
-    /// The layer has 3 drawables: one on screen and the frames waiting to be shown. When 2 are
-    /// waiting, asking for another blocks until the screen lets one go (8–16 ms). The main thread
-    /// then misses the next tick, its own screen update comes late, the screen lets go later
-    /// still, and frames alternate 8 / 17 ms for as long as it lasts (seen on device in builds
-    /// 29–31). Skipping that tick instead lets the queue drain; the frame waiting is shown anyway.
-    var canDrawWithoutWaiting: Bool {
-        gpuLock.lock()
-        defer { gpuLock.unlock() }
-        // A frame the screen never reports (view off screen...) stops counting after 0.1 s.
-        let now = CACurrentMediaTime()
-        waitingToShow.removeAll { now - $0 > 0.1 }
-        return waitingToShow.count < 2
-    }
-
-    /// GPU times (ms) of frames finished since the last call.
-    func takeGPUTimes() -> [Double] {
-        gpuLock.lock()
-        defer { gpuLock.unlock() }
-        let times = gpuTimes
-        gpuTimes.removeAll(keepingCapacity: true)
-        return times
-    }
-    private(set) var lastTransform: CanvasTransform?
-
-    static let deskColor = SIMD4<Float>(0.898, 0.898, 0.918, 1)
-
-    init?(view: MTKView) {
-        guard let shared = RendererResources.get(view.colorPixelFormat) else { return nil }
-        device = shared.device
-        queue = shared.queue
+    init(layer: CAMetalLayer, device: MTLDevice, mailbox: RenderMailbox) {
+        self.layer = layer
+        self.device = device
+        self.mailbox = mailbox
         store = InkGPUStore(device: device)
         tiles = PDFTileCache(device: device)
-        inkPipeline = shared.ink
-        tilePipeline = shared.tile
-        solidPipeline = shared.solid
-        sampler = shared.sampler
         super.init()
-
-        view.device = device
-        view.clearColor = MTLClearColor(red: Double(Self.deskColor.x), green: Double(Self.deskColor.y),
-                                        blue: Double(Self.deskColor.z), alpha: 1)
-        scene.onChange = { [weak self] in self?.needsRender = true }
-        tiles.onTileReady = { [weak self] in self?.needsRender = true }
     }
 
-    func setNeedsRender() {
-        needsRender = true
+    // MARK: Thread
+
+    func attach(to thread: RenderThread) {
+        self.thread = thread
+        resources = RendererResources.get(layer.pixelFormat)
+        tiles.deliver = { [weak thread] block in thread?.async(block) }
+        tiles.onTileReady = { [weak self] in
+            self?.needsDraw = true
+            self?.resume()
+        }
+        take()
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        needsRender = true
+    func detach() {
+        link?.invalidate()
+        link = nil
     }
 
-    func draw(in view: MTKView) {
-        needsRender = false
-        let waitStart = CACurrentMediaTime()
-        let pass = view.currentRenderPassDescriptor
-        lastDrawableWait = (CACurrentMediaTime() - waitStart) * 1000
-        guard let transform = transformProvider?(),
-              let pass,
-              let drawable = view.currentDrawable,
-              let commands = queue.makeCommandBuffer(),
-              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-        lastTransform = transform
+    /// Something was handed over.
+    func wake() {
+        take()
+        resume()
+    }
 
-        let screenScale = view.contentScaleFactor
-        let pixelsPerUnit = transform.scale * screenScale
+    private func resume() {
+        guard running else { return }
+        if link == nil {
+            let link = CAMetalDisplayLink(metalLayer: layer)
+            link.delegate = self
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.preferredFrameLatency = 1
+            link.add(to: .current, forMode: .default)
+            self.link = link
+            lastLinkTime = 0
+        }
+        if link?.isPaused == true {
+            link?.isPaused = false
+            lastLinkTime = 0
+        }
+        idleFrames = 0
+    }
+
+    // MARK: Hand-over
+
+    /// Takes what the main thread handed over and applies it (layout and tile commands first).
+    private func take() {
+        mailbox.lock.lock()
+        let taken = mailbox.state
+        mailbox.state.commands.removeAll()
+        mailbox.state.samples.removeAll()
+        mailbox.state.editedStrokes.removeAll()
+        mailbox.state.fullRebuild = false
+        mailbox.changed = false
+        mailbox.lock.unlock()
+
+        for command in taken.commands {
+            switch command {
+            case .layout(let layout, let pageMap):
+                self.layout = layout
+                if let pageMap { tiles.update(layout: layout, pageMap: pageMap) } else { tiles.reset(layout: layout) }
+            case .prepare(let region, let level, let done):
+                tiles.prepare(region: region, level: level) { DispatchQueue.main.async(execute: done) }
+            case .afterFrame(let done):
+                waitingForFrame.append(done)
+            case .running(let on):
+                running = on
+                if on {
+                    resume()
+                } else {
+                    link?.invalidate()
+                    link = nil
+                }
+            }
+        }
+        history += taken.samples
+        if history.count > 8 { history.removeFirst(history.count - 8) }
+        let edited = state.editedStrokes.union(taken.editedStrokes)
+        let rebuild = state.fullRebuild || taken.fullRebuild
+        state = taken
+        state.editedStrokes = edited
+        state.fullRebuild = rebuild
+    }
+
+    /// The scroll / zoom position for a frame displayed at `time`: between the two samples
+    /// around it (one display frame behind the newest, so there is always a pair to go between
+    /// and the motion is as even as the display, whatever the phase of the two display links).
+    private func transform(at time: CFTimeInterval) -> CanvasTransform? {
+        guard let last = history.last else { return nil }
+        let t = time - frameInterval
+        if t >= last.time { return last.transform }
+        for i in stride(from: history.count - 1, to: 0, by: -1) {
+            let a = history[i - 1], b = history[i]
+            if t >= a.time {
+                let span = b.time - a.time
+                return span > 0 ? CanvasTransform.mix(a.transform, b.transform, CGFloat((t - a.time) / span)) : b.transform
+            }
+        }
+        return history.first?.transform
+    }
+
+    // MARK: Frames
+
+    func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        let start = CACurrentMediaTime()
+        let gap = lastLinkTime > 0 ? (update.targetTimestamp - lastLinkTime) : 0
+        if gap > 0 { frameInterval = min(max(gap, 1.0 / 120), 1.0 / 60) * 0.2 + frameInterval * 0.8 }
+        lastLinkTime = update.targetTimestamp
+        take()
+        // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
+        let synced = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
+                                fullRebuild: state.fullRebuild, budget: 0.003)
+        if synced {
+            state.editedStrokes.removeAll()
+            state.fullRebuild = false
+        }
+        let transform = self.transform(at: update.targetTimestamp)
+        let changed = needsDraw || drawnGeneration != state.generation || drawnTransform != transform || store.hasPending
+        guard changed, let transform, layout != nil, state.viewSize.width > 0 else {
+            idleFrames += 1
+            RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: false, cpu: 0, tiles: 0))
+            if idleFrames > 30 { pauseIfIdle() }
+            return
+        }
+        idleFrames = 0
+        needsDraw = false
+        drawnGeneration = state.generation
+        drawnTransform = transform
+        let tileCount = encode(drawable: update.drawable, transform: transform)
+        RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: true,
+                                               cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount))
+        if !waitingForFrame.isEmpty, !store.hasPending {
+            let done = waitingForFrame
+            waitingForFrame.removeAll()
+            DispatchQueue.main.async { done.forEach { $0() } }
+        }
+    }
+
+    /// Nothing changed for a while: the display link stops until something is handed over.
+    private func pauseIfIdle() {
+        mailbox.lock.lock()
+        let idle = !mailbox.changed
+        if idle { mailbox.paused = true }
+        mailbox.lock.unlock()
+        if idle { link?.isPaused = true }
+    }
+
+    /// Encodes and presents one frame; returns the number of tiles drawn.
+    private func encode(drawable: CAMetalDrawable, transform: CanvasTransform) -> Int {
+        guard let resources, let layout else { return 0 }
+        let scale = state.screenScale
+        let size = CGSize(width: (state.viewSize.width * scale).rounded(), height: (state.viewSize.height * scale).rounded())
+        if layer.drawableSize != size { layer.drawableSize = size }  // takes effect from the next drawable
+        let texture = drawable.texture
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(Self.deskColor.x), green: Double(Self.deskColor.y),
+                                                            blue: Double(Self.deskColor.z), alpha: 1)
+        guard let commands = resources.queue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return 0 }
+
+        // The drawable may still have the old size for a frame after a resize.
+        let drawableScale = CGFloat(texture.width) / max(state.viewSize.width, 1)
+        let pixelsPerUnit = transform.scale * drawableScale
         var uniforms = RenderUniforms(
-            viewportPx: SIMD2(Float(view.drawableSize.width), Float(view.drawableSize.height)),
-            originPx: SIMD2(Float(transform.origin.x * screenScale), Float(transform.origin.y * screenScale)),
+            viewportPx: SIMD2(Float(texture.width), Float(texture.height)),
+            originPx: SIMD2(Float(transform.origin.x * drawableScale), Float(transform.origin.y * drawableScale)),
             scalePx: Float(pixelsPerUnit)
         )
 
         // Visible area in canvas units, and a larger area to prepare ahead.
-        let bounds = view.bounds
+        let bounds = CGRect(origin: .zero, size: state.viewSize)
         let visible = CGRect(x: (bounds.minX - transform.origin.x) / transform.scale,
                              y: (bounds.minY - transform.origin.y) / transform.scale,
                              width: bounds.width / transform.scale,
@@ -152,8 +641,8 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
 
         func quad(_ rect: CGRect, uv: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> [QuadVertex] {
             func px(_ x: CGFloat, _ y: CGFloat) -> SIMD2<Float> {
-                SIMD2(Float(x * pixelsPerUnit + transform.origin.x * screenScale),
-                      Float(y * pixelsPerUnit + transform.origin.y * screenScale))
+                SIMD2(Float(x * pixelsPerUnit + transform.origin.x * drawableScale),
+                      Float(y * pixelsPerUnit + transform.origin.y * drawableScale))
             }
             return [
                 QuadVertex(positionPx: px(rect.minX, rect.minY), uv: SIMD2(Float(uv.minX), Float(uv.minY))),
@@ -164,48 +653,43 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
         }
 
         // Pages: white paper, then the PDF tiles.
-        if let layout {
-            encoder.setRenderPipelineState(solidPipeline)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
-            var white = SIMD4<Float>(1, 1, 1, 1)
-            encoder.setFragmentBytes(&white, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-            for page in layout.pages where page.frame.intersects(visible) {
-                var vertices = quad(page.frame)
-                encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
-
-            let level = PDFTileCache.level(forPixelsPerUnit: pixelsPerUnit)
-            let drawList = tiles.tilesToDraw(visible: visible, prefetch: prefetch, level: level)
-            lastTileCount = drawList.count
-            encoder.setRenderPipelineState(tilePipeline)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
-            encoder.setFragmentSamplerState(sampler, index: 0)
-            for tile in drawList {
-                var vertices = quad(tile.rect, uv: tile.uv)
-                encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
-                encoder.setFragmentTexture(tile.texture, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
+        encoder.setRenderPipelineState(resources.solid)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+        var white = SIMD4<Float>(1, 1, 1, 1)
+        encoder.setFragmentBytes(&white, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        for page in layout.pages where page.frame.intersects(visible) {
+            var vertices = quad(page.frame)
+            encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
-        // Ink: committed strokes from the GPU buffer, then the stroke being written, same shader.
-        store.sync(with: scene)
-        encoder.setRenderPipelineState(inkPipeline)
+        let level = PDFTileCache.level(forPixelsPerUnit: pixelsPerUnit)
+        let drawList = tiles.tilesToDraw(visible: visible, prefetch: prefetch, level: level)
+        encoder.setRenderPipelineState(resources.tile)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+        encoder.setFragmentSamplerState(resources.sampler, index: 0)
+        for tile in drawList {
+            var vertices = quad(tile.rect, uv: tile.uv)
+            encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
+            encoder.setFragmentTexture(tile.texture, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        // Ink: committed strokes from the GPU buffer, then the selection, then the stroke being written.
+        encoder.setRenderPipelineState(resources.ink)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
         if let buffer = store.buffer {
             encoder.setVertexBuffer(buffer, offset: 0, index: 0)
             let stride = MemoryLayout<GPUSegment>.stride
             for range in store.ranges {
-                let margin = range.stroke.width
-                guard range.stroke.bounds.insetBy(dx: -margin, dy: -margin).intersects(visible) else { continue }
+                let margin = range.width
+                guard range.bounds.insetBy(dx: -margin, dy: -margin).intersects(visible) else { continue }
                 // Point the shader at this stroke's segments (works on every GPU, unlike baseInstance).
                 encoder.setVertexBufferOffset(range.start * stride, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: range.count)
             }
         }
-        // The lasso selection, with its move / scale / rotation applied by the shader.
-        if let selection = scene.selection {
+        if let selection = state.selection {
             if selection.version != selectionVersion {
                 selectionVersion = selection.version
                 let segments = selection.strokes.flatMap { InkGPUStore.segments(of: $0) }
@@ -222,8 +706,8 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
                 encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             }
         }
-        if let live = scene.live {
-            let segments = InkGPUStore.segments(of: live, extra: scene.prediction)
+        if let live = state.live {
+            let segments = InkGPUStore.segments(of: live)
             if !segments.isEmpty,
                let buffer = device.makeBuffer(bytes: segments, length: segments.count * MemoryLayout<GPUSegment>.stride,
                                               options: .storageModeShared) {
@@ -233,30 +717,16 @@ final class NoteRenderer: NSObject, MTKViewDelegate {
         }
 
         encoder.endEncoding()
-        // The simulator SDK has no presented handler (and no real screen to wait for).
-        #if !targetEnvironment(simulator)
-        let handedOver = CACurrentMediaTime()
-        gpuLock.lock()
-        waitingToShow.append(handedOver)
-        gpuLock.unlock()
-        drawable.addPresentedHandler { [weak self] _ in
-            guard let self else { return }
-            self.gpuLock.lock()
-            if let index = self.waitingToShow.firstIndex(of: handedOver) { self.waitingToShow.remove(at: index) }
-            self.gpuLock.unlock()
-        }
-        #endif
-        commands.present(drawable)
-        if FrameLog.shared.isRunning {
-            commands.addCompletedHandler { [weak self] buffer in
-                guard let self, buffer.gpuEndTime > buffer.gpuStartTime else { return }
-                self.gpuLock.lock()
-                self.gpuTimes.append((buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
-                self.gpuLock.unlock()
+        if RenderLog.shared.isEnabled {
+            commands.addCompletedHandler { buffer in
+                guard buffer.gpuEndTime > buffer.gpuStartTime else { return }
+                RenderLog.shared.addGPU((buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
             }
         }
+        commands.present(drawable)
         commands.commit()
         RenderStats.presented()
+        return drawList.count
     }
 }
 
@@ -274,6 +744,7 @@ final class RendererResources {
     private static let lock = NSLock()
     private static var cache: [MTLPixelFormat: RendererResources] = [:]
 
+    /// Render thread (and the warm-up): may wait for the warm-up to finish making them.
     static func get(_ format: MTLPixelFormat) -> RendererResources? {
         lock.lock()
         defer { lock.unlock() }

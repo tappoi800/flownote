@@ -64,7 +64,7 @@ final class SettingsViewController: UITableViewController {
         }
         switch indexPath.row {
         case 1:
-            let file = FrameLog.shared.fileURL
+            let file = FrameLog.shared.flushedFileURL()
             guard FileManager.default.fileExists(atPath: file.path) else {
                 let alert = UIAlertController(title: "ログはまだありません", message: "記録をオンにして、ノートを開き直してから試してください。",
                                               preferredStyle: .alert)
