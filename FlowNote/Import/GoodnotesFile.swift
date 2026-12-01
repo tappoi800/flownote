@@ -85,34 +85,79 @@ struct GoodnotesFile {
             if let id = record.string(1), let path = record.string(2), let contents = files[path] { file.attachments[id] = contents }
         }
 
-        // Pages, layers (which page each belongs to), the title.
-        var pages: [Page] = []
-        var layerPage: [String: String] = [:]
-        for record in try ProtoStream.records(events) {
+        // Papers (record 2: a size, a background PDF and its page) and pages (record 54). A page
+        // names its paper (`3.1`); pages added with the same paper share one paper record. A
+        // page's place in the note is its key (`4.1`, compared byte by byte), not the order of
+        // the records. A later record for the same id updates it.
+        struct Paper { let size: CGSize; let background: String?; let number: Int? }
+        var papers: [String: Paper] = [:]
+        var paperOrder: [String] = []
+        var pageRecords: [String: (paper: String?, key: [UInt8], first: Int)] = [:]
+        for (index, record) in try ProtoStream.records(events).enumerated() {
             if let doc = record.message(30) {
                 file.title = doc.message(2)?.string(1) ?? file.title
-            } else if let page = record.message(2) {
+            } else if let paper = record.message(2) {
+                guard let id = paper.string(2) else { continue }
+                let size = paper.message(8).map { CGSize(width: CGFloat($0.float(1) ?? 0), height: CGFloat($0.float(2) ?? 0)) } ?? .zero
+                if papers[id] == nil { paperOrder.append(id) }
+                papers[id] = Paper(size: size, background: paper.string(4), number: paper.varint(5).map(Int.init))
+            } else if let page = record.message(54) {
                 guard let id = page.string(2) else { continue }
-                let size = page.message(8).map { CGSize(width: CGFloat($0.float(1) ?? 0), height: CGFloat($0.float(2) ?? 0)) } ?? .zero
-                let number = page.varint(5).map(Int.init)
-                pages.append(Page(id: id, size: size, background: page.string(4), backgroundPage: number))
-            } else if let layer = record.message(54) {
-                if let id = layer.string(2), let pageID = layer.message(3)?.string(1) { layerPage[id] = pageID }
+                let known = pageRecords[id]
+                let key = page.message(4)?.string(1).map { Array($0.utf8) } ?? known?.key ?? []
+                pageRecords[id] = (page.message(3)?.string(1) ?? known?.paper, key, known?.first ?? index)
+            }
+        }
+        let a4 = Paper(size: CGSize(width: 1091.35, height: 1543.47), background: nil, number: nil)
+        var pages: [Page]
+        if pageRecords.isEmpty {
+            // No page records: each paper is a page.
+            pages = paperOrder.map { id in
+                let paper = papers[id] ?? a4
+                return Page(id: id, size: paper.size, background: paper.background, backgroundPage: paper.number)
+            }
+        } else {
+            let ordered = pageRecords.sorted { a, b in
+                a.value.key == b.value.key ? a.value.first < b.value.first : a.value.key.lexicographicallyPrecedes(b.value.key)
+            }
+            pages = ordered.map { entry in
+                let paper = entry.value.paper.flatMap { papers[$0] } ?? a4
+                return Page(id: entry.key, size: paper.size, background: paper.background, backgroundPage: paper.number)
             }
         }
 
-        // Each notes/<id> file belongs to a layer: same id but for its last character.
-        let notes = try ProtoStream.records(files["index.notes.pb"] ?? Data()).compactMap { record -> (String, Data)? in
-            guard let id = record.string(1), let path = record.string(2), let contents = files[path] else { return nil }
-            return (id, contents)
+        // A page's elements are in notes/<id>, its id plus one (as a 128-bit number).
+        var notes: [String: Data] = [:]
+        for record in try ProtoStream.records(files["index.notes.pb"] ?? Data()) {
+            if let id = record.string(1), let path = record.string(2), let contents = files[path] { notes[id.uppercased()] = contents }
         }
-        for (notesID, contents) in notes where !contents.isEmpty {
-            let pageID = layerPage[notesID] ?? layerPage.first(where: { $0.key.dropLast() == notesID.dropLast() })?.value
-            guard let pageID, let index = pages.firstIndex(where: { $0.id == pageID }) else { continue }
-            pages[index].elements += try elements(contents)
+        for index in pages.indices {
+            guard let notesID = notesID(forPage: pages[index].id),
+                  let contents = notes[notesID] ?? files["notes/\(notesID)"], !contents.isEmpty else { continue }
+            pages[index].elements = try elements(contents)
         }
         file.pages = pages
         return file
+    }
+
+    /// The id of a page's notes file: the page's id plus one, carrying as in a 128-bit number
+    /// (`…8DF` -> `…8E0`, `…AC0F` -> `…AC10`).
+    static func notesID(forPage id: String) -> String? {
+        let hex = Array(id.uppercased())
+        let digits = "0123456789ABCDEF"
+        var out = hex
+        var i = hex.count - 1
+        while i >= 0 {
+            if hex[i] == "-" { i -= 1; continue }
+            guard let value = digits.firstIndex(of: hex[i]).map({ digits.distance(from: digits.startIndex, to: $0) }) else { return nil }
+            if value < 15 {
+                out[i] = digits[digits.index(digits.startIndex, offsetBy: value + 1)]
+                return String(out)
+            }
+            out[i] = "0"
+            i -= 1
+        }
+        return String(out)
     }
 
     /// The elements of one notes file: header and body records in pairs.
@@ -127,12 +172,17 @@ struct GoodnotesFile {
             defer { header = nil }
             if let body = record.message(7) {
                 if var stroke = try? stroke(body) {
+                    // `6`: how far the line was moved since it was written (by the lasso, or with
+                    // the sticky note or text box it is written on).
+                    let x: Float = body.message(6)?.float(1) ?? 0
+                    let y: Float = body.message(6)?.float(2) ?? 0
+                    let offset = CGPoint(x: CGFloat(x), y: CGFloat(y))
                     if let host = body.message(100)?.string(1) {
                         stroke.host = host
-                        let x: Float = body.message(6)?.float(1) ?? 0
-                        let y: Float = body.message(6)?.float(2) ?? 0
-                        stroke.offset = CGPoint(x: CGFloat(x), y: CGFloat(y))
+                        stroke.offset = offset
                         stroke.raw = record.bytes
+                    } else if offset != .zero {
+                        stroke.points = stroke.points.map { (x: $0.x + offset.x, y: $0.y + offset.y, width: $0.width) }
                     }
                     out.append(.stroke(stroke))
                 } else {
