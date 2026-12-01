@@ -159,11 +159,17 @@ jobs:
                   for value in node.values(): walk(value)
               elif isinstance(node, list):
                   for value in node: walk(value)
-          for path in glob.glob("build/export/**/DistributionSummary.plist", recursive=True):
+          summaries = glob.glob("build/export/**/DistributionSummary.plist", recursive=True)
+          for path in summaries:
               with open(path, "rb") as f: walk(plistlib.load(f))
-          print("iCloud entitlements in the signed app:", found or "none found")
-          if not any(e.get("com.apple.developer.icloud-container-identifiers") for e in found):
-              raise SystemExit("::error::The signed app has no iCloud container entitlement")
+          if not summaries:
+              # Uploading straight to App Store Connect writes no summary: nothing to look at
+              # here (the archive was checked before the upload).
+              print("No distribution summary for an upload; the archive's entitlements were checked before it.")
+          else:
+              print("iCloud entitlements in the signed app:", found or "none found")
+              if not any(e.get("com.apple.developer.icloud-container-identifiers") for e in found):
+                  raise SystemExit("::error::The signed app has no iCloud container entitlement")
           PY
 
       # Does not fail the upload; the group can also be created by hand later.
