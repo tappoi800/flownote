@@ -51,6 +51,7 @@ final class RootViewController: UIViewController {
         isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
             || defaults.bool(forKey: "FlowNoteAddPageTiming") || defaults.bool(forKey: "FlowNoteSearchTiming")
+            || defaults.bool(forKey: "FlowNoteSyncTiming")
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -87,6 +88,9 @@ final class RootViewController: UIViewController {
             } else if defaults.bool(forKey: "FlowNoteAddPageTiming") {
                 select(nil)
                 runAddPageTiming()
+            } else if defaults.bool(forKey: "FlowNoteSyncTiming") {
+                select(nil)
+                runSyncTiming()
             } else if defaults.bool(forKey: "FlowNoteSearchTiming") {
                 select(nil)
                 runSearchTiming()
@@ -97,7 +101,11 @@ final class RootViewController: UIViewController {
             // The library's place (iCloud Drive or this device) is looked up in the background
             // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
             select(nil)
-            CloudStorage.shared.prepare { [weak self] _ in self?.restoreSession() }
+            CloudStorage.shared.prepare { [weak self] _ in
+                guard let self else { return }
+                self.restoreSession()
+                CloudStorage.showKeepDownloadedGuideOnce(from: self)
+            }
         }
         refresh()
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in

@@ -417,6 +417,12 @@ final class NoteLibrary {
 
     func openDocument(_ id: UUID) -> NoteDocument? { openNotes[id]?.document }
 
+    /// The open note at `url`, if it is open.
+    func openDocument(at url: URL) -> NoteDocument? {
+        let key = Self.key(url)
+        return openNotes.values.first(where: { Self.key($0.document.url) == key })?.document
+    }
+
     /// Saves every open note now: editors hand over their changes first (no autosave delay).
     func saveAll() {
         NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)

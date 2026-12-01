@@ -70,6 +70,7 @@ final class CloudStorage {
         let finish = {
             NoteLibrary.shared.use(root: location.root, trash: location.trash, policy: policy)
             self.location = location
+            if location.isCloud { CloudWatcher.shared.start() }
             let waiting = self.waiters
             self.waiters.removeAll()
             waiting.forEach { $0(location) }
@@ -257,6 +258,123 @@ enum CloudMigration {
             if let made, now.timeIntervalSince(made) > backupDays * 86_400 {
                 try? fm.removeItem(at: folder)
             }
+        }
+    }
+}
+
+// MARK: - "Keep Downloaded"
+
+extension CloudStorage {
+    static let keepDownloadedShownKey = "FlowNote.keepDownloadedGuideShown"
+
+    /// How to keep the notes on this device (there is no way for an app to set it).
+    static func keepDownloadedGuide() -> UIAlertController {
+        let alert = UIAlertController(
+            title: "ノートをこの端末に置いたままにする",
+            message: """
+            iPadの空きが少なくなると、iOSはiCloud Driveのファイルの中身をこの端末から消すことがあります（iCloudには残ります）。そうなると、ノートを開くときに読み込みを待つことになります。
+
+            防ぐには、「ファイル」アプリで次のように設定してください。
+            1. 「ファイル」アプリを開き、「iCloud Drive」を選ぶ
+            2. 「FlowNote」フォルダを長押しする
+            3. 「ダウンロードを保持」を選ぶ
+            """,
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        return alert
+    }
+
+    /// The first time the notes are in iCloud Drive (iPad), the guide is shown once.
+    static func showKeepDownloadedGuideOnce(from controller: UIViewController) {
+        guard shared.location?.isCloud == true, !viewingOnly,
+              !UserDefaults.standard.bool(forKey: keepDownloadedShownKey) else { return }
+        UserDefaults.standard.set(true, forKey: keepDownloadedShownKey)
+        controller.present(keepDownloadedGuide(), animated: true)
+    }
+}
+
+// MARK: - Watching iCloud Drive
+
+/// Watches FlowNote's iCloud Drive folder: notes another device added, changed, renamed or
+/// deleted, and how far each note is synced (shown small in the library). The query's results
+/// are gone through on a background queue; the main thread only gets the outcome.
+///
+/// The sync states come from iCloud's metadata, which is not always right (reported for
+/// iOS 18.4 and later): they are only shown, never used to decide whether a file is there.
+final class CloudWatcher: NSObject {
+    static let shared = CloudWatcher()
+
+    enum State: Equatable {
+        case synced
+        case syncing
+        case cloudOnly
+    }
+
+    /// Per note (`NoteLibrary.key` of its URL). Main thread.
+    private(set) var states: [String: State] = [:]
+    private var query: NSMetadataQuery?
+    private let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.name = "flownote.cloud-watcher"
+        queue.qualityOfService = .utility
+        return queue
+    }()
+    private var tokens: [NSObjectProtocol] = []
+    private var listChangePending = false
+
+    /// Main thread (starting a query returns at once; the gathering runs elsewhere).
+    func start() {
+        guard query == nil else { return }
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        query.predicate = NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*.\(NoteFormat.fileExtension)")
+        query.operationQueue = queue
+        for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            tokens.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: queue) { [weak self] note in
+                self?.gathered(query, changed: note.userInfo?[NSMetadataQueryUpdateChangedItemsKey] as? [NSMetadataItem] ?? [])
+            })
+        }
+        self.query = query
+        query.start()
+    }
+
+    /// Background (the query's queue).
+    private func gathered(_ query: NSMetadataQuery, changed: [NSMetadataItem]) {
+        query.disableUpdates()
+        var states: [String: State] = [:]
+        for case let item as NSMetadataItem in query.results {
+            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
+            states[NoteLibrary.key(url)] = Self.state(of: item)
+        }
+        let changedURLs = changed.compactMap { $0.value(forAttribute: NSMetadataItemURLKey) as? URL }
+        query.enableUpdates()
+        DispatchQueue.main.async {
+            let listChanged = Set(states.keys) != Set(self.states.keys)
+            self.states = states
+            // Open notes another device changed: they look at storage again (in the background).
+            for url in changedURLs { NoteLibrary.shared.openDocument(at: url)?.storageChanged() }
+            self.libraryChanged(soon: !listChanged)
+        }
+    }
+
+    private static func state(of item: NSMetadataItem) -> State {
+        let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
+        let uploading = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadingKey) as? Bool ?? false
+        let downloading = item.value(forAttribute: NSMetadataUbiquitousItemIsDownloadingKey) as? Bool ?? false
+        let uploaded = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? true
+        if status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded, !downloading { return .cloudOnly }
+        if uploading || downloading || !uploaded { return .syncing }
+        return .synced
+    }
+
+    /// Lists reload (at most once a second for state changes; at once when notes came or went).
+    private func libraryChanged(soon: Bool) {
+        guard !listChangePending else { return }
+        listChangePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 1 : 0)) {
+            self.listChangePending = false
+            NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
         }
     }
 }
