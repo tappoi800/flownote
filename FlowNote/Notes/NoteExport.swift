@@ -30,6 +30,7 @@ enum NoteExport {
         let paper: PaperStyle?
         let pdf: CGPDFPage?
         let fitPDF: Bool
+        var overlay: CGPDFPage? = nil
         let ink: [PageStroke]?
         let inkFile: String?
     }
@@ -76,7 +77,7 @@ enum NoteExport {
             // Page points, y down.
             ctx.translateBy(x: 0, y: media.height)
             ctx.scaleBy(x: s, y: -s)
-            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, in: ctx)
+            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, overlay: page.overlay, in: ctx)
             let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
             InkDrawing.draw(ink, unit: unit, in: ctx)
             ctx.restoreGState()
