@@ -18,9 +18,10 @@ enum GoodnotesTestFile {
         var pdfPage: Int? = nil        // 1-based
         var size: CGSize               // Goodnotes units
         var lines: [Line] = []
-        var image: Int? = nil          // index into `images`, placed at (50, 50)
-        var sticky: String? = nil
-        var textBox: String? = nil
+        var image: Int? = nil          // index into `images`, placed at (50, 50), 100 x 80
+        var sticky: String? = nil      // at (40, 300), 256 x 256, yellow
+        var textBox: String? = nil     // at (300, 500), text 120 x 58, insets 10
+        var linesOnTop: [Line] = []    // lines written after the image, sticky and text box
     }
 
     static func make(pdfs: [Data], images: [Data] = [], pages: [Page], title: String = "テスト") -> Data {
@@ -66,15 +67,26 @@ enum GoodnotesTestFile {
                 let element = id()
                 notes.append(header(element).record)
                 notes.append(Proto().message(20, Proto().string(1, element)
-                    .message(20, Proto().message(1, Proto().float(1, 40).float(2, 300)))
-                    .message(31, Proto().message(1, Proto().bytes(2, AppleLZ4.stored(Proto().string(1, sticky).data))))).record)
+                    .message(20, Proto().message(1, Proto().float(1, 40).float(2, 300)).float(3, 1))
+                    .message(21, Proto().message(2, Proto().float(1, 256).float(2, 256)))
+                    .message(30, color(0.98, 0.906, 0.47, 1))
+                    .message(31, Proto().message(1, runs(sticky, color: (0.19, 0.17, 0.01, 1))).message(5, style()))
+                    .string(33, "テスト")).record)
             }
             if let text = page.textBox {
                 let element = id()
                 notes.append(header(element).record)
                 notes.append(Proto().message(21, Proto().string(1, element)
-                    .message(20, Proto().message(1, Proto().float(1, 300).float(2, 500)))
-                    .message(32, Proto().message(1, Proto().bytes(2, AppleLZ4.stored(Proto().string(1, text).data))))).record)
+                    .message(20, Proto().message(1, Proto().float(1, 300).float(2, 500)).float(3, 1))
+                    .message(30, Proto().message(1, Proto().message(1, Proto().float(1, 1).float(2, 1).float(3, 1))))
+                    .message(32, Proto().message(1, runs(text, color: (0.12, 0.11, 0.11, 1)))
+                        .message(2, Proto().float(1, 120).float(2, 58)).message(5, style())
+                        .message(10, Proto().float(1, 10).float(2, 10).float(3, 10).float(4, 10)))).record)
+            }
+            for line in page.linesOnTop {
+                let element = id()
+                notes.append(header(element).record)
+                notes.append(Proto().message(7, stroke(element, line)).record)
             }
             files.append(("notes/\(notesID)", notes))
         }
@@ -83,6 +95,20 @@ enum GoodnotesTestFile {
     }
 
     private static func id() -> String { UUID().uuidString }
+
+    private static func color(_ r: Float, _ g: Float, _ b: Float, _ a: Float) -> Proto {
+        Proto().float(1, r).float(2, g).float(3, b).float(4, a)
+    }
+
+    /// Text as Goodnotes keeps it: LZ4 of `{1: {1: text, 2: {3: colour}}}`.
+    private static func runs(_ text: String, color c: (Float, Float, Float, Float)) -> Proto {
+        let run = Proto().message(1, Proto().string(1, text).message(2, Proto().message(3, color(c.0, c.1, c.2, c.3))))
+        return Proto().bytes(2, AppleLZ4.stored(run.data)).varint(4, 1)
+    }
+
+    private static func style() -> Proto {
+        Proto().message(1, Proto().message(3, Proto().float(4, 1)).string(30, "Helvetica Neue").float(40, 24))
+    }
 
     private static func header(_ element: String) -> Proto {
         Proto().string(1, element).message(2, Proto().varint(1, 3).varint(2, 1)).varint(8, 1).varint(9, 1).varint(14, 5381).varint(16, 24)

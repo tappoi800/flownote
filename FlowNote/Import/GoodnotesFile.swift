@@ -46,6 +46,16 @@ struct GoodnotesFile {
         let frame: CGRect?
         let text: String?
         let raw: Data
+        var fontName: String? = nil
+        /// Goodnotes units.
+        var fontSize: CGFloat? = nil
+        /// Fill and text colours, RGBA 0...1 (alpha 0 = none).
+        var fill: [Float]? = nil
+        var textColor: [Float]? = nil
+        /// Space between the frame and the text (Goodnotes units).
+        var inset: CGFloat = 0
+        /// Small text at the foot (a sticky note's author).
+        var footer: String? = nil
     }
 
     var title: String = ""
@@ -112,9 +122,26 @@ struct GoodnotesFile {
                     out.append(.other(Other(kind: "線（読めない形）", frame: nil, text: nil, raw: record.bytes)))
                 }
             } else if let sticky = record.message(20) {
-                out.append(.sticky(Other(kind: "付箋", frame: frame(sticky), text: text(sticky.message(31)?.message(1)), raw: record.bytes)))
+                // 20.1 top-left, 21.2 size, 30 colour, 31 text (31.1 runs, 31.5.1 style), 33 author.
+                let style = sticky.message(31)?.message(5)?.message(1)
+                let run = textRun(sticky.message(31)?.message(1))
+                out.append(.sticky(Other(kind: "付箋", frame: frame(sticky, size: sticky.message(21)?.message(2)),
+                                         text: run.text, raw: record.bytes,
+                                         fontName: style?.string(30), fontSize: style?.float(40).map { CGFloat($0) },
+                                         fill: rgba(sticky.message(30)), textColor: run.color ?? rgba(style?.message(3)),
+                                         inset: 8, footer: sticky.string(33))))
             } else if let box = record.message(21) {
-                out.append(.textBox(Other(kind: "文字ボックス", frame: frame(box), text: text(box.message(32)?.message(1)), raw: record.bytes)))
+                // 20.1 top-left, 30.1.1 fill, 32 text (32.1 runs, 32.2 text size, 32.5.1 style, 32.10 insets).
+                let content = box.message(32)
+                let style = content?.message(5)?.message(1)
+                let run = textRun(content?.message(1))
+                let inset = CGFloat(content?.message(10)?.float(1) ?? 0)
+                var rect = frame(box, size: content?.message(2))
+                if let r = rect { rect = CGRect(x: r.minX, y: r.minY, width: r.width + inset * 2, height: r.height + inset * 2) }
+                out.append(.textBox(Other(kind: "文字ボックス", frame: rect, text: run.text, raw: record.bytes,
+                                          fontName: style?.string(30), fontSize: style?.float(40).map { CGFloat($0) },
+                                          fill: rgba(box.message(30)?.message(1)?.message(1)),
+                                          textColor: run.color ?? rgba(style?.message(3)), inset: inset)))
             } else if let image = record.message(1), let attachment = image.string(4) ?? header?.string(4) {
                 let box = image.message(2)
                 let origin = box?.message(1), size = box?.message(2)
@@ -132,20 +159,34 @@ struct GoodnotesFile {
         return out
     }
 
-    private static func frame(_ message: ProtoMessage) -> CGRect? {
+    /// `20.1` is the top-left (Goodnotes units); `size` is `{1: width, 2: height}`.
+    private static func frame(_ message: ProtoMessage, size: ProtoMessage?) -> CGRect? {
         guard let origin = message.message(20)?.message(1) else { return nil }
-        let size = message.message(21)
-        let w: Float = size?.message(2)?.float(1) ?? size?.message(3)?.float(2) ?? 0
-        let h: Float = size?.message(2)?.float(2) ?? 0
+        let w: Float = size?.float(1) ?? 0
+        let h: Float = size?.float(2) ?? 0
         let x: Float = origin.float(1) ?? 0
         let y: Float = origin.float(2) ?? 0
         return CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h))
     }
 
-    /// Text kept as LZ4 in `{2: bv41...}`: the first string in it.
-    private static func text(_ message: ProtoMessage?) -> String? {
-        guard let blob = message?.bytes(2), let raw = try? AppleLZ4.decode(blob) else { return nil }
-        return (try? ProtoMessage(raw))?.firstString()
+    /// Text kept as LZ4 in `{2: bv41...}`: `{1: {1: text, 2: {3: colour}}}`.
+    private static func textRun(_ message: ProtoMessage?) -> (text: String?, color: [Float]?) {
+        guard let blob = message?.bytes(2), let raw = try? AppleLZ4.decode(blob), let decoded = try? ProtoMessage(raw) else {
+            return (nil, nil)
+        }
+        let run = decoded.message(1)
+        let text = run?.string(1)
+        return (text.flatMap { $0.isEmpty ? nil : $0 }, rgba(run?.message(2)?.message(3)))
+    }
+
+    /// `{1: r, 2: g, 3: b, 4: a}`, a missing part being 0 (protobuf's default).
+    private static func rgba(_ message: ProtoMessage?) -> [Float]? {
+        guard let message else { return nil }
+        let r: Float = message.float(1) ?? 0
+        let g: Float = message.float(2) ?? 0
+        let b: Float = message.float(3) ?? 0
+        let a: Float = message.float(4) ?? 0
+        return [r, g, b, a]
     }
 
     // MARK: Strokes
