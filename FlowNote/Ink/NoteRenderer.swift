@@ -371,6 +371,9 @@ struct RenderFrameRecord {
     var drew: Bool
     var cpu: Double
     var tiles: Int
+    /// Display-link callbacks since the link was started or resumed after a pause (1 = first):
+    /// the display may still be coming back from its idle refresh rate then.
+    var sinceResume: Int
 }
 
 /// The render thread's frame records, read by the frame log on the main thread (with `tryLock`
@@ -445,6 +448,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private var needsDraw = true
     private var idleFrames = 0
     private var lastLinkTime: CFTimeInterval = 0
+    private var sinceResume = 0
     private var frameInterval: CFTimeInterval = 1.0 / 120
     private var waitingForFrame: [() -> Void] = []
     private var selectionBuffer: MTLBuffer?
@@ -494,10 +498,12 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             link.add(to: .current, forMode: .default)
             self.link = link
             lastLinkTime = 0
+            sinceResume = 0
         }
         if link?.isPaused == true {
             link?.isPaused = false
             lastLinkTime = 0
+            sinceResume = 0
         }
         idleFrames = 0
     }
@@ -567,6 +573,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         let gap = lastLinkTime > 0 ? (update.targetTimestamp - lastLinkTime) : 0
         if gap > 0 { frameInterval = min(max(gap, 1.0 / 120), 1.0 / 60) * 0.2 + frameInterval * 0.8 }
         lastLinkTime = update.targetTimestamp
+        sinceResume += 1
         take()
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
         // A note just shown (or someone waiting for the frame with its ink) gets every stroke at
@@ -580,7 +587,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         let changed = needsDraw || inkChanged || drawnGeneration != state.generation || drawnTransform != transform
         guard changed, let transform, layout != nil, state.viewSize.width > 0 else {
             idleFrames += 1
-            RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: false, cpu: 0, tiles: 0))
+            RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: false, cpu: 0, tiles: 0,
+                                                   sinceResume: sinceResume))
             if idleFrames > 30 { pauseIfIdle() }
             return
         }
@@ -590,7 +598,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         drawnTransform = transform
         let tileCount = encode(drawable: update.drawable, transform: transform)
         RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: true,
-                                               cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount))
+                                               cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount,
+                                               sinceResume: sinceResume))
         if !waitingForFrame.isEmpty, !store.hasPending {
             let done = waitingForFrame
             waitingForFrame.removeAll()
