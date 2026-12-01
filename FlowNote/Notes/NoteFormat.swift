@@ -258,6 +258,8 @@ enum NoteFileError: Error, LocalizedError {
     case unsupportedVersion(Int)
     case injectedFault
     case io(String)
+    /// Saving: another device changed the note on storage since it was read (put together first).
+    case changedOnStorage
 
     var errorDescription: String? {
         switch self {
@@ -265,6 +267,7 @@ enum NoteFileError: Error, LocalizedError {
         case .unsupportedVersion(let v): return "新しい形式のノートです（形式 \(v)）。アプリを更新してください"
         case .injectedFault: return "テスト用の中断"
         case .io(let message): return message
+        case .changedOnStorage: return "ほかの端末の変更を先に反映します"
         }
     }
 }
@@ -275,4 +278,12 @@ struct NoteViewState: Codable, Equatable {
     var zoom: Double
     var x: Double
     var y: Double
+}
+
+extension Error {
+    /// A save stopped because another device's version arrived first.
+    var isChangedOnStorage: Bool {
+        if case .changedOnStorage? = self as? NoteFileError { return true }
+        return false
+    }
 }
