@@ -288,6 +288,7 @@ final class NoteStorageTests: XCTestCase {
 
         start = CACurrentMediaTime()
         let editor = makeEditor(note)
+        editor.settleForTesting()  // the visible pages' ink is read in the background
         let firstShow = CACurrentMediaTime() - start
         XCTAssertGreaterThan(editor.sceneStrokeCount, 0)
 

@@ -30,6 +30,8 @@ final class NoteLibrary {
         let title: String
         let modified: Date
         let pageCount: Int
+        /// The cover, decoded in the background (`refreshList`); nil from `list()`.
+        var thumbnail: UIImage?
         var thumbnailURL: URL { url.appendingPathComponent(NoteFormat.thumbnailFile) }
     }
 
@@ -51,7 +53,7 @@ final class NoteLibrary {
         self.trash = trash ?? root.deletingLastPathComponent().appendingPathComponent("\(root.lastPathComponent)-Recently Deleted")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
-        purgeTrash()
+        Self.listQueue.async { [weak self] in self?.purgeTrash() }
         watch()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -98,21 +100,81 @@ final class NoteLibrary {
 
     // MARK: - Listing
 
+    /// Reads the list now, on the calling thread: background work and tests only (the main
+    /// thread uses `entries` / `refreshList`).
     func list() -> [Entry] {
+        Self.list(root: root, open: openTOCs(), thumbnails: false)
+    }
+
+    /// The tables of contents of the open notes (their latest state, saved or not).
+    private func openTOCs() -> [String: NoteTOC] {
+        Dictionary(openNotes.values.map { (Self.key($0.document.url), $0.document.toc) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private static func list(root: URL, open: [String: NoteTOC], thumbnails: Bool) -> [Entry] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
         return names.filter { $0.hasSuffix(".\(NoteFormat.fileExtension)") }.compactMap { name in
             let url = root.appendingPathComponent(name)
-            let toc = openNotes.values.first(where: { $0.document.url.standardizedFileURL == url.standardizedFileURL })?.document.toc
-                ?? (try? NoteFileStore.readTOC(at: url))
-            guard let toc else { return nil }
-            return Entry(url: url, id: toc.id, title: url.deletingPathExtension().lastPathComponent, modified: toc.modified,
-                         pageCount: toc.pages.count)
+            guard let toc = open[Self.key(url)] ?? (try? NoteFileStore.readTOC(at: url)) else { return nil }
+            var entry = Entry(url: url, id: toc.id, title: url.deletingPathExtension().lastPathComponent, modified: toc.modified,
+                              pageCount: toc.pages.count)
+            if thumbnails {
+                entry.thumbnail = UIImage(contentsOfFile: entry.thumbnailURL.path)?.preparingForDisplay()
+            }
+            return entry
         }.sorted { $0.modified > $1.modified }
     }
 
+    /// The same note whatever form its URL has (a package URL may end with "/" or not).
+    static func key(_ url: URL) -> String {
+        url.standardizedFileURL.path
+    }
+
+    /// The notes as last read (main thread). `refreshList` reads them again.
+    private(set) var entries: [Entry] = []
+    private var listing = false
+    private var listAgain = false
+    private var listWaiters: [([Entry]) -> Void] = []
+    private static let listQueue = DispatchQueue(label: "flownote.library-list", qos: .userInitiated)
+
+    /// Reads the list (and the covers) in the background; `done` gets it on the main thread.
+    /// Requests made while a read is running are answered by the next read.
+    func refreshList(_ done: (([Entry]) -> Void)? = nil) {
+        if let done { listWaiters.append(done) }
+        guard !listing else {
+            listAgain = true
+            return
+        }
+        listing = true
+        let open = openTOCs(), root = self.root
+        Self.listQueue.async {
+            let entries = Self.list(root: root, open: open, thumbnails: true)
+            DispatchQueue.main.async {
+                self.listing = false
+                self.entries = entries
+                if self.listAgain {
+                    self.listAgain = false
+                    self.refreshList()
+                    return
+                }
+                let waiters = self.listWaiters
+                self.listWaiters.removeAll()
+                waiters.forEach { $0(entries) }
+            }
+        }
+    }
+
+    /// Where a note is, from the open notes and the list as last read (no file is read).
     func url(of id: UUID) -> URL? {
         if let document = openNotes[id]?.document { return document.url }
-        return list().first(where: { $0.id == id })?.url
+        return entries.first(where: { $0.id == id })?.url
+    }
+
+    /// The id of the note at `url`, from the open notes and the list as last read.
+    func id(of url: URL) -> UUID? {
+        let key = Self.key(url)
+        if let open = openNotes.values.first(where: { Self.key($0.document.url) == key }) { return open.document.id }
+        return entries.first(where: { Self.key($0.url) == key })?.id
     }
 
     // MARK: - Creating
@@ -179,7 +241,7 @@ final class NoteLibrary {
     /// already here (same id) is opened instead.
     func importNote(from source: URL) throws -> URL {
         let toc = try NoteFileStore.readTOC(at: source)
-        if let existing = list().first(where: { $0.id == toc.id }) { return existing.url }
+        if let existing = Self.list(root: root, open: [:], thumbnails: false).first(where: { $0.id == toc.id }) { return existing.url }
         let target = uniqueURL(for: source.deletingPathExtension().lastPathComponent)
         try FileManager.default.copyItem(at: source, to: target)
         changed()
@@ -198,7 +260,7 @@ final class NoteLibrary {
         // The name: the title kept in the note (the folder inside the zip has a fixed ASCII name).
         var title = toc.title.trimmingCharacters(in: .whitespaces)
         if title.isEmpty { title = name }
-        if list().contains(where: { $0.id == toc.id }) {
+        if Self.list(root: root, open: [:], thumbnails: false).contains(where: { $0.id == toc.id }) {
             toc.id = UUID()
             title += " のコピー"
             try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: package.appendingPathComponent(NoteFormat.tocFile))
@@ -233,7 +295,7 @@ final class NoteLibrary {
         let base = sanitized(title)
         var candidate = root.appendingPathComponent("\(base).\(NoteFormat.fileExtension)")
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path), candidate.standardizedFileURL != current?.standardizedFileURL {
+        while FileManager.default.fileExists(atPath: candidate.path), Self.key(candidate) != current.map(Self.key) {
             candidate = root.appendingPathComponent("\(base) \(n).\(NoteFormat.fileExtension)")
             n += 1
         }
@@ -242,10 +304,55 @@ final class NoteLibrary {
 
     // MARK: - Opening (shared instances)
 
-    /// The shared instance for the note at `url`; pair every call with `close`.
+    /// Opens the note at `url` without the main thread waiting: its files are read in the
+    /// background (after any save in progress), then `done` gets the shared instance on the main
+    /// thread. Pair every success with `close`. Several requests for the same note while it is
+    /// being read share one read.
+    func open(_ url: URL, done: @escaping (Result<NoteDocument, Error>) -> Void) {
+        let key = Self.key(url)
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == key }) {
+            openNotes[found.key] = (found.value.document, found.value.users + 1)
+            return done(.success(found.value.document))
+        }
+        if opening[key] != nil {
+            opening[key]?.append(done)
+            return
+        }
+        opening[key] = [done]
+        NoteDocument.saveQueue.async(qos: .userInitiated) {
+            let result = Result { try NoteDocument.prepare(url) }
+            DispatchQueue.main.async {
+                let waiting = self.opening.removeValue(forKey: key) ?? []
+                for callback in waiting {
+                    callback(result.map { self.register($0) })
+                }
+            }
+        }
+    }
+
+    private var opening: [String: [(Result<NoteDocument, Error>) -> Void]] = [:]
+
+    /// One more user of the note read in the background (the shared instance if it is open).
+    private func register(_ prepared: NoteDocument.Opening) -> NoteDocument {
+        let key = Self.key(prepared.url)
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == key }) {
+            openNotes[found.key] = (found.value.document, found.value.users + 1)
+            return found.value.document
+        }
+        if let entry = openNotes[prepared.toc.id] {
+            openNotes[prepared.toc.id] = (entry.document, entry.users + 1)
+            return entry.document
+        }
+        let document = OpenTimings.measure("2 open: note set-up") { NoteDocument(opening: prepared) }
+        openNotes[document.id] = (document, 1)
+        return document
+    }
+
+    /// Opens on the calling thread, reading files there: tests and CI set-up only (the app uses
+    /// `open(_:done:)`). Pair every call with `close`.
     func open(_ url: URL) throws -> NoteDocument {
         // Already open: the shared instance (no need to read the file again).
-        if let found = openNotes.first(where: { $0.value.document.url.standardizedFileURL == url.standardizedFileURL }) {
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == Self.key(url) }) {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return found.value.document
         }
@@ -321,11 +428,7 @@ final class NoteLibrary {
             openNotes[toc.id] = nil
         }
         NoteDocument.saveQueue.sync {}
-        let folder = trash.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(url.lastPathComponent))
-        let info = ["deleted": Date().timeIntervalSince1970]
-        try? JSONSerialization.data(withJSONObject: info).write(to: folder.appendingPathComponent("info.json"))
+        try moveToTrash(url)
         changed()
     }
 
@@ -362,6 +465,133 @@ final class NoteLibrary {
         for entry in trashed() where now.timeIntervalSince(entry.deleted) > Self.trashDays * 86_400 {
             try? FileManager.default.removeItem(at: entry.folder)
         }
+    }
+
+    // MARK: - Without the main thread waiting
+    //
+    // What the app calls: the file work runs on the save queue (after any save in progress, in
+    // order) and the result comes back on the main thread. The synchronous versions above are
+    // for that background work and for tests.
+
+    private func inBackground<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
+        NoteDocument.saveQueue.async(qos: .userInitiated) {
+            let result = Result { try work() }
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+
+    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, done: @escaping (Result<URL, Error>) -> Void) {
+        inBackground({ try self.createBlank(title: title, pages: pages, template: template) }, done: done)
+    }
+
+    func create(title: String, pdf data: Data, done: @escaping (Result<URL, Error>) -> Void) {
+        inBackground({ try self.create(title: title, pdf: data) }, done: done)
+    }
+
+    /// Copies a note package (or unpacks a `.flownotez`) from outside the library. `source` is
+    /// read in the background; a security-scoped URL stays accessible until it is read.
+    func importFile(_ source: URL, done: @escaping (Result<URL, Error>) -> Void) {
+        let scoped = source.startAccessingSecurityScopedResource()
+        inBackground({ () throws -> URL in
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            if source.pathExtension.lowercased() == NoteFormat.archiveExtension {
+                return try self.importArchive(Data(contentsOf: source), name: source.deletingPathExtension().lastPathComponent)
+            }
+            return try self.importNote(from: source)
+        }, done: done)
+    }
+
+    /// The note as a `.flownotez` file in a temporary folder (for sharing). An open note is
+    /// saved first (its editors hand over their changes).
+    func exportArchive(_ url: URL, done: @escaping (Result<URL, Error>) -> Void) {
+        let work = { self.inBackground({ try self.writeArchive(url) }, done: done) }
+        if let id = id(of: url), let document = openNotes[id]?.document {
+            NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)
+            document.save(then: work)
+        } else {
+            work()
+        }
+    }
+
+    private func writeArchive(_ url: URL) throws -> URL {
+        let data = try NoteExport.archive(url)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).\(NoteFormat.archiveExtension)")
+        try data.write(to: file)
+        return file
+    }
+
+    /// Renames a note (its file name is its name). An open note is saved first, then moved and
+    /// told its new place.
+    func rename(_ url: URL, to title: String, done: @escaping (Result<URL, Error>) -> Void) {
+        guard let id = id(of: url), let document = openNotes[id]?.document else {
+            return inBackground({ () throws -> URL in
+                var toc = try NoteFileStore.readTOC(at: url)
+                let target = self.uniqueURL(for: title, excluding: url)
+                toc.title = target.deletingPathExtension().lastPathComponent
+                toc.modified = Date()
+                try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: url.appendingPathComponent(NoteFormat.tocFile))
+                if target != url { try FileManager.default.moveItem(at: url, to: target) }
+                return target
+            }, done: { result in
+                if case .success = result { self.changed() }
+                done(result)
+            })
+        }
+        document.save {
+            self.inBackground({ () throws -> URL in
+                let target = self.uniqueURL(for: title, excluding: url)
+                if target != url { try FileManager.default.moveItem(at: url, to: target) }
+                return target
+            }, done: { result in
+                if case .success(let target) = result {
+                    document.moved(to: target)
+                    document.setTitle(target.deletingPathExtension().lastPathComponent)
+                    document.save()
+                    self.changed()
+                }
+                done(result)
+            })
+        }
+    }
+
+    /// Moves a note to "Recently Deleted" (the caller closes its tabs first). An open note is
+    /// saved first and writes nothing after.
+    func delete(_ url: URL, done: @escaping (Result<Void, Error>) -> Void) {
+        let move = {
+            self.inBackground({ try self.moveToTrash(url) }, done: { result in
+                self.changed()
+                done(result)
+            })
+        }
+        guard let id = id(of: url), let document = openNotes[id]?.document else { return move() }
+        document.save {
+            document.isDeleted = true
+            document.stopPresenting()
+            self.openNotes[id] = nil
+            move()
+        }
+    }
+
+    private func moveToTrash(_ url: URL) throws {
+        let folder = trash.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(url.lastPathComponent))
+        let info = ["deleted": Date().timeIntervalSince1970]
+        try? JSONSerialization.data(withJSONObject: info).write(to: folder.appendingPathComponent("info.json"))
+    }
+
+    func trashed(done: @escaping ([TrashEntry]) -> Void) {
+        inBackground({ self.trashed() }, done: { done((try? $0.get()) ?? []) })
+    }
+
+    func restore(_ entry: TrashEntry, done: @escaping (Result<URL, Error>) -> Void) {
+        inBackground({ try self.restore(entry) }, done: done)
+    }
+
+    func deleteForever(_ entry: TrashEntry, done: @escaping (Result<Void, Error>) -> Void) {
+        inBackground({ try self.deleteForever(entry) }, done: done)
     }
 }
 
