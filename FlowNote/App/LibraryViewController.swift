@@ -109,9 +109,11 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     private var storageObserver: NSObjectProtocol?
     private var importObserver: NSObjectProtocol?
 
-    /// When every file is imported: what came in, and what could not (page by page).
+    /// When every file is imported: what came in, and what could not (page by page). Only while
+    /// the library is on screen (not over a note being written in); otherwise when it comes back.
     private func showImportResultsIfDone() {
-        guard GoodnotesImporter.shared.state == nil else { return }
+        guard GoodnotesImporter.shared.state == nil, isViewLoaded, view.window != nil, presentedViewController == nil,
+              !GoodnotesImporter.shared.outcomes.isEmpty else { return }
         let outcomes = GoodnotesImporter.shared.takeOutcomes()
         guard !outcomes.isEmpty else { return }
         reload()
@@ -137,6 +139,11 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        showImportResultsIfDone()
     }
 
     /// Shows the list as last read at once, and reads it again in the background.
