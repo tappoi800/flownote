@@ -275,7 +275,22 @@ extension RootViewController {
     /// thread's dropped frames over the whole time (and the frame log), how many changes were put
     /// in, and, from storage at the end, whether every stroke of both sides is in the note.
     /// Results in Documents/sync-timing.json.
+    /// CI: how far a run got (printed by CI when a run does not finish).
+    func ciStep(_ text: String) {
+        let file = ciDocuments.appendingPathComponent("ci-progress.txt")
+        let line = Data("\(String(format: "%.2f", CACurrentMediaTime())) \(text)\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(line)
+            try? handle.close()
+        } else {
+            try? line.write(to: file)
+        }
+    }
+
     func runSyncTiming() {
+        try? FileManager.default.removeItem(at: ciDocuments.appendingPathComponent("ci-progress.txt"))
+        ciStep("start")
         let folder = ciDocuments.appendingPathComponent("SyncCI")
         try? FileManager.default.removeItem(at: folder)
         var policy = StoragePolicy()
@@ -288,8 +303,11 @@ extension RootViewController {
                 return DispatchQueue.main.async { self.finishCIRun() }
             }
             DispatchQueue.main.async {
+                self.ciStep("created")
                 self.openNote(at: url) {
+                    self.ciStep("opened")
                     self.whenFirstFrameDrawn {
+                        self.ciStep("first frame")
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.syncSessions(url) }
                     }
                 }
@@ -322,6 +340,7 @@ extension RootViewController {
         var written = 0
         func write() {
             guard session < 5 else { return finish() }
+            ciStep("session \(session), other device wrote \(otherWrites.count)")
             FrameLog.shared.begin("同期を受けながら書く")
             var frame = 0
             let origin = CGPoint(x: editor.view.bounds.midX - 300, y: 140 + CGFloat(session) * 40)
@@ -348,13 +367,17 @@ extension RootViewController {
         func finish() {
             running = false
             // The last changes go in (no one writes now), then everything is saved.
+            ciStep("finishing")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.ciStep("last changes")
                 editor.note.storageChanged()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     var row = recorder.stop()
                     _ = RenderStats.stop()
                     editor.syncToNote()
+                    self.ciStep("saving")
                     editor.note.save {
+                        self.ciStep("saved")
                         NoteDocument.saveQueue.async {
                             let note = try? NoteDocument(url: url)
                             let strokes = note.map { n in (0..<n.pageCount).flatMap { n.ink($0) } } ?? []
