@@ -94,7 +94,10 @@ final class RootViewController: UIViewController {
                 openDemoNote()
             }
         } else {
-            restoreSession()
+            // The library's place (iCloud Drive or this device) is looked up in the background
+            // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
+            select(nil)
+            CloudStorage.shared.prepare { [weak self] _ in self?.restoreSession() }
         }
         refresh()
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in

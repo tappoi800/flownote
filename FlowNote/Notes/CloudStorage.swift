@@ -1,0 +1,262 @@
+import CryptoKit
+import Foundation
+import UIKit
+
+/// Where the notes live.
+///
+/// - iCloud Drive is on: FlowNote's iCloud container. Notes are in its `Documents` folder, which
+///   the Files app shows as "iCloud Drive > FlowNote"; "Recently Deleted" is next to it (synced,
+///   not shown in the Files app).
+/// - iCloud Drive is off (or not signed in): this device, as before (`Documents`, shown as
+///   "On My iPad > FlowNote"). When iCloud Drive is turned on later, the notes are moved there the
+///   next time the app starts (`CloudMigration`).
+/// - iPhone: viewing only (nothing is written to the note folders, see `StoragePolicy`).
+///
+/// Looking up the container can take a while (the first time especially), so it is never done
+/// on the main thread: the library shows once it is known.
+final class CloudStorage {
+    static let containerID = "iCloud.com.tappoi800.flownote"
+    static let shared = CloudStorage()
+
+    struct Location: Equatable {
+        let root: URL
+        let trash: URL
+        let isCloud: Bool
+    }
+
+    static var local: Location {
+        let fm = FileManager.default
+        return Location(root: fm.urls(for: .documentDirectory, in: .userDomainMask)[0],
+                        trash: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                            .appendingPathComponent("Recently Deleted"),
+                        isCloud: false)
+    }
+
+    /// Viewing only (iPhone): nothing is written to the note folders.
+    static var viewingOnly: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+
+    private(set) var location: Location?
+    private var waiters: [(Location) -> Void] = []
+    private var looking = false
+    /// Notes being moved from this device to iCloud Drive (the library says so meanwhile).
+    private(set) var migrating = false
+
+    /// The library's place, found once per app run (main thread; the lookup and the move of
+    /// notes kept on this device run in the background). `ready` runs when the library can be
+    /// used.
+    func prepare(_ ready: @escaping (Location) -> Void) {
+        if let location { return ready(location) }
+        waiters.append(ready)
+        guard !looking else { return }
+        looking = true
+        let viewingOnly = Self.viewingOnly
+        // Not signed in to iCloud (or iCloud Drive off): no need to look further.
+        guard FileManager.default.ubiquityIdentityToken != nil else { return settle(Self.local, viewingOnly: viewingOnly) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let container = FileManager.default.url(forUbiquityContainerIdentifier: Self.containerID)
+            DispatchQueue.main.async {
+                guard let container else { return self.settle(Self.local, viewingOnly: viewingOnly) }
+                let cloud = Location(root: container.appendingPathComponent("Documents"),
+                                     trash: container.appendingPathComponent("Recently Deleted"), isCloud: true)
+                self.settle(cloud, viewingOnly: viewingOnly)
+            }
+        }
+    }
+
+    private func settle(_ location: Location, viewingOnly: Bool) {
+        var policy = StoragePolicy()
+        policy.shared = location.isCloud
+        policy.readOnly = viewingOnly
+        let finish = {
+            NoteLibrary.shared.use(root: location.root, trash: location.trash, policy: policy)
+            self.location = location
+            let waiting = self.waiters
+            self.waiters.removeAll()
+            waiting.forEach { $0(location) }
+        }
+        guard location.isCloud, !viewingOnly else { return finish() }
+        // Notes kept on this device move to iCloud Drive first (copied, checked, then the
+        // originals are kept as a backup on this device).
+        migrating = true
+        NotificationCenter.default.post(name: .flowNoteStorageChanged, object: nil)
+        CloudMigration.run(from: Self.local, to: location, device: policy.device) { _ in
+            self.migrating = false
+            finish()
+            NotificationCenter.default.post(name: .flowNoteStorageChanged, object: nil)
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Where the notes are, or whether they are being moved, changed.
+    static let flowNoteStorageChanged = Notification.Name("FlowNoteStorageChanged")
+}
+
+/// Moves notes from this device into iCloud Drive without ever risking them:
+/// 1. the note is copied into iCloud Drive (a coordinated write);
+/// 2. the copy is checked against the original: every file there, with the same contents
+///    (SHA-256), and its table of contents readable;
+/// 3. only then is the original moved into a backup folder on this device ("Moved to iCloud"),
+///    where it stays 30 days.
+/// A note that fails at any step stays where it was and is tried again the next time. A copy
+/// already in iCloud Drive from an earlier, interrupted run (same note id, same contents) is not
+/// copied twice. "Recently Deleted" notes move the same way.
+enum CloudMigration {
+    struct Summary: Equatable {
+        var moved = 0
+        var failed = 0
+    }
+
+    static let backupDays: Double = 30
+
+    static var backupRoot: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Moved to iCloud")
+    }
+
+    /// Runs on the save queue (nothing else writes notes meanwhile); `done` on the main thread.
+    static func run(from local: CloudStorage.Location, to cloud: CloudStorage.Location, device: String,
+                    backup: URL = backupRoot, now: Date = Date(), done: @escaping (Summary) -> Void) {
+        NoteDocument.saveQueue.async(qos: .userInitiated) {
+            let summary = moveAll(from: local, to: cloud, backup: backup, now: now)
+            DispatchQueue.main.async { done(summary) }
+        }
+    }
+
+    /// The work itself, on the calling thread (background, and tests).
+    static func moveAll(from local: CloudStorage.Location, to cloud: CloudStorage.Location, backup: URL, now: Date) -> Summary {
+        let fm = FileManager.default
+        var summary = Summary()
+        let stamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
+        let backupFolder = backup.appendingPathComponent(stamp)
+        try? fm.createDirectory(at: cloud.root, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: cloud.trash, withIntermediateDirectories: true)
+
+        // Notes.
+        let notes = ((try? fm.contentsOfDirectory(atPath: local.root.path)) ?? []).filter { $0.hasSuffix(".\(NoteFormat.fileExtension)") }
+        for name in notes {
+            let source = local.root.appendingPathComponent(name)
+            if moveOne(source, into: cloud.root, keepName: false, backup: backupFolder.appendingPathComponent("Notes")) {
+                summary.moved += 1
+            } else {
+                summary.failed += 1
+            }
+        }
+        // Recently deleted: each in its own folder (with the time it was deleted).
+        let deleted = ((try? fm.contentsOfDirectory(atPath: local.trash.path)) ?? []).filter { !$0.hasPrefix(".") }
+        for name in deleted {
+            let source = local.trash.appendingPathComponent(name)
+            if moveOne(source, into: cloud.trash, keepName: true, backup: backupFolder.appendingPathComponent("Recently Deleted")) {
+                summary.moved += 1
+            } else {
+                summary.failed += 1
+            }
+        }
+        purgeBackups(backup, now: now)
+        return summary
+    }
+
+    /// Copies, checks, then puts the original into the backup. True when the note is in iCloud
+    /// Drive and checked.
+    private static func moveOne(_ source: URL, into folder: URL, keepName: Bool, backup: URL) -> Bool {
+        let fm = FileManager.default
+        guard let original = try? manifest(of: source) else { return false }
+        // Already copied by an earlier run (same contents under the same name)?
+        var target = folder.appendingPathComponent(source.lastPathComponent)
+        let alreadyThere = NoteFileStore.exists(target) && (try? coordinatedManifest(of: target)) == original
+        if !alreadyThere {
+            if NoteFileStore.exists(target) {
+                guard !keepName else { return false }  // a different item with this name: leave both alone
+                target = uniqueTarget(for: source, in: folder)
+            }
+            var copyError: Error?
+            var coordinationError: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { url in
+                do { try fm.copyItem(at: source, to: url) } catch { copyError = error }
+            }
+            guard coordinationError == nil, copyError == nil else {
+                try? fm.removeItem(at: target)
+                return false
+            }
+            guard (try? coordinatedManifest(of: target)) == original else {
+                // The copy is not the same: it goes, the original stays.
+                NSFileCoordinator().coordinate(writingItemAt: target, options: .forDeleting, error: nil) { url in
+                    try? fm.removeItem(at: url)
+                }
+                return false
+            }
+        }
+        // Checked: the original goes to the backup on this device (never deleted here).
+        try? fm.createDirectory(at: backup, withIntermediateDirectories: true)
+        var kept = backup.appendingPathComponent(source.lastPathComponent)
+        var n = 2
+        while fm.fileExists(atPath: kept.path) {
+            kept = backup.appendingPathComponent("\(n) \(source.lastPathComponent)")
+            n += 1
+        }
+        return (try? fm.moveItem(at: source, to: kept)) != nil
+    }
+
+    private static func uniqueTarget(for source: URL, in folder: URL) -> URL {
+        let base = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        var n = 2
+        var candidate = folder.appendingPathComponent("\(base) \(n).\(ext)")
+        while NoteFileStore.exists(candidate) {
+            n += 1
+            candidate = folder.appendingPathComponent("\(base) \(n).\(ext)")
+        }
+        return candidate
+    }
+
+    /// Every file of a note (relative path -> SHA-256), the table of contents read once to make
+    /// sure it is a note. Temporary files of interrupted saves are left out.
+    static func manifest(of item: URL) throws -> [String: String] {
+        let fm = FileManager.default
+        var result: [String: String] = [:]
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: item.path, isDirectory: &isDirectory) else { throw NoteFileError.io("ありません") }
+        guard isDirectory.boolValue else {
+            result[""] = sha(try Data(contentsOf: item))
+            return result
+        }
+        let base = item.standardizedFileURL.path
+        guard let walker = fm.enumerator(at: item, includingPropertiesForKeys: [.isRegularFileKey]) else { throw NoteFileError.io("読めません") }
+        for case let file as URL in walker {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  !file.lastPathComponent.contains(".tmp-") else { continue }
+            let relative = String(file.standardizedFileURL.path.dropFirst(base.count))
+            result[relative] = sha(try Data(contentsOf: file))
+        }
+        if item.pathExtension == NoteFormat.fileExtension {
+            _ = try NoteFileStore.readTOC(at: item)
+        }
+        return result
+    }
+
+    /// The same, read with file coordination (the copy in iCloud Drive).
+    private static func coordinatedManifest(of item: URL) throws -> [String: String] {
+        var result: Result<[String: String], Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: item, options: [], error: &coordinationError) { url in
+            result = Result { try manifest(of: url) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
+    }
+
+    private static func sha(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Backups older than 30 days go.
+    static func purgeBackups(_ backup: URL, now: Date) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: backup.path)) ?? [] {
+            let folder = backup.appendingPathComponent(name)
+            let made = (try? fm.attributesOfItem(atPath: folder.path)[.creationDate]) as? Date
+            if let made, now.timeIntervalSince(made) > backupDays * 86_400 {
+                try? fm.removeItem(at: folder)
+            }
+        }
+    }
+}
