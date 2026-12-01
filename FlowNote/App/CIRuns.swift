@@ -381,7 +381,17 @@ extension RootViewController {
                     _ = RenderStats.stop()
                     editor.syncToNote()
                     self.ciStep("saving")
-                    editor.note.save {
+                    // Saved for good: a save may stop once to put a late change in first.
+                    func saved(_ tries: Int, then: @escaping () -> Void) {
+                        editor.note.save {
+                            if editor.note.hasUnsavedChanges, tries > 0 {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { saved(tries - 1, then: then) }
+                            } else {
+                                then()
+                            }
+                        }
+                    }
+                    saved(20) {
                         self.ciStep("saved")
                         NoteDocument.saveQueue.async {
                             let note = try? NoteDocument(url: url)
