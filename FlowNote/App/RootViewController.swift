@@ -51,7 +51,7 @@ final class RootViewController: UIViewController {
         isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
             || defaults.bool(forKey: "FlowNoteAddPageTiming") || defaults.bool(forKey: "FlowNoteSearchTiming")
-            || defaults.bool(forKey: "FlowNoteSyncTiming")
+            || defaults.bool(forKey: "FlowNoteSyncTiming") || defaults.bool(forKey: "FlowNoteGoodnotesTiming")
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -88,6 +88,9 @@ final class RootViewController: UIViewController {
             } else if defaults.bool(forKey: "FlowNoteAddPageTiming") {
                 select(nil)
                 runAddPageTiming()
+            } else if defaults.bool(forKey: "FlowNoteGoodnotesTiming") {
+                select(nil)
+                runGoodnotesTiming()
             } else if defaults.bool(forKey: "FlowNoteSyncTiming") {
                 select(nil)
                 runSyncTiming()
@@ -151,6 +154,10 @@ final class RootViewController: UIViewController {
     /// otherwise copied into the library first (in the background).
     func openFile(_ url: URL) {
         switch url.pathExtension.lowercased() {
+        case "goodnotes":
+            // Imported in the background (the file itself is only read).
+            GoodnotesImporter.shared.importFiles([url])
+            select(nil)
         case "pdf":
             let scoped = url.startAccessingSecurityScopedResource()
             showLoading(true)

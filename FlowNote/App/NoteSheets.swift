@@ -46,6 +46,7 @@ final class PageListViewController: UITableViewController {
             }
         }
         content.image = NoteThumbnail.image(page: page, paper: note.paper(i), pdf: note.pdfPage(i), fitPDF: note.fitsPDF(i),
+                                            overlay: note.overlayPage(i),
                                             ink: ink ?? [], unitWidth: note.toc.unitWidth, width: 80)
         content.imageProperties.maximumSize = CGSize(width: 80, height: 113)
         cell.contentConfiguration = content

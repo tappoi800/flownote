@@ -634,6 +634,24 @@ final class NoteLibrary {
         try? JSONSerialization.data(withJSONObject: info).write(to: folder.appendingPathComponent("info.json"))
     }
 
+    /// Moves a finished package into the library under a free name (coordinated, on the save
+    /// queue); `done` on the main thread.
+    func adoptImported(_ package: URL, title: String, done: @escaping (Result<URL, Error>) -> Void) {
+        changing({ () throws -> URL in
+            let target = self.uniqueURL(for: title)
+            var moveError: Error?
+            var coordinationError: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { url in
+                do { try FileManager.default.moveItem(at: package, to: url) } catch { moveError = error }
+            }
+            if let error = coordinationError ?? moveError { throw error }
+            return target
+        }, done: { result in
+            if case .success = result { self.changed() }
+            done(result)
+        })
+    }
+
     func trashed(done: @escaping ([TrashEntry]) -> Void) {
         inBackground({ self.trashed() }, done: { done((try? $0.get()) ?? []) })
     }

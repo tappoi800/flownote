@@ -20,6 +20,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     deinit {
         if let libraryObserver { NotificationCenter.default.removeObserver(libraryObserver) }
         if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
+        if let importObserver { NotificationCenter.default.removeObserver(importObserver) }
     }
 
     private func create(template item: TemplateLibrary.Item) {
@@ -45,7 +46,17 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        for url in urls { delegate?.library(self, importPDFAsNewNote: url) }
+        let goodnotes = urls.filter { $0.pathExtension.lowercased() == "goodnotes" }
+        GoodnotesImporter.shared.importFiles(goodnotes)
+        for url in urls where url.pathExtension.lowercased() != "goodnotes" { delegate?.library(self, importPDFAsNewNote: url) }
+    }
+
+    /// Goodnotes notes (several at once): copied in by the picker, then imported in the background.
+    private func pickGoodnotes() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        present(picker, animated: true)
     }
 
     override func viewDidLoad() {
@@ -70,6 +81,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
             newNote,
             UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
             UIBarButtonItem(title: "PDFを取り込む", primaryAction: UIAction { [weak self] _ in self?.pickPDF() }),
+            UIBarButtonItem(title: "Goodnotesから取り込む", primaryAction: UIAction { [weak self] _ in self?.pickGoodnotes() }),
             UIBarButtonItem(title: "テンプレート", primaryAction: UIAction { [weak self] _ in
                 self?.navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
             }),
@@ -86,16 +98,36 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         storageObserver = NotificationCenter.default.addObserver(forName: .flowNoteStorageChanged, object: nil, queue: .main) { [weak self] _ in
             self?.showStorageState()
         }
+        importObserver = NotificationCenter.default.addObserver(forName: .flowNoteImportChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.showStorageState()
+            self?.showImportResultsIfDone()
+        }
         showStorageState()
         reload()
     }
 
     private var storageObserver: NSObjectProtocol?
+    private var importObserver: NSObjectProtocol?
+
+    /// When every file is imported: what came in, and what could not (page by page). Only while
+    /// the library is on screen (not over a note being written in); otherwise when it comes back.
+    private func showImportResultsIfDone() {
+        guard GoodnotesImporter.shared.state == nil, isViewLoaded, view.window != nil, presentedViewController == nil,
+              !GoodnotesImporter.shared.outcomes.isEmpty else { return }
+        let outcomes = GoodnotesImporter.shared.takeOutcomes()
+        guard !outcomes.isEmpty else { return }
+        reload()
+        let results = ImportResultsViewController(outcomes: outcomes)
+        present(UINavigationController(rootViewController: results), animated: true)
+    }
 
     /// Where the notes are (iCloud Drive or this device), and whether they are being moved.
     private func showStorageState() {
         let storage = CloudStorage.shared
-        if storage.migrating {
+        if let state = GoodnotesImporter.shared.state {
+            let pages = state.pages > 0 ? "（\(state.page)/\(state.pages)ページ）" : ""
+            navigationItem.prompt = "Goodnotesから取り込み中：\(state.fileIndex)/\(state.fileCount)「\(state.file)」\(pages)"
+        } else if storage.migrating {
             navigationItem.prompt = "このiPadのノートをiCloud Driveへ移しています…"
         } else if storage.location == nil {
             navigationItem.prompt = nil
@@ -107,6 +139,11 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        showImportResultsIfDone()
     }
 
     /// Shows the list as last read at once, and reads it again in the background.
@@ -254,6 +291,16 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
                     self.delegate?.library(self, openInNewWindow: entry.url)
                 },
                 UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { _ in self.rename(entry) },
+                UIAction(title: "取り込み結果（Goodnotes）", image: UIImage(systemName: "list.bullet.rectangle")) { _ in
+                    ImportResultsViewController.loadReport(of: entry.url) { [weak self] report in
+                        guard let self else { return }
+                        guard let report else {
+                            return self.alert("取り込み結果はありません", "このノートはGoodnotesから取り込んだものではありません。")
+                        }
+                        let results = ImportResultsViewController(title: entry.title, report: report)
+                        self.present(UINavigationController(rootViewController: results), animated: true)
+                    }
+                },
                 UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { _ in
                     NoteLibrary.shared.exportArchive(entry.url) { [weak self] result in
                         guard let self else { return }
