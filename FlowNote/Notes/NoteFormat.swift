@@ -7,7 +7,10 @@ import Foundation
 ///       document.json             table of contents (`NoteTOC`): format version, pages in order,
 ///                                 each page's size and background, attachments
 ///       attachments/<id>.pdf      each imported PDF, stored once; pages refer to it
-///       pages/<page id>-<rev>.json  the ink of one page (`PageInkFile`); no file for empty pages
+///       pages/<page id>-<rev>-<device>.json  the ink of one page (`PageInkFile`); no file for
+///                                 empty pages. `<device>` marks the install that wrote it, so
+///                                 two devices syncing the note never write files of the same
+///                                 name (older notes have `<page id>-<rev>.json`)
 ///       thumbnail.png             the cover (first page)
 ///
 /// Saving never overwrites a file that the current table of contents refers to: changed pages
@@ -37,8 +40,38 @@ enum NoteFormat {
     static let thumbnailFile = "thumbnail.png"
     static let formatName = "flownote"
 
-    static func pageInkFile(page: UUID, revision: Int) -> String {
-        "\(pagesDirectory)/\(page.uuidString)-\(revision).json"
+    static func pageInkFile(page: UUID, revision: Int, device: String = deviceTag) -> String {
+        "\(pagesDirectory)/\(page.uuidString)-\(revision)-\(device).json"
+    }
+
+    /// A page ink file name (`<page id>-<rev>[-<device>].json`, with or without the folder).
+    static func parsePageFile(_ name: String) -> (page: UUID, revision: Int, device: String?)? {
+        let base = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        let parts = base.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 6 || parts.count == 7,
+              let page = UUID(uuidString: parts[0..<5].joined(separator: "-")), let revision = Int(parts[5]) else { return nil }
+        return (page, revision, parts.count == 7 ? parts[6] : nil)
+    }
+
+    /// This install's mark (8 hex digits, made once and kept).
+    static let deviceTag: String = {
+        let key = "FlowNote.deviceTag"
+        if let tag = UserDefaults.standard.string(forKey: key), !tag.isEmpty { return tag }
+        let tag = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        UserDefaults.standard.set(tag, forKey: key)
+        return tag
+    }()
+
+    /// The real name of a file that iCloud has taken off this device and replaced with a stand-in
+    /// (`.<name>.icloud`); other names are returned as they are. A file may also stay under its
+    /// own name with no data on the device: either way the file is there.
+    static func realName(_ name: String) -> String {
+        guard name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 else { return name }
+        return String(name.dropFirst().dropLast(7))
+    }
+
+    static func isStandIn(_ name: String) -> Bool {
+        realName(name) != name
     }
 
     static func attachmentFile(_ id: UUID) -> String {

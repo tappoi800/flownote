@@ -7,9 +7,32 @@ import Foundation
 ///
 /// Writes go through `NSFileCoordinator`, so iCloud Drive can be added later without changing
 /// callers.
+/// How a note's folder may be read and changed.
+struct StoragePolicy {
+    /// This install's mark in the names of the page files it writes.
+    var device: String = NoteFormat.deviceTag
+    /// The folder is shared with other devices (iCloud Drive). Then:
+    /// - files are read with file coordination, which waits (off the main thread) until a file
+    ///   that is only in the cloud has arrived; a file that cannot be read is "not here yet",
+    ///   never "empty";
+    /// - a file is never judged missing or unused from a folder listing alone (iCloud may show a
+    ///   stand-in `.<name>.icloud`, or keep the name with no data on the device);
+    /// - only this install's own old page files are removed, and only a day after they were
+    ///   written (another device may still be reading them).
+    var shared = false
+    /// Nothing at all is written to the note folders (viewing only, on iPhone): no saves, no
+    /// clean-up, no set-aside PDFs, no covers, no moves.
+    var readOnly = false
+
+    static let local = StoragePolicy()
+}
+
 enum NoteFileStore {
     /// Tests only: the next save throws after this many files were written (a crash mid-save).
     static var faultAfterWrites: Int?
+
+    /// Shared folders: own old page files are kept this long after they were written.
+    static let sharedPageGrace: TimeInterval = 86_400
 
     struct Snapshot {
         /// The table of contents to commit (ink file names already set for the new revisions).
@@ -43,13 +66,36 @@ enum NoteFileStore {
         return try result!.get()
     }
 
-    static func readInk(at package: URL, file: String) throws -> [PageStroke] {
-        let data = try Data(contentsOf: package.appendingPathComponent(file))
+    static func readInk(at package: URL, file: String, policy: StoragePolicy = .local) throws -> [PageStroke] {
+        let data = try read(package.appendingPathComponent(file), policy: policy)
         let ink = try JSONDecoder().decode(PageInkFile.self, from: data)
         guard ink.formatVersion <= NoteFormat.currentVersion else {
             throw NoteFileError.unsupportedVersion(ink.formatVersion)
         }
         return ink.strokes
+    }
+
+    /// Reads a file. In a shared folder the read is coordinated: if the file is only in the cloud,
+    /// it waits until it has arrived (callers are never on the main thread).
+    static func read(_ url: URL, policy: StoragePolicy) throws -> Data {
+        guard policy.shared else { return try Data(contentsOf: url) }
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        var result: Result<Data, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
+            result = Result { try Data(contentsOf: url) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
+    }
+
+    /// The file is in the folder, on this device or only in the cloud (a stand-in, or a file with
+    /// no data here). A folder listing is not trusted to say a file is missing.
+    static func exists(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) { return true }
+        let standIn = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+        return fm.fileExists(atPath: standIn.path)
     }
 
     // MARK: - Writing
@@ -67,7 +113,9 @@ enum NoteFileStore {
 
     /// Commits a save: new page files, then the table of contents (the commit point), then the
     /// cover; finally removes files no longer referred to.
-    static func write(_ snapshot: Snapshot, to package: URL, presenter: NSFilePresenter? = nil) throws {
+    static func write(_ snapshot: Snapshot, to package: URL, presenter: NSFilePresenter? = nil,
+                      base: NoteTOC? = nil, policy: StoragePolicy = .local) throws {
+        precondition(!policy.readOnly, "nothing is written to a note in viewing-only mode")
         var writes = 0
         func step() throws {
             writes += 1
@@ -94,7 +142,7 @@ enum NoteFileStore {
             if let thumbnail = snapshot.thumbnail ?? snapshot.makeThumbnail?() {
                 try? atomicWrite(thumbnail, to: url.appendingPathComponent(NoteFormat.thumbnailFile))
             }
-            removeUnreferencedFiles(in: url, toc: snapshot.toc)
+            removeUnreferencedFiles(in: url, toc: snapshot.toc, base: base, policy: policy)
         }
     }
 
@@ -103,41 +151,57 @@ enum NoteFileStore {
     static let unusedDirectory = "unused"
     private struct UnusedEntry: Codable { var id: UUID; var file: String; var sha256: String; var moved: Date }
 
+    /// The set-aside list. Each install keeps its own file (`index-<device>.json`), so two
+    /// devices never write the same one; the list is all of them (and the older `index.json`).
     private static func unusedIndex(_ package: URL) -> [UnusedEntry] {
-        (try? Data(contentsOf: package.appendingPathComponent("\(unusedDirectory)/index.json")))
-            .flatMap { try? JSONDecoder().decode([UnusedEntry].self, from: $0) } ?? []
+        let folder = package.appendingPathComponent(unusedDirectory)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).map(NoteFormat.realName)
+        var all: [UUID: UnusedEntry] = [:]
+        for name in Set(names) where name.hasPrefix("index") && name.hasSuffix(".json") {
+            let entries = (try? Data(contentsOf: folder.appendingPathComponent(name)))
+                .flatMap { try? JSONDecoder().decode([UnusedEntry].self, from: $0) } ?? []
+            for entry in entries where all[entry.id].map({ $0.moved < entry.moved }) ?? true { all[entry.id] = entry }
+        }
+        return Array(all.values)
     }
 
-    private static func storeUnusedIndex(_ entries: [UnusedEntry], in package: URL) {
-        if let data = try? JSONEncoder().encode(entries) {
-            try? atomicWrite(data, to: package.appendingPathComponent("\(unusedDirectory)/index.json"))
+    /// Stores the list as this install's file; other installs' files are left alone except in
+    /// a folder only this device uses.
+    private static func storeUnusedIndex(_ entries: [UnusedEntry], in package: URL, policy: StoragePolicy = .local) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        let folder = package.appendingPathComponent(unusedDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if policy.shared {
+            try? atomicWrite(data, to: folder.appendingPathComponent("index-\(policy.device).json"))
+        } else {
+            try? atomicWrite(data, to: folder.appendingPathComponent("index.json"))
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            where name.hasPrefix("index-") && name.hasSuffix(".json") {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
         }
     }
 
-    /// A PDF no page uses any more is moved to `unused/` (not deleted) and kept 7 days.
-    private static func setAside(_ name: String, in package: URL) {
+    /// A PDF no page uses any more is moved to `unused/` (never deleted here) and kept 7 days.
+    /// Its hash comes from `knownHash` (the table of contents that last used it) or from reading
+    /// it; if it cannot be read, it stays where it is.
+    private static func setAside(_ name: String, in package: URL, knownHash: String?, policy: StoragePolicy) {
         let fm = FileManager.default
         let source = package.appendingPathComponent("\(NoteFormat.attachmentsDirectory)/\(name)")
         let folder = package.appendingPathComponent(unusedDirectory)
+        guard let id = UUID(uuidString: (name as NSString).deletingPathExtension),
+              let hash = knownHash ?? (try? read(source, policy: policy)).map(NoteDocument.sha256) else { return }
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard let data = try? Data(contentsOf: source),
-              let id = UUID(uuidString: (name as NSString).deletingPathExtension) else {
-            try? fm.removeItem(at: source)
-            return
-        }
-        do {
-            try? fm.removeItem(at: folder.appendingPathComponent(name))
-            try fm.moveItem(at: source, to: folder.appendingPathComponent(name))
-            var index = unusedIndex(package).filter { $0.id != id }
-            index.append(UnusedEntry(id: id, file: name, sha256: NoteDocument.sha256(data), moved: Date()))
-            storeUnusedIndex(index, in: package)
-        } catch {
-            try? fm.removeItem(at: source)
-        }
+        let target = folder.appendingPathComponent(name)
+        guard !exists(target), (try? fm.moveItem(at: source, to: target)) != nil else { return }
+        var index = unusedIndex(package).filter { $0.id != id }
+        index.append(UnusedEntry(id: id, file: name, sha256: hash, moved: Date()))
+        storeUnusedIndex(index, in: package, policy: policy)
     }
 
     /// Takes a set-aside PDF back into `attachments/` when the same PDF is attached again.
-    static func restoreUnused(sha256: String, in package: URL) -> NoteAttachment? {
+    static func restoreUnused(sha256: String, in package: URL, policy: StoragePolicy = .local) -> NoteAttachment? {
+        guard !policy.readOnly else { return nil }
         var index = unusedIndex(package)
         guard let i = index.firstIndex(where: { $0.sha256 == sha256 }) else { return nil }
         let entry = index.remove(at: i)
@@ -147,7 +211,7 @@ enum NoteFileStore {
         guard (try? fm.moveItem(at: package.appendingPathComponent("\(unusedDirectory)/\(entry.file)"), to: target)) != nil else {
             return nil
         }
-        storeUnusedIndex(index, in: package)
+        storeUnusedIndex(index, in: package, policy: policy)
         return NoteAttachment(id: entry.id, file: "\(NoteFormat.attachmentsDirectory)/\(entry.file)", sha256: entry.sha256)
     }
 
@@ -155,14 +219,15 @@ enum NoteFileStore {
     /// aside are moved back (for example a table of contents that arrives later from another
     /// device, via sync, and still uses a PDF this device had set aside). Returns how many.
     @discardableResult
-    static func restoreReferenced(in package: URL, toc: NoteTOC) -> Int {
+    static func restoreReferenced(in package: URL, toc: NoteTOC, policy: StoragePolicy = .local) -> Int {
+        guard !policy.readOnly else { return 0 }
         let fm = FileManager.default
         var index = unusedIndex(package)
         guard !index.isEmpty else { return 0 }
         var restored = 0
         for attachment in toc.attachments {
             let target = package.appendingPathComponent(attachment.file)
-            guard !fm.fileExists(atPath: target.path) else { continue }
+            guard !exists(target) else { continue }
             let name = (attachment.file as NSString).lastPathComponent
             guard let i = index.firstIndex(where: { $0.id == attachment.id || $0.file == name }) else { continue }
             try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -171,12 +236,13 @@ enum NoteFileStore {
                 restored += 1
             }
         }
-        if restored > 0 { storeUnusedIndex(index, in: package) }
+        if restored > 0 { storeUnusedIndex(index, in: package, policy: policy) }
         return restored
     }
 
     /// Deletes set-aside PDFs older than `age` seconds.
-    static func purgeUnused(in package: URL, olderThan age: TimeInterval, now: Date = Date()) {
+    static func purgeUnused(in package: URL, olderThan age: TimeInterval, now: Date = Date(), policy: StoragePolicy = .local) {
+        guard !policy.readOnly else { return }
         let index = unusedIndex(package)
         guard !index.isEmpty else { return }
         var kept: [UnusedEntry] = []
@@ -187,37 +253,65 @@ enum NoteFileStore {
                 kept.append(entry)
             }
         }
-        storeUnusedIndex(kept, in: package)
+        storeUnusedIndex(kept, in: package, policy: policy)
     }
 
     /// Removes leftovers of interrupted saves: temporary files and page files that the table of
     /// contents does not refer to. Attachments no page uses are set aside (see `setAside`).
-    static func removeUnreferencedFiles(in package: URL, toc: NoteTOC) {
+    ///
+    /// In a shared folder (iCloud) it only removes what is certainly this install's own and no
+    /// longer needed: files are never judged by the listing alone (stand-ins `.<name>.icloud` and
+    /// files with no data here count as present), page files written by other devices are never
+    /// removed, and this install's old page files only once they are a day old. `base` is the
+    /// table of contents this device read last: what it refers to is kept too.
+    static func removeUnreferencedFiles(in package: URL, toc: NoteTOC, base: NoteTOC? = nil,
+                                        policy: StoragePolicy = .local, now: Date = Date()) {
+        guard !policy.readOnly else { return }
         // First, what the table of contents uses again comes back from `unused/`.
-        restoreReferenced(in: package, toc: toc)
+        restoreReferenced(in: package, toc: toc, policy: policy)
         let fm = FileManager.default
-        let keep = Set(toc.pages.compactMap(\.ink)).union(toc.attachments.map(\.file))
+        let tocs = [toc] + (base.map { [$0] } ?? [])
+        let keep = Set(tocs.flatMap { $0.pages.compactMap(\.ink) + $0.attachments.map(\.file) })
+        let hashes = Dictionary(tocs.flatMap(\.attachments).compactMap { entry in
+            entry.sha256.map { ((entry.file as NSString).lastPathComponent, $0) }
+        }, uniquingKeysWith: { a, _ in a })
         for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
             let dir = directory.isEmpty ? package : package.appendingPathComponent(directory)
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            for listed in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                let name = NoteFormat.realName(listed)
+                let standIn = name != listed
+                let url = dir.appendingPathComponent(listed)
                 let relative = directory.isEmpty ? name : "\(directory)/\(name)"
-                let isTemporary = name.contains(".tmp-")
-                let isStale = directory != "" && !keep.contains(relative)  // old page versions, unused attachments
-                if isTemporary {
-                    try? fm.removeItem(at: dir.appendingPathComponent(name))
-                } else if isStale, directory == NoteFormat.attachmentsDirectory {
-                    setAside(name, in: package)
-                } else if isStale {
-                    try? fm.removeItem(at: dir.appendingPathComponent(name))
+                if name.contains(".tmp-") {
+                    // Ours or long abandoned (another device's half-written file is never needed).
+                    if !standIn, !policy.shared || name.contains(".tmp-\(policy.device)-") || age(url, now) > 3_600 {
+                        try? fm.removeItem(at: url)
+                    }
+                    continue
+                }
+                guard directory != "", !keep.contains(relative), !standIn else { continue }
+                if directory == NoteFormat.attachmentsDirectory {
+                    setAside(name, in: package, knownHash: hashes[name], policy: policy)
+                } else if !policy.shared {
+                    try? fm.removeItem(at: url)
+                } else if let parsed = NoteFormat.parsePageFile(name), parsed.device == policy.device,
+                          age(url, now) > sharedPageGrace {
+                    try? fm.removeItem(at: url)
                 }
             }
         }
     }
 
+    /// Seconds since the file was last written (0 if unknown: treated as new).
+    private static func age(_ url: URL, _ now: Date) -> TimeInterval {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        return modified.map { now.timeIntervalSince($0) } ?? 0
+    }
+
     /// Temporary file + flush + rename: the target is replaced in one step.
     static func atomicWrite(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
-        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(NoteFormat.deviceTag)-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
             throw NoteFileError.io("書き込めません: \(temporary.lastPathComponent)")
         }
