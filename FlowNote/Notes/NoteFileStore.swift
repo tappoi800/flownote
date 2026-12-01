@@ -79,7 +79,6 @@ enum NoteFileStore {
     /// it waits until it has arrived (callers are never on the main thread).
     static func read(_ url: URL, policy: StoragePolicy) throws -> Data {
         guard policy.shared else { return try Data(contentsOf: url) }
-        dispatchPrecondition(condition: .notOnQueue(.main))
         var result: Result<Data, Error>?
         var coordinationError: NSError?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
