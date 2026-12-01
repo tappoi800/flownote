@@ -100,6 +100,9 @@ final class NoteDocument: NSObject {
         /// The version this device last saw on storage before (kept on the device): what both
         /// sides started from when two devices changed the note apart. nil: not known.
         var syncBase: NoteTOC?
+        /// Changes this device made that never reached the note's folder (the app closed or
+        /// crashed while saves kept stopping): put back in when the note opens.
+        var unsaved: UnsavedChanges?
     }
 
     /// Reads what opening the note needs. Off the main thread only (it reads files and may wait
@@ -120,7 +123,9 @@ final class NoteDocument: NSObject {
         }
         let pdfs = openPDFs(toc.attachments, in: url)
         let syncBase = policy.shared ? SyncBase.read(toc.id) : nil
-        return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs, policy: policy, syncBase: syncBase)
+        let unsaved = policy.shared && !policy.readOnly ? UnsavedChanges.read(toc.id) : nil
+        return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs, policy: policy, syncBase: syncBase,
+                       unsaved: unsaved)
     }
 
     /// Tests only (reads files on the calling thread).
@@ -191,6 +196,8 @@ final class NoteDocument: NSObject {
         }
         // Shared folder: what is on storage now (and versions iCloud kept apart) is looked at once
         // right away, then whenever another device changes it.
+        // Changes kept on this device from a save that never got through: back in, saved again.
+        if let unsaved = opening.unsaved { recover(unsaved) }
         if policy.shared { DispatchQueue.main.async { [weak self] in self?.storageChanged() } }
         // Registering with the file coordination service waits on it: done off the main thread so
         // opening a note does not.
@@ -827,6 +834,11 @@ final class NoteDocument: NSObject {
             }
         }
         if dirty.isEmpty { tocDirty = false }
+        // Everything is in the note's folder now: the copy kept on this device goes.
+        if policy.shared, dirty.isEmpty, !tocDirty {
+            let id = self.id
+            Self.saveQueue.async { UnsavedChanges.remove(id) }
+        }
     }
 
     /// Saves in the background now (if anything changed).
@@ -838,6 +850,7 @@ final class NoteDocument: NSObject {
             return
         }
         let start = CACurrentMediaTime()
+        let keep = unsavedChanges()
         let (snapshot, written) = makeSnapshot()
         FrameLog.shared.mark(String(format: "自動保存（メインスレッドの部分 %.1fms、書き込みは裏）", (CACurrentMediaTime() - start) * 1000))
         let target = url, base = savedTOC, policy = self.policy
@@ -846,6 +859,9 @@ final class NoteDocument: NSObject {
         let task = UIApplication.shared.beginBackgroundTask(withName: "FlowNote save")
         Self.saveQueue.async { [weak self] in
             defer { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
+            // First kept on this device (outside the note): if this save does not get through
+            // (another device's version arrived first, the app closes or crashes), nothing is lost.
+            if let keep { UnsavedChanges.write(keep) }
             // Deleted meanwhile: do not bring the package back. (A table of contents that is only
             // in the cloud is still there.)
             guard NoteFileStore.exists(target.appendingPathComponent(NoteFormat.tocFile)) else {
@@ -876,6 +892,52 @@ final class NoteDocument: NSObject {
                 if !self.saveInFlight { self.savedSoFar() }
             }
         }
+    }
+
+    // MARK: - Changes kept on this device until saved
+
+    /// What a save in a shared folder keeps on this device first: the changed pages' strokes and
+    /// the table of contents they belong to (nil when nothing would be lost).
+    private func unsavedChanges() -> UnsavedChanges? {
+        guard policy.shared, !policy.readOnly else { return nil }
+        var pages: [UUID: [PageStroke]] = [:]
+        for id in dirty { pages[id] = cache[id] ?? [] }
+        guard !pages.isEmpty || tocDirty else { return nil }
+        return UnsavedChanges(id: id, base: savedTOC, toc: toc, pages: pages, kept: Date())
+    }
+
+    /// Puts changes kept on this device back (opening the note): together with what is on
+    /// storage now, page by page (`NoteMerge`, the kept pages counting as changed here), then
+    /// saved again.
+    private func recover(_ unsaved: UnsavedChanges) {
+        let marker = "unsaved:"
+        var ours = unsaved.toc
+        for index in ours.pages.indices where unsaved.pages[ours.pages[index].id] != nil {
+            let page = ours.pages[index]
+            ours.pages[index].ink = marker + (page.ink ?? "")
+            ours.pages[index].history = [page.inkMark] + (page.history ?? [])
+        }
+        var merged = NoteMerge.merge(base: unsaved.base, ours: ours, theirs: toc).toc
+        for index in merged.pages.indices {
+            if let ink = merged.pages[index].ink, ink.hasPrefix(marker) {
+                let original = String(ink.dropFirst(marker.count))
+                merged.pages[index].ink = original.isEmpty ? nil : original
+                merged.pages[index].history = Array((merged.pages[index].history ?? []).dropFirst())
+            }
+        }
+        toc = merged
+        for page in merged.pages {
+            if let strokes = unsaved.pages[page.id] {
+                cache[page.id] = strokes
+                dirty.insert(page.id)
+                revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page.ink) ?? 0) + 1
+            } else if revisions[page.id] == nil {
+                revisions[page.id] = Self.revision(of: page.ink) ?? 0
+            }
+        }
+        tocDirty = true
+        FrameLog.shared.mark("前回保存できなかった変更を戻した（\(unsaved.pages.count)ページ）")
+        DispatchQueue.main.async { [weak self] in self?.save() }
     }
 
     // MARK: - Changes from other devices
@@ -1089,11 +1151,14 @@ final class NoteDocument: NSObject {
         guard !policy.readOnly else { return }
         Self.saveQueue.sync {}  // let a background save finish first
         guard !isDeleted, !dirty.isEmpty || tocDirty else { return }
+        let keep = unsavedChanges()
         let (snapshot, written) = makeSnapshot()
         let target = url, base = savedTOC, policy = self.policy
-        // Written on the save queue (waited for here): like every other save, never on the main queue.
+        // Written on the save queue (waited for here): like every other save, never on the main
+        // queue; kept on this device first, as every save in a shared folder is.
         var result = Self.saveQueue.sync {
-            Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
+            if let keep { UnsavedChanges.write(keep) }
+            return Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
         }
         if result.error?.isChangedOnStorage == true {
             // Another device's version arrived first (closing the app: no time to wait): it is
