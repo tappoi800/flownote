@@ -31,6 +31,9 @@ enum NoteFileStore {
     /// Tests only: the next save throws after this many files were written (a crash mid-save).
     static var faultAfterWrites: Int?
 
+    /// Tests: every save in a shared folder stops as if another device's version had arrived.
+    static var stopEverySharedSaveForTesting = false
+
     /// Shared folders: own old page files are kept this long after they were written.
     static let sharedPageGrace: TimeInterval = 86_400
 
@@ -130,6 +133,7 @@ enum NoteFileStore {
                let onStorage = try? readTOC(at: url), onStorage != base, onStorage != snapshot.toc {
                 throw NoteFileError.changedOnStorage
             }
+            if policy.shared, stopEverySharedSaveForTesting { throw NoteFileError.changedOnStorage }
             for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
                 try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
             }
@@ -374,6 +378,43 @@ extension NoteFileStore {
             for version in versions { version.isResolved = true }
             try? NSFileVersion.removeOtherVersionsOfItem(at: url)
         }
+    }
+}
+
+/// Changes a save in a shared folder keeps on this device first (Application Support/Unsaved
+/// Changes, outside the note), until a save that has them gets through: so a save that keeps
+/// stopping (another device's version arriving first), the app closing or a crash never loses
+/// what was written. Put back when the note opens next.
+struct UnsavedChanges: Codable {
+    var id: UUID
+    /// The note's table of contents on storage when these changes were made.
+    var base: NoteTOC
+    /// This device's table of contents (pages in order, with the changed ones).
+    var toc: NoteTOC
+    /// The changed pages' strokes, by page id.
+    var pages: [UUID: [PageStroke]]
+    var kept: Date
+
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Unsaved Changes")
+    }
+
+    private static func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+
+    static func read(_ id: UUID) -> UnsavedChanges? {
+        (try? Data(contentsOf: file(id))).flatMap { try? JSONDecoder().decode(UnsavedChanges.self, from: $0) }
+    }
+
+    /// Off the main thread (the save queue).
+    static func write(_ changes: UnsavedChanges) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(changes) {
+            try? NoteFileStore.atomicWrite(data, to: file(changes.id))
+        }
+    }
+
+    static func remove(_ id: UUID) {
+        try? FileManager.default.removeItem(at: file(id))
     }
 }
 
