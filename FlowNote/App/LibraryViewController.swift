@@ -100,7 +100,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         } else if storage.location == nil {
             navigationItem.prompt = nil
         } else {
-            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "(CloudStorage.deviceName)内（iCloud Driveはオフ）"
+            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "\(CloudStorage.deviceName)内（iCloud Driveはオフ）"
         }
     }
 
