@@ -583,6 +583,12 @@ final class RootViewController: UIViewController {
             select(nil)
             return
         }
+        // iPhone: the note is then only viewed (as on a real iPhone).
+        if CloudStorage.viewingOnly {
+            var policy = StoragePolicy()
+            policy.readOnly = true
+            library.use(root: library.root, trash: library.trash, policy: policy)
+        }
         openNote(at: url)
     }
 }
