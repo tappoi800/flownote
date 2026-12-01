@@ -1296,8 +1296,11 @@ enum NoteThumbnail {
 /// Draws strokes as vector paths (round caps and joins, like the editor's capsules), in a
 /// context whose units are page points; `unit` is points per ink unit.
 enum InkDrawing {
+    /// As on screen: each stroke keeps the darker of itself and what is under it (a light
+    /// colour, such as a highlighter's, never hides the page's text).
     static func draw(_ strokes: [PageStroke], unit: CGFloat, in cg: CGContext) {
         cg.saveGState()
+        cg.setBlendMode(.darken)
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
         for stroke in strokes where stroke.p.count >= 2 {
