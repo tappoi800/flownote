@@ -245,6 +245,14 @@ jobs:
                             f"(each {[r['contentDropped'] for r in cs]}), longest {max(r['contentLongestMs'] for r in cs):.0f}ms"
                             if cs else "screen: not measured")
                   print(f"SMOOTH {action}: main dropped avg {dropped:.1f} longest {longest:.0f}ms | {screen}")
+                  if action == "write":
+                      gaps = [r.get("strokeGaps", 0) for r in xs]
+                      print(f"STROKES write: frames checked {[r.get('strokeFrames', 0) for r in xs]}, frames missing a stroke just written {gaps} | "
+                            f"render thread per frame: median {statistics.mean(r.get('renderCpuMedianMs', 0) for r in xs):.2f}ms, "
+                            f"longest {max(r.get('renderCpuMaxMs', 0) for r in xs):.2f}ms")
+                      if any(gaps) or not any(r.get("strokeFrames", 0) for r in xs):
+                          failed = True
+                          print("::error::A stroke just written was missing from a frame (or no frame was checked)")
                   # Recorded only: the CI simulator's drawing times vary too much to judge by
                   # (checked on the device with the frame readout instead).
           if failed:

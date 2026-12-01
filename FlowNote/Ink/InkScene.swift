@@ -55,17 +55,55 @@ final class InkScene {
     var strokes: [InkStroke] = [] {
         didSet {
             version &+= 1
-            onChange?()
+            changed()
         }
     }
     var live: InkStroke? {
-        didSet { onChange?() }
+        didSet {
+            if live != nil { retiredLive = nil }
+            changed()
+        }
     }
     var prediction: [CGPoint] = [] {
-        didSet { onChange?() }
+        didSet { changed() }
     }
     var selection: SelectionRender? {
-        didSet { onChange?() }
+        didSet { changed() }
+    }
+    /// The stroke being written was dropped, not kept (a scribble that erased, a cancelled
+    /// stroke): the renderer stops drawing it at once. A stroke that is kept goes on being drawn
+    /// as the live stroke until it is drawn as committed ink (never a frame without it).
+    private(set) var retiredLive: ObjectIdentifier?
+
+    func retire(_ stroke: InkStroke) {
+        retiredLive = ObjectIdentifier(stroke)
+        changed()
+    }
+
+    // MARK: One hand-over for several changes
+
+    private var batchDepth = 0
+    private var changedInBatch = false
+
+    /// Changes made in `body` reach the renderer together, as one state (for example: the live
+    /// stroke ends and the same stroke is added to the committed ink): the render thread never
+    /// sees a state in between.
+    func batch(_ body: () -> Void) {
+        batchDepth += 1
+        body()
+        batchDepth -= 1
+        if batchDepth == 0, changedInBatch {
+            changedInBatch = false
+            onChange?()
+        }
+    }
+
+    private func changed() {
+        if batchDepth > 0 {
+            changedInBatch = true
+        } else {
+            onChange?()
+        }
     }
     /// Bumped whenever `strokes` is replaced or changed, so the GPU copy can be updated.
     private(set) var version = 0
@@ -73,11 +111,11 @@ final class InkScene {
 
     /// The live stroke's points changed (the renderer redraws everything visible each frame).
     func invalidate(_ points: [CGPoint], width: CGFloat) {
-        onChange?()
+        changed()
     }
 
     func setNeedsDisplay() {
-        onChange?()
+        changed()
     }
 
     /// Set when strokes were edited in place; the GPU copy must be rebuilt from scratch.
@@ -87,7 +125,7 @@ final class InkScene {
     func strokesEditedInPlace() {
         needsFullRebuild = true
         version &+= 1
-        onChange?()
+        changed()
     }
 
     /// These strokes were edited in place (moved with their page): only they are sent to the GPU again.
@@ -97,7 +135,7 @@ final class InkScene {
         guard !strokes.isEmpty else { return }
         editedStrokes.formUnion(strokes.map(ObjectIdentifier.init))
         version &+= 1
-        onChange?()
+        changed()
     }
 
     func takeEditedStrokes() -> Set<ObjectIdentifier> {
