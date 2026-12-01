@@ -198,7 +198,7 @@ final class SyncTests: XCTestCase {
         }
         XCTAssertTrue(a.hasUnsavedChanges, "nothing got through")
         XCTAssertTrue(try storedStrokes(url).isEmpty, "nothing in the note's folder")
-        XCTAssertNotNil(UnsavedChanges.read(id), "kept on this device")
+        XCTAssertNotNil(UnsavedChanges.read(id, device: "aaaa"), "kept on this device")
 
         // The app is gone (crashed): this instance never writes again.
         a.isDeleted = true
@@ -213,7 +213,7 @@ final class SyncTests: XCTestCase {
         again.close(b)
         NoteDocument.saveQueue.sync {}
         XCTAssertEqual(Set(try storedStrokes(url).map { $0[1] }), [11, 12], "every stroke is in the note")
-        XCTAssertNil(UnsavedChanges.read(id), "the copy on this device goes once saved")
+        XCTAssertNil(UnsavedChanges.read(id, device: "aaaa"), "the copy on this device goes once saved")
     }
 
     func testKeptStrokesGoTogetherWithAnotherDevicesChanges() throws {
