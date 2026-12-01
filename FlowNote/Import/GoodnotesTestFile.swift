@@ -13,6 +13,8 @@ enum GoodnotesTestFile {
         var dash: Float? = nil
         /// Moved since it was written (by the lasso): kept as written plus this (body `6`).
         var offset: CGPoint? = nil
+        /// A shape (drawn and held): its corners in `9`, the line's own points empty.
+        var shape = false
     }
 
     struct Page {
@@ -75,6 +77,11 @@ enum GoodnotesTestFile {
                 notes.append(header(element).record)
                 notes.append(Proto().message(7, stroke(element, line)).record)
             }
+            // An erased shape: Goodnotes keeps its record, marked `14` 1 (its header `3` 1).
+            let erased = id()
+            let gone = Line(points: [CGPoint(x: 10, y: 10), CGPoint(x: 900, y: 10)], width: 2, shape: true)
+            notes.append(header(erased).varint(3, 1).record)
+            notes.append(Proto().message(7, stroke(erased, gone).varint(14, 1)).record)
             for line in page.onSticky where page.sticky != nil {
                 let element = id()
                 var moved = line
@@ -162,9 +169,10 @@ enum GoodnotesTestFile {
                 .words([]), .words([]), .words([]), .words([]), .shorts([]),
             ])
         } else {
-            // Pen: a point to start, then straight segments (kind 0), no curves.
-            let kinds = line.points.map { _ in UInt16(0) }
-            let points = line.points.flatMap { [Float($0.x).bitPattern, Float($0.y).bitPattern] }
+            // Pen: a point to start, then straight segments (kind 0), no curves. A shape's
+            // points are in `9` instead.
+            let kinds = line.shape ? [] : line.points.map { _ in UInt16(0) }
+            let points = line.shape ? [] : line.points.flatMap { [Float($0.x).bitPattern, Float($0.y).bitPattern] }
             let dash = line.dash.map { [$0.bitPattern, Float(0).bitPattern] } ?? []
             tpl = Tpl.write("vuA(v)A(S(uu))A(S(uuuu))vA(f)", [
                 .short(2), .word(Float(line.width).bitPattern), .shorts(kinds), .words(points, per: 2), .words([], per: 4),
@@ -177,7 +185,14 @@ enum GoodnotesTestFile {
         var body = Proto().string(1, element).bytes(2, AppleLZ4.stored(tpl))
             .message(4, Proto().float(1, r).float(2, g).float(3, b).float(4, a))
             .message(6, offset)
-            .message(15, Proto().varint(1, 3).varint(2, 1)).varint(21, 24)
+        if line.shape {
+            var corners = Proto()
+            for p in line.points { corners = corners.message(1, Proto().float(1, Float(p.x)).float(2, Float(p.y))) }
+            body = body.message(9, Proto().message(1, corners).message(5, Proto().varint(2, 1)).float(15, Float(line.width)))
+        } else {
+            body = body.string(9, "")
+        }
+        body = body.message(15, Proto().varint(1, 3).varint(2, 1)).varint(21, 24)
         if line.widths != nil { body = body.varint(3, 1) }
         return body
     }
