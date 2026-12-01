@@ -23,6 +23,10 @@ final class FrameLog: NSObject {
         /// longest CPU time (ms), longest GPU time (ms), most tiles.
         var drawn = 0; var gap: Double = 0; var cpu: Double = 0; var gpu: Double = 0; var tiles = 0
         var renderGaps: [Double] = []
+        /// The render thread's display link started or resumed during this main frame.
+        var resumed = false
+        /// The longest render gap came within 3 callbacks of a resume.
+        var gapAfterResume = false
     }
     private struct Event {
         var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]
@@ -54,6 +58,7 @@ final class FrameLog: NSObject {
         link.add(to: .main, forMode: .common)
         self.link = link
         RenderLog.shared.setEnabled(true)
+        watchRunLoop()
     }
 
     func stop() {
@@ -61,6 +66,54 @@ final class FrameLog: NSObject {
         link = nil
         last = 0
         RenderLog.shared.setEnabled(false)
+        for observer in runLoopObservers { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        runLoopObservers.removeAll()
+    }
+
+    // MARK: Main run loop passes
+
+    /// Every turn of the main run loop is timed: from waking up to going back to sleep, split
+    /// into the work done (events, timers, queued blocks) and the commit of the views to the
+    /// screen (Core Animation's commit, which runs just before the run loop sleeps). A turn longer
+    /// than `slowPass` is marked in the log with its split and what ran in it, so a frame the main
+    /// thread missed shows whether our code, the views' commit or a system part held it up.
+    private var runLoopObservers: [CFRunLoopObserver] = []
+    private var passStart: CFTimeInterval = 0
+    private var commitStart: CFTimeInterval = 0
+    private var passMarks: [String] = []
+    private static let slowPass: CFTimeInterval = 0.006
+
+    private func watchRunLoop() {
+        guard runLoopObservers.isEmpty else { return }
+        let main = CFRunLoopGetMain()
+        // Woke up (first of all observers).
+        let wake = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, Int.min) { [weak self] _, _ in
+            self?.passStart = CACurrentMediaTime()
+            self?.passMarks.removeAll()
+        }
+        // About to sleep, before Core Animation's commit (its observer has order 2000000).
+        let beforeCommit = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_999) { [weak self] _, _ in
+            self?.commitStart = CACurrentMediaTime()
+        }
+        // About to sleep, after everything else.
+        let sleep = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, Int.max) { [weak self] _, _ in
+            self?.passEnded()
+        }
+        for observer in [wake, beforeCommit, sleep].compactMap({ $0 }) {
+            CFRunLoopAddObserver(main, observer, .commonModes)
+            runLoopObservers.append(observer)
+        }
+    }
+
+    private func passEnded() {
+        let now = CACurrentMediaTime()
+        defer { passStart = 0; commitStart = 0; passMarks.removeAll() }
+        guard passStart > 0, now - passStart > Self.slowPass else { return }
+        let commit = commitStart >= passStart ? now - commitStart : 0
+        let work = (now - passStart) - commit
+        let what = passMarks.isEmpty ? "" : "（この間: \(passMarks.joined(separator: "、"))）"
+        mark(String(format: "メインの1周 %.1fms = 処理 %.1fms + 画面の確定 %.1fms%@", (now - passStart) * 1000,
+                    work * 1000, commit * 1000, what))
     }
 
     /// The editor reports its main-thread frame work and the scroll position.
@@ -74,6 +127,7 @@ final class FrameLog: NSObject {
     func mark(_ text: String) {
         guard link != nil else { return }
         let now = CACurrentMediaTime()
+        if passStart > 0, !text.hasPrefix("メインの1周") { passMarks.append(text) }
         recentMarks.append((now, text))
         for i in events.indices { events[i].marks.append((now, text)) }
     }
@@ -98,6 +152,8 @@ final class FrameLog: NSObject {
         if let render = RenderLog.shared.take() {
             for record in render.frames {
                 if record.drew { frame.drawn += 1 }
+                if record.sinceResume == 1 { frame.resumed = true }
+                if record.gap > frame.gap { frame.gapAfterResume = record.sinceResume <= 3 }
                 frame.gap = max(frame.gap, record.gap)
                 frame.renderGaps.append(record.gap)
                 frame.cpu = max(frame.cpu, record.cpu)
@@ -145,7 +201,9 @@ final class FrameLog: NSObject {
             let renderLate = frame.gap > frameTime * 1500
             text += String(format: "%8.1f %8.1f %8.1f %7.1f | %6d %8.1f %7.1f %7.1f %5d | %8.1f%@\n", (frame.t - event.start) * 1000,
                            frame.dt, stall, frame.work, frame.drawn, frame.gap, frame.cpu, frame.gpu, frame.tiles, frame.y,
-                           (frame.dt > frameTime * 1500 ? "  ★メイン" : "") + (renderLate ? "  ☆描画" : ""))
+                           (frame.dt > frameTime * 1500 ? "  ★メイン" : "")
+                            + (renderLate ? (frame.gapAfterResume ? "  ☆描画（休止からの再開直後）" : "  ☆描画") : "")
+                            + (frame.resumed ? "  ▷描画再開" : ""))
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
         text += "\n"

@@ -83,8 +83,10 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     }
 
     func reload() {
+        let start = CACurrentMediaTime()
         entries = NoteLibrary.shared.list()
         if isViewLoaded { tableView.reloadData() }
+        FrameLog.shared.mark(String(format: "ライブラリの一覧を読み直した %.1fms", (CACurrentMediaTime() - start) * 1000))
     }
 
     private func create(blank: Bool) {

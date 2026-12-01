@@ -96,7 +96,9 @@ final class RootViewController: UIViewController {
         }
         refresh()
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
+            let start = CACurrentMediaTime()
             self?.refresh()
+            FrameLog.shared.mark(String(format: "タブを作り直した（ライブラリの変化） %.1fms", (CACurrentMediaTime() - start) * 1000))
         }
     }
 

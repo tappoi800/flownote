@@ -667,6 +667,7 @@ final class NoteDocument: NSObject {
             let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                FrameLog.shared.mark("自動保存の書き込みが終わった")
                 self.saveInFlight = false
                 if case .failure(let error) = result { NSLog("FlowNote: save failed: %@", String(describing: error)) }
                 self.finishSave(snapshot, written: written, error: result.error)
