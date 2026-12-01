@@ -234,6 +234,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func makePageMenu() -> UIMenu {
         UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self else { return completion([]) }
+            FrameLog.shared.begin("ページメニューを開いた")
             func templates(_ offset: Int) -> [UIAction] {
                 TemplateLibrary.shared.items.map { item in
                     UIAction(title: item.name) { [weak self] _ in self?.insertPage(item, offset: offset) }
