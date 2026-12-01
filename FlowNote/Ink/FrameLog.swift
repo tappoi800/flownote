@@ -3,11 +3,14 @@ import UIKit
 
 /// Developer frame log (Settings > tap the version 5 times > フレームを記録).
 ///
-/// For each page add and each scroll it keeps every frame from 0.5 s before to 2 s after:
-/// time, frame length, how long the main thread was held up, the time spent in the editor's
-/// frame work and in the Metal draw, and the scroll position (to see jumps that are not dropped
-/// frames), plus marks of what happened (let go, page added, animation ended, ink loaded,
-/// autosave, ...). "ログを書き出す" shares the file (save it to the Files app).
+/// For each page add, scroll and pen-down it keeps every frame from 0.5 s before to 2 s after.
+/// Two threads are recorded side by side:
+/// - the main thread (input and views): frame length, how long it was held up, its frame work;
+/// - the render thread (the note on screen), per main frame: frames drawn, the longest gap
+///   between its display frames (more than one display frame = a frame the screen did not
+///   get), its CPU time, the GPU time and the tiles drawn;
+/// plus the scroll position and marks of what happened (let go, page added, animation ended,
+/// ink loaded, autosave, ...). "ログを書き出す" shares the file (save it to the Files app).
 final class FrameLog: NSObject {
     static let shared = FrameLog()
     static let defaultsKey = "FlowNoteFrameLog"
@@ -15,8 +18,11 @@ final class FrameLog: NSObject {
     var isEnabled: Bool { UserDefaults.standard.bool(forKey: Self.defaultsKey) }
 
     private struct Frame {
-        var t: CFTimeInterval; var dt: Double; var work: Double; var draw: Double
-        var wait: Double; var gpu: Double; var tiles: Int; var skipped: Bool; var y: Double
+        var t: CFTimeInterval; var dt: Double; var work: Double; var y: Double
+        /// Render thread during this main frame: frames drawn, longest display-frame gap (ms),
+        /// longest CPU time (ms), longest GPU time (ms), most tiles.
+        var drawn = 0; var gap: Double = 0; var cpu: Double = 0; var gpu: Double = 0; var tiles = 0
+        var renderGaps: [Double] = []
     }
     private struct Event {
         var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]
@@ -29,7 +35,7 @@ final class FrameLog: NSObject {
     private var recent: [Frame] = []           // the last 0.5 s, always
     private var recentMarks: [(CFTimeInterval, String)] = []
     private var events: [Event] = []           // open events (until 2 s after their start)
-    private var pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, skipped: false, y: 0)
+    private var pending = Frame(t: 0, dt: 0, work: 0, y: 0)
     /// What the editor shows (zoom, page kind...), written in each event's header.
     var context = ""
     var isRunning: Bool { link != nil }
@@ -47,24 +53,20 @@ final class FrameLog: NSObject {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         self.link = link
+        RenderLog.shared.setEnabled(true)
     }
 
     func stop() {
         link?.invalidate()
         link = nil
         last = 0
+        RenderLog.shared.setEnabled(false)
     }
 
-    /// The editor reports its frame work, Metal draw (of which waiting for a drawable), the GPU
-    /// time of frames finished meanwhile, tiles drawn and the scroll position.
-    func editorFrame(work: Double, draw: Double, wait: Double, gpu: Double, tiles: Int, skipped: Bool, y: Double) {
+    /// The editor reports its main-thread frame work and the scroll position.
+    func editorFrame(work: Double, y: Double) {
         guard link != nil else { return }
         pending.work += work
-        pending.draw += draw
-        pending.wait += wait
-        pending.gpu = max(pending.gpu, gpu)
-        pending.tiles = max(pending.tiles, tiles)
-        pending.skipped = pending.skipped || skipped
         pending.y = y
     }
 
@@ -91,7 +93,19 @@ final class FrameLog: NSObject {
         var frame = pending
         frame.t = link.timestamp
         frame.dt = (link.timestamp - last) * 1000
-        pending = Frame(t: 0, dt: 0, work: 0, draw: 0, wait: 0, gpu: 0, tiles: 0, skipped: false, y: pending.y)
+        // The render thread's frames since the last main frame (tried only: if the render thread
+        // is writing them right now they come with the next main frame).
+        if let render = RenderLog.shared.take() {
+            for record in render.frames {
+                if record.drew { frame.drawn += 1 }
+                frame.gap = max(frame.gap, record.gap)
+                frame.renderGaps.append(record.gap)
+                frame.cpu = max(frame.cpu, record.cpu)
+                frame.tiles = max(frame.tiles, record.tiles)
+            }
+            frame.gpu = render.gpu.max() ?? 0
+        }
+        pending = Frame(t: 0, dt: 0, work: 0, y: pending.y)
         recent.append(frame)
         recent.removeAll { link.timestamp - $0.t > 0.5 }
         recentMarks.removeAll { link.timestamp - $0.0 > 0.5 }
@@ -107,17 +121,20 @@ final class FrameLog: NSObject {
         let late = after.filter { $0.dt > frameTime * 1500 }
         let dropped = late.reduce(0) { $0 + Int(($1.dt / (frameTime * 1000)).rounded()) - 1 }
         let longest = after.map(\.dt).max() ?? 0
-        text += String(format: "後: 落ちたコマ %d / 最長 %.1fms\n", dropped, longest)
-        // Uneven pace (8 ms and 17 ms frames mixed) shows as judder even without long frames.
-        let drawn = after.filter { $0.draw > 0 }.map(\.draw).sorted()
+        text += String(format: "後: メイン（入力・画面の部品） 落ちたコマ %d / 最長 %.1fms / 処理 最大 %.1fms\n",
+                       dropped, longest, after.map(\.work).max() ?? 0)
+        // The note on screen: render-thread display frames more than one display frame apart.
+        let gaps = after.flatMap(\.renderGaps).filter { $0 > 0 }
+        let lateGaps = gaps.filter { $0 > frameTime * 1500 }
+        let missed = lateGaps.reduce(0) { $0 + Int(($1 / (frameTime * 1000)).rounded()) - 1 }
+        let cpus = after.map(\.cpu).filter { $0 > 0 }.sorted()
         let gpus = after.map(\.gpu).filter { $0 > 0 }.sorted()
-        let waits = after.filter { $0.draw > 0 }.map(\.wait).sorted()
         func median(_ xs: [Double]) -> Double { xs.isEmpty ? 0 : xs[xs.count / 2] }
-        text += String(format: "後: 間隔が乱れたコマ %d / %d（%.0f%%） / 描画 中央 %.1fms（うち画面待ち %.1fms） / GPU 中央 %.1fms 最大 %.1fms / 見送り %d\n",
-                       late.count, after.count, after.isEmpty ? 0 : Double(late.count) / Double(after.count) * 100,
-                       median(drawn), median(waits), median(gpus), gpus.last ?? 0, after.filter(\.skipped).count)
+        text += String(format: "後: ノートの描画（描画スレッド） 描いたコマ %d / 落ちたコマ %d / 最長間隔 %.1fms / 描画 中央 %.1fms 最大 %.1fms / GPU 中央 %.1fms 最大 %.1fms\n",
+                       after.reduce(0) { $0 + $1.drawn }, missed, gaps.max() ?? 0,
+                       median(cpus), cpus.last ?? 0, median(gpus), gpus.last ?? 0)
         text += "状態: \(event.context) / \(Self.deviceState)\n"
-        text += "   時刻ms   長さms  止まりms  処理ms  描画ms  画面待ち   GPUms タイル   位置y\n"
+        text += "   時刻ms   長さms  止まりms  処理ms | 描いた 最長間隔  描画ms   GPUms タイル |   位置y\n"
         var marks = event.marks.sorted { $0.0 < $1.0 }
         for frame in event.frames {
             while let mark = marks.first, mark.0 <= frame.t {
@@ -125,21 +142,28 @@ final class FrameLog: NSObject {
                 marks.removeFirst()
             }
             let stall = max(0, frame.dt - frameTime * 1000)
-            text += String(format: "%8.1f %8.1f %8.1f %7.1f %7.1f %8.1f %7.1f %5d %8.1f%@\n", (frame.t - event.start) * 1000,
-                           frame.dt, stall, frame.work, frame.draw, frame.wait, frame.gpu, frame.tiles, frame.y,
-                           (frame.skipped ? "  見送り" : "") + (frame.dt > frameTime * 1500 ? "  ★" : ""))
+            let renderLate = frame.gap > frameTime * 1500
+            text += String(format: "%8.1f %8.1f %8.1f %7.1f | %6d %8.1f %7.1f %7.1f %5d | %8.1f%@\n", (frame.t - event.start) * 1000,
+                           frame.dt, stall, frame.work, frame.drawn, frame.gap, frame.cpu, frame.gpu, frame.tiles, frame.y,
+                           (frame.dt > frameTime * 1500 ? "  ★メイン" : "") + (renderLate ? "  ☆描画" : ""))
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
         text += "\n"
         guard let data = text.data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: fileURL) {
-            handle.seekToEndOfFile()
-            handle.write(data)
-            try? handle.close()
-        } else {
-            try? data.write(to: fileURL)
+        // Written in the background: the log must not hold the main thread up itself.
+        let url = fileURL
+        Self.writeQueue.async {
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
         }
     }
+
+    private static let writeQueue = DispatchQueue(label: "flownote.frame-log", qos: .utility)
 
     /// Heat and Low Power Mode (either can make iPadOS slow the screen down).
     private static var deviceState: String {
@@ -155,6 +179,14 @@ final class FrameLog: NSObject {
     }
 
     func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+        let url = fileURL
+        Self.writeQueue.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// The file with every event written so far (sharing it, CI): waits for the writes, so only
+    /// when the person asks for the file, never while drawing.
+    func flushedFileURL() -> URL {
+        Self.writeQueue.sync {}
+        return fileURL
     }
 }

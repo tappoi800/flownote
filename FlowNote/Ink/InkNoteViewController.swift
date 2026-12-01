@@ -1,4 +1,4 @@
-import MetalKit
+import Metal
 import PDFKit
 import UIKit
 
@@ -44,6 +44,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Pages whose ink is in the scene, and what the note had for them (scene objects).
     private(set) var loadedPages = Set<Int>()
     private var syncedPages: [Int: [InkStroke]] = [:]
+    /// Pages whose ink was read and turned into canvas strokes in the background, for the layout
+    /// of that generation (a new layout makes them stale).
+    private var convertedPages: [Int: (generation: Int, strokes: [InkStroke])] = [:]
+    private var layoutGeneration = 0
+    private static let convertQueue = DispatchQueue(label: "flownote.ink-convert", qos: .userInitiated)
     /// Pages changed elsewhere while this view was busy (applied when it is idle again).
     private var pendingReload = Set<Int>()
     private var syncScheduled = false
@@ -217,7 +222,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             showPage(index, animated: true)
         }
         FrameLog.shared.mark("挿入した・タイルを準備")
-        renderer.tiles.prepare(region: from.union(to), level: level) { start(true) }
+        renderer.prepareTiles(region: from.union(to), level: level) { start(true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { start(false) }
     }
 
@@ -251,11 +256,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
     private let scrollView = UIScrollView()
     private let contentView = UIView()
-    private let metalView = MTKView()
     private lazy var renderer: NoteRenderer = {
-        guard let renderer = NoteRenderer(view: metalView) else { fatalError("Metal is not available") }
+        guard let renderer = NoteRenderer() else { fatalError("Metal is not available") }
         return renderer
     }()
+    /// The note is drawn into this view by the render thread.
+    private var metalView: MetalCanvasView { renderer.view }
     /// The ink model (strokes, live stroke, prediction) drawn by the renderer.
     private var inkView: InkScene { renderer.scene }
     private var displayLink: CADisplayLink?
@@ -363,13 +369,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
         metalView.frame = view.bounds
         metalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        metalView.isPaused = true
-        metalView.enableSetNeedsDisplay = false
         metalView.isUserInteractionEnabled = false
-        metalView.delegate = renderer
-        renderer.transformProvider = { [weak self] in
-            self?.canvasTransform() ?? CanvasTransform(origin: .zero, scale: 1)
-        }
         view.addSubview(metalView)
 
         scrollView.frame = view.bounds
@@ -430,6 +430,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         FrameLog.shared.startIfEnabled()
+        renderer.setRunning(true)
         startDisplayLink()
     }
 
@@ -441,54 +442,43 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         onViewStateChange?(currentViewState())
         displayLink?.invalidate()
         displayLink = nil
+        renderer.setRunning(false)
     }
 
     // MARK: - Frames
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick))
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
-    /// Draw a frame when something changed: ink, tiles, or where the content is on screen.
-    /// CI only: when set, every tick appends (whole tick, Metal draw) in milliseconds.
+    /// CI only: when set, every tick appends (whole tick, 0) in milliseconds.
     static var ciFrameLog: [(tick: Double, draw: Double)]?
 
-    @objc private func tick() {
+    /// The main thread's part of a frame: page loading steps, handing the scroll / zoom position
+    /// (for this display frame) to the render thread, and the overlays. Nothing is drawn here and
+    /// nothing here waits for the render thread.
+    @objc private func tick(_ link: CADisplayLink) {
         guard renderer.layout != nil else { return }
         let tickStart = CACurrentMediaTime()
-        var drawTime: Double = 0
-        var skipped = false
         defer {
             if Self.ciFrameLog != nil {
-                Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, drawTime * 1000))
+                Self.ciFrameLog?.append(((CACurrentMediaTime() - tickStart) * 1000, 0))
             }
             if FrameLog.shared.isRunning {
-                let gpu = renderer.takeGPUTimes()
-                FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, draw: drawTime * 1000,
-                                            wait: drawTime > 0 ? renderer.lastDrawableWait : 0,
-                                            gpu: gpu.max() ?? 0, tiles: drawTime > 0 ? renderer.lastTileCount : 0,
-                                            skipped: skipped, y: Double(scrollView.contentOffset.y))
+                FrameLog.shared.editorFrame(work: (CACurrentMediaTime() - tickStart) * 1000, y: Double(scrollView.contentOffset.y))
                 FrameLog.shared.context = frameLogContext
             }
         }
         updateLoadedPages()
         doPageWork()
-        if renderer.needsRender || renderer.lastTransform != canvasTransform(), !renderer.canDrawWithoutWaiting {
-            // The screen still has frames to show: draw next tick instead of stopping here.
-            skipped = true
-        } else if renderer.needsRender || renderer.lastTransform != canvasTransform() {
-            let drawStart = CACurrentMediaTime()
-            metalView.draw()
-            drawTime = CACurrentMediaTime() - drawStart
-
-            if let done = onFirstFrame {
-                onFirstFrame = nil
-                done()
-            }
+        renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
+        if let done = onFirstFrame {
+            onFirstFrame = nil
+            renderer.afterNextFrame(done)
         }
         updateOverlay()
     }
@@ -518,6 +508,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        renderer.setViewSize(metalView.bounds.size, scale: screenScale)
         let width = scrollView.bounds.width
         if width > 0, abs(width - layoutWidth) > 0.01 {
             relayout(forWidth: width)
@@ -746,8 +737,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
         layout = newLayout
         layoutPageIDs = newIDs
-        renderer.layout = newLayout
-        renderer.tiles.update(layout: newLayout, pageMap: pageMap)
+        layoutGeneration += 1
+        convertedPages.removeAll()
+        renderer.setLayout(newLayout, pageMap: pageMap)
         // A taller (or shorter) column; the zoom and the spot on screen stay.
         let zoom = scrollView.zoomScale
         let offset = scrollView.contentOffset
@@ -783,8 +775,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func canvasStroke(_ stroke: PageStroke, page: Int) -> InkStroke {
-        let origin = layout?.pages[page].frame.origin ?? .zero
-        let k = canvasPerInkUnit
+        Self.canvasStroke(stroke, origin: layout?.pages[page].frame.origin ?? .zero, k: canvasPerInkUnit)
+    }
+
+    private static func canvasStroke(_ stroke: PageStroke, origin: CGPoint, k: CGFloat) -> InkStroke {
         let color = stroke.c.count == 3 ? SIMD3<Float>(stroke.c[0], stroke.c[1], stroke.c[2]) : SIMD3<Float>(0, 0, 0)
         let result = InkStroke(width: CGFloat(stroke.w) * k, color: color)
         result.points = stride(from: 0, to: stroke.p.count - 1, by: 2).map {
@@ -813,11 +807,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private func pageIndex(atY y: CGFloat) -> Int {
         guard let pages = layout?.pages, !pages.isEmpty else { return 0 }
-        for (index, page) in pages.enumerated() {
-            let next = index + 1 < pages.count ? pages[index + 1].frame.minY : .infinity
-            if y < (page.frame.maxY + next) / 2 { return index }
+        // The first page whose lower boundary (half way to the next page) is below y.
+        var low = 0, high = pages.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            let boundary = (pages[mid].frame.maxY + pages[mid + 1].frame.minY) / 2
+            if y < boundary { high = mid } else { low = mid + 1 }
         }
-        return pages.count - 1
+        return low
     }
 
     private static func same(_ a: [InkStroke], _ b: [InkStroke]) -> Bool {
@@ -902,7 +899,27 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         for page in order {
             requestedPages.insert(page)
-            note.loadInk(page) { [weak self] in self?.readyPages.append(page) }
+            note.loadInk(page) { [weak self] in self?.convertInBackground(page) }
+        }
+    }
+
+    /// The page's ink is in memory: it is turned into canvas strokes on a background queue, then
+    /// the page is ready to be put into the scene (`doPageWork`, main thread, only appends).
+    private func convertInBackground(_ page: Int) {
+        guard let layout, layout.pages.indices.contains(page), let ink = note.cachedInk(page) else {
+            readyPages.append(page)
+            return
+        }
+        let origin = layout.pages[page].frame.origin
+        let k = canvasPerInkUnit
+        let generation = layoutGeneration
+        Self.convertQueue.async { [weak self] in
+            let strokes = ink.map { Self.canvasStroke($0, origin: origin, k: k) }
+            DispatchQueue.main.async {
+                guard let self, self.layoutGeneration == generation else { return }
+                self.convertedPages[page] = (generation, strokes)
+                self.readyPages.append(page)
+            }
         }
     }
 
@@ -933,7 +950,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             return
         }
         let start = CACurrentMediaTime()
-        let fresh = ink.map { canvasStroke($0, page: page) }
+        let fresh: [InkStroke]
+        if let converted = convertedPages.removeValue(forKey: page), converted.generation == layoutGeneration,
+           converted.strokes.count == ink.count {
+            fresh = converted.strokes
+        } else {
+            fresh = ink.map { canvasStroke($0, page: page) }
+        }
         syncedPages[page] = fresh
         loadedPages.insert(page)
         if !fresh.isEmpty { inkView.strokes += fresh }
@@ -1000,6 +1023,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + dy))
     }
 
+    /// Zooms to `scale`, keeping the middle of the screen in place (CI: pinching, frame by frame).
+    func zoomForTesting(_ scale: CGFloat) {
+        let old = max(scrollView.zoomScale, 0.0001)
+        let size = scrollView.bounds.size
+        let mid = CGPoint(x: (scrollView.contentOffset.x + size.width / 2) / old, y: (scrollView.contentOffset.y + size.height / 2) / old)
+        scrollView.zoomScale = scale
+        let z = scrollView.zoomScale
+        scrollView.contentOffset = CGPoint(x: max(mid.x * z - size.width / 2, 0), y: max(mid.y * z - size.height / 2, 0))
+    }
+
     /// Scrolls so that page `index` is at the top (CI and tests).
     func showPage(_ index: Int, animated: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
@@ -1030,13 +1063,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         layout = newLayout
         layoutPageIDs = note.toc.pages.map(\.id)
         layoutWidth = width
+        layoutGeneration += 1
+        convertedPages.removeAll()
 
         scrollView.zoomScale = 1
         contentView.frame = CGRect(origin: .zero, size: newLayout.contentSize)
         scrollView.contentSize = newLayout.contentSize
 
-        renderer.layout = newLayout
-        renderer.tiles.reset(layout: newLayout)
+        renderer.setLayout(newLayout, pageMap: nil)
 
         // The ink is reloaded from the note at the new size (the note keeps it in page units).
         loadedPages = []
