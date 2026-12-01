@@ -387,6 +387,8 @@ extension NoteFileStore {
 /// what was written. Put back when the note opens next.
 struct UnsavedChanges: Codable {
     var id: UUID
+    /// The install that made them (each keeps its own file).
+    var device: String
     /// The note's table of contents on storage when these changes were made.
     var base: NoteTOC
     /// This device's table of contents (pages in order, with the changed ones).
@@ -399,22 +401,24 @@ struct UnsavedChanges: Codable {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Unsaved Changes")
     }
 
-    private static func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+    private static func file(_ id: UUID, _ device: String) -> URL {
+        folder.appendingPathComponent("\(id.uuidString)-\(device).json")
+    }
 
-    static func read(_ id: UUID) -> UnsavedChanges? {
-        (try? Data(contentsOf: file(id))).flatMap { try? JSONDecoder().decode(UnsavedChanges.self, from: $0) }
+    static func read(_ id: UUID, device: String = NoteFormat.deviceTag) -> UnsavedChanges? {
+        (try? Data(contentsOf: file(id, device))).flatMap { try? JSONDecoder().decode(UnsavedChanges.self, from: $0) }
     }
 
     /// Off the main thread (the save queue).
     static func write(_ changes: UnsavedChanges) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(changes) {
-            try? NoteFileStore.atomicWrite(data, to: file(changes.id))
+            try? NoteFileStore.atomicWrite(data, to: file(changes.id, changes.device))
         }
     }
 
-    static func remove(_ id: UUID) {
-        try? FileManager.default.removeItem(at: file(id))
+    static func remove(_ id: UUID, device: String = NoteFormat.deviceTag) {
+        try? FileManager.default.removeItem(at: file(id, device))
     }
 }
 
