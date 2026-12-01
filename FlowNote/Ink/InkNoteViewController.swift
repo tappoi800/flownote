@@ -1000,6 +1000,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + dy))
     }
 
+    /// Zooms to `scale`, keeping the middle of the screen in place (CI: pinching, frame by frame).
+    func zoomForTesting(_ scale: CGFloat) {
+        let old = max(scrollView.zoomScale, 0.0001)
+        let size = scrollView.bounds.size
+        let mid = CGPoint(x: (scrollView.contentOffset.x + size.width / 2) / old, y: (scrollView.contentOffset.y + size.height / 2) / old)
+        scrollView.zoomScale = scale
+        let z = scrollView.zoomScale
+        scrollView.contentOffset = CGPoint(x: max(mid.x * z - size.width / 2, 0), y: max(mid.y * z - size.height / 2, 0))
+    }
+
     /// Scrolls so that page `index` is at the top (CI and tests).
     func showPage(_ index: Int, animated: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }

@@ -224,7 +224,7 @@ jobs:
           failed = False
           for label, file in [("new", "shots/add-page-timing-new.json")]:
               rows = json.load(open(file))
-              for action in ["write", "scroll", "menu", "pull"]:
+              for action in ["write", "scroll", "zoom", "menu", "pull"]:
                   xs = [r for r in rows if r["action"] == action]
                   dropped = statistics.mean(r["afterDropped"] for r in xs)
                   print(f"ADD PAGE {label} {action}: frames drawn avg {statistics.mean(r['drawnFrames'] for r in xs):.0f}, "
@@ -238,6 +238,13 @@ jobs:
                   print(f"ADD PAGE {label} {action}: before: dropped {statistics.mean(r['beforeDropped'] for r in xs):.1f} | "
                         f"after: dropped avg {dropped:.1f} (each {[r['afterDropped'] for r in xs]}), "
                         f"longest {longest:.0f}ms (each {[round(r['afterLongestMs']) for r in xs]}) | main thread: {breakdown}")
+                  # SMOOTH: main = the main thread's display link (input and UI); screen = frames
+                  # whose content did not change while it should have (the Metal frames presented).
+                  cs = [r for r in xs if "contentDropped" in r]
+                  screen = (f"screen dropped avg {statistics.mean(r['contentDropped'] for r in cs):.1f} "
+                            f"(each {[r['contentDropped'] for r in cs]}), longest {max(r['contentLongestMs'] for r in cs):.0f}ms"
+                            if cs else "screen: not measured")
+                  print(f"SMOOTH {action}: main dropped avg {dropped:.1f} longest {longest:.0f}ms | {screen}")
                   # Recorded only: the CI simulator's drawing times vary too much to judge by
                   # (checked on the device with the frame readout instead).
           if failed:
