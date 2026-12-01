@@ -32,7 +32,7 @@ targets:
         PRODUCT_NAME: FlowNote
         INFOPLIST_FILE: FlowNote/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"  # iPad; iPhone views only (docs/icloud-sync.md)
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
