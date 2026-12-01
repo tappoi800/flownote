@@ -249,6 +249,12 @@ extension RootViewController {
                         row["tickMaxMs"] = frames.map { $0.tick }.max() ?? 0
                         let presents = RenderStats.stop()
                         row["drawnFrames"] = presents.count
+                        let strokes = RenderStats.strokeCheck
+                        row["strokeFrames"] = strokes.frames
+                        row["strokeGaps"] = strokes.gaps
+                        let cpu = RenderStats.renderCPU
+                        row["renderCpuMedianMs"] = cpu.median
+                        row["renderCpuMaxMs"] = cpu.max
                         if let window = contentWindow {
                             let frame = (row["frameMs"] as? Double ?? 1000.0 / 60) / 1000
                             let content = RenderStats.dropped(presents, from: window.from, to: window.to, frame: frame)
