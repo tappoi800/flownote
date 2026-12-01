@@ -182,6 +182,65 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(all, [5, 6], "A's save did not write over B's")
     }
 
+    func testStrokesSurviveSavesThatKeepStoppingAndACrash() throws {
+        let device = NoteLibrary(root: root, policy: shared("aaaa"))
+        let url = try device.createBlank(title: "落ちても残る", pages: 3)
+        let a = try open(device, url)
+        let id = a.id
+        // Every save stops, as if another device's version always arrived first.
+        NoteFileStore.stopEverySharedSaveForTesting = true
+        defer { NoteFileStore.stopEverySharedSaveForTesting = false }
+        a.apply([0: [stroke(11)], 2: [stroke(12)]], origin: nil)
+        for attempt in 0..<4 {
+            let done = expectation(description: "save \(attempt)")
+            a.save { done.fulfill() }
+            wait(for: [done], timeout: 10)
+        }
+        XCTAssertTrue(a.hasUnsavedChanges, "nothing got through")
+        XCTAssertTrue(try storedStrokes(url).isEmpty, "nothing in the note's folder")
+        XCTAssertNotNil(UnsavedChanges.read(id), "kept on this device")
+
+        // The app is gone (crashed): this instance never writes again.
+        a.isDeleted = true
+        NoteFileStore.stopEverySharedSaveForTesting = false
+
+        // Next start: the note opens, the kept strokes come back and are saved.
+        let again = NoteLibrary(root: root, policy: shared("aaaa"))
+        let b = try open(again, url)
+        XCTAssertEqual(b.cachedInk(0)?.map { $0.p[1] }, [11])
+        XCTAssertEqual(b.cachedInk(2)?.map { $0.p[1] }, [12])
+        settle { !b.hasUnsavedChanges }
+        again.close(b)
+        NoteDocument.saveQueue.sync {}
+        XCTAssertEqual(Set(try storedStrokes(url).map { $0[1] }), [11, 12], "every stroke is in the note")
+        XCTAssertNil(UnsavedChanges.read(id), "the copy on this device goes once saved")
+    }
+
+    func testKeptStrokesGoTogetherWithAnotherDevicesChanges() throws {
+        let deviceA = NoteLibrary(root: root, policy: shared("aaaa"))
+        let deviceB = NoteLibrary(root: root, policy: shared("bbbb"))
+        let url = try deviceA.createBlank(title: "戻して合わせる", pages: 2)
+        let a = try open(deviceA, url)
+        NoteFileStore.stopEverySharedSaveForTesting = true
+        a.apply([0: [stroke(21)]], origin: nil)
+        let done = expectation(description: "stopped save")
+        a.save { done.fulfill() }
+        wait(for: [done], timeout: 10)
+        a.isDeleted = true  // crashed
+        NoteFileStore.stopEverySharedSaveForTesting = false
+        // Meanwhile the other device wrote both pages.
+        let b = try open(deviceB, url)
+        b.apply([0: [stroke(22)], 1: [stroke(23)]], origin: nil)
+        try b.saveNow()
+        deviceB.close(b)
+        // A starts again: its kept page and B's pages are all there.
+        let again = NoteLibrary(root: root, policy: shared("aaaa"))
+        let c = try open(again, url)
+        settle { !c.hasUnsavedChanges }
+        again.close(c)
+        XCTAssertEqual(Set(try storedStrokes(url).map { $0[1] }), [21, 22, 23])
+    }
+
     func testAnOtherDevicesChangeWaitsUntilTheHandStops() throws {
         let deviceA = NoteLibrary(root: root, policy: shared("aaaa"))
         let deviceB = NoteLibrary(root: root, policy: shared("bbbb"))
