@@ -88,6 +88,29 @@ jobs:
                      CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
                      CODE_SIGNING_ALLOWED=NO
 
+      # The unsigned app has no entitlements, and the export keeps only those the app already
+      # has. So the app is signed ad hoc with them here (no certificate, no profile; the build
+      # system no longer allows this for iOS, codesign does); the export then signs it for real.
+      - name: Put the entitlements (iCloud Drive) into the archived app
+        run: |
+          codesign --force --sign - --entitlements FlowNote/FlowNote.entitlements --generate-entitlement-der \
+                   build/app.xcarchive/Products/Applications/FlowNote.app
+
+      - name: Check the archive carries the iCloud entitlement
+        run: |
+          codesign -d --entitlements :- build/app.xcarchive/Products/Applications/FlowNote.app 2>/dev/null > build/archive-entitlements.plist || true
+          python3 - <<'PY'
+          import plistlib
+          try:
+              ents = plistlib.load(open("build/archive-entitlements.plist", "rb"))
+          except Exception:
+              ents = {}
+          shown = {k: v for k, v in ents.items() if "icloud" in k or "ubiquity" in k}
+          print("iCloud entitlements in the archive:", shown or "none")
+          if not shown.get("com.apple.developer.icloud-container-identifiers"):
+              raise SystemExit("::error::The archive has no iCloud container entitlement: not uploading")
+          PY
+
       - name: Create ExportOptions.plist
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -124,7 +147,6 @@ jobs:
       # The archive is built unsigned; the export signs it. This shows whether the iCloud
       # entitlement made it into the signed app (only the iCloud keys are printed).
       - name: Check the iCloud entitlement in the signed app
-        continue-on-error: true
         run: |
           python3 - <<'PY'
           import glob, plistlib
@@ -141,7 +163,7 @@ jobs:
               with open(path, "rb") as f: walk(plistlib.load(f))
           print("iCloud entitlements in the signed app:", found or "none found")
           if not any(e.get("com.apple.developer.icloud-container-identifiers") for e in found):
-              print("::warning::The signed app has no iCloud container entitlement")
+              raise SystemExit("::error::The signed app has no iCloud container entitlement")
           PY
 
       # Does not fail the upload; the group can also be created by hand later.
