@@ -171,7 +171,24 @@ struct GoodnotesFile {
             }
             defer { header = nil }
             if let body = record.message(7) {
+                // `14` 1: erased (Goodnotes keeps the record; the header has `3` 1 too).
+                if body.varint(14) == 1 { continue }
                 if var stroke = try? stroke(body) {
+                    // A shape (drawn and held, so Goodnotes straightened it): its corners are in
+                    // `9` (`9.1.1` repeated {x, y}, `9.5.2` kind: 1 = corners joined, `9.15` width);
+                    // the line's own points are empty.
+                    if let shape = body.message(9) {
+                        let corners = shape.message(1)?.messages(1) ?? []
+                        if corners.count >= 2 {
+                            let width = CGFloat(shape.float(15) ?? Float(stroke.points.first?.width ?? 2))
+                            stroke.points = corners.map { c -> (x: CGFloat, y: CGFloat, width: CGFloat) in
+                                let x: Float = c.float(1) ?? 0
+                                let y: Float = c.float(2) ?? 0
+                                return (x: CGFloat(x), y: CGFloat(y), width: width)
+                            }
+                            if stroke.tool == .pressure { stroke.tool = .pen }
+                        }
+                    }
                     // `6`: how far the line was moved since it was written (by the lasso, or with
                     // the sticky note or text box it is written on).
                     let x: Float = body.message(6)?.float(1) ?? 0
@@ -394,6 +411,14 @@ struct ProtoMessage {
     }
 
     func message(_ number: Int) -> ProtoMessage? { bytes(number).flatMap { try? ProtoMessage($0) } }
+
+    /// Every message in a repeated field.
+    func messages(_ number: Int) -> [ProtoMessage] {
+        fields.compactMap { field -> ProtoMessage? in
+            guard field.number == number, case .bytes(let data) = field.value else { return nil }
+            return try? ProtoMessage(data)
+        }
+    }
 
     func string(_ number: Int) -> String? { bytes(number).flatMap { String(data: $0, encoding: .utf8) } }
 
