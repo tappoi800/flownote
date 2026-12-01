@@ -353,7 +353,10 @@ final class NoteLibrary {
         }
         opening[key] = [done]
         let policy = self.policy
+        let asked = CACurrentMediaTime()
         NoteDocument.saveQueue.async(qos: .userInitiated) {
+            // Time spent behind saves in progress (the queue keeps reads after writes).
+            OpenTimings.record("0 open: waiting behind saves", CACurrentMediaTime() - asked)
             let result = Result { try NoteDocument.prepare(url, policy: policy) }
             DispatchQueue.main.async {
                 let waiting = self.opening.removeValue(forKey: key) ?? []
