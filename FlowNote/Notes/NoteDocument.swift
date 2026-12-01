@@ -78,6 +78,8 @@ final class NoteDocument: NSObject {
     private var pendingAttachments: [UUID: Data] = [:]
     /// Which first page (and ink revision) the saved cover shows.
     private var thumbnailKey = ""
+    /// The cover file is known to be on disk (no need to look on the main thread at each save).
+    private var thumbnailOnDisk = false
 
     convenience init(url: URL) throws {
         try self.init(url: url, toc: NoteFileStore.readTOC(at: url))
@@ -596,12 +598,17 @@ final class NoteDocument: NSObject {
         var makeThumbnail: (() -> Data?)?
         if let first = toc.pages.first {
             let key = "\(first.id.uuidString)-\(revisions[first.id] ?? 0)-\(first.background.template?.uuidString ?? "")"
-            let exists = FileManager.default.fileExists(atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path)
-            if key != thumbnailKey || !exists {
+            let exists = key == thumbnailKey && (thumbnailOnDisk
+                || FileManager.default.fileExists(atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path))
+            thumbnailOnDisk = exists
+            if !exists {
                 thumbnailKey = key
-                let ink = self.ink(0), paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
+                // The first page's ink: from memory, or read with the save (not on the main thread).
+                let cachedInk = cache[first.id], inkFile = first.ink, base = url
+                let paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
                 let pdfSource = pdfSource(0)
                 makeThumbnail = {
+                    let ink = cachedInk ?? inkFile.flatMap { try? NoteFileStore.readInk(at: base, file: $0) } ?? []
                     let pdf = pdfSource.flatMap { source -> CGPDFPage? in
                         let document: CGPDFDocument?
                         switch source.data {
@@ -622,6 +629,7 @@ final class NoteDocument: NSObject {
     private func finishSave(_ snapshot: NoteFileStore.Snapshot, written: [UUID: Int], error: Error?) {
         lastSaveError = error
         guard error == nil else { return }  // stays dirty: the next save writes it again
+        if snapshot.makeThumbnail != nil || snapshot.thumbnail != nil { thumbnailOnDisk = true }
         for (id, revision) in written where revisions[id] == revision {
             dirty.remove(id)
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {

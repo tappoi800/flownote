@@ -238,11 +238,11 @@ extension RootViewController {
                         let frames = InkNoteViewController.ciFrameLog ?? []
                         InkNoteViewController.ciFrameLog = nil
                         let draws = frames.map { $0.draw }.filter { $0 > 0 }
-                        row["drawnFrames"] = draws.count
                         row["drawMaxMs"] = draws.max() ?? 0
                         row["drawAvgMs"] = draws.isEmpty ? 0 : draws.reduce(0, +) / Double(draws.count)
                         row["tickMaxMs"] = frames.map { $0.tick }.max() ?? 0
                         let presents = RenderStats.stop()
+                        row["drawnFrames"] = presents.count
                         if let window = contentWindow {
                             let frame = (row["frameMs"] as? Double ?? 1000.0 / 60) / 1000
                             let content = RenderStats.dropped(presents, from: window.from, to: window.to, frame: frame)
@@ -355,7 +355,7 @@ extension RootViewController {
                     try? data.write(to: self.ciDocuments.appendingPathComponent("search-timing.json"))
                 }
                 try? FileManager.default.removeItem(at: self.ciDocuments.appendingPathComponent("frame-log.txt"))
-                try? FileManager.default.copyItem(at: FrameLog.shared.fileURL, to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                try? FileManager.default.copyItem(at: FrameLog.shared.flushedFileURL(), to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
                 self.finishCIRun()
             }
         }

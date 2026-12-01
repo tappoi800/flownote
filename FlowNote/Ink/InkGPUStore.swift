@@ -1,4 +1,5 @@
 import Metal
+import QuartzCore
 import simd
 import UIKit
 
@@ -8,18 +9,22 @@ struct GPUSegment {
     var r: SIMD4<Float>   // r.x = radius in canvas units, r.yzw = colour
 }
 
-/// Keeps the committed strokes in one GPU buffer of segments.
+/// Keeps the committed strokes in one GPU buffer of segments (render thread only).
 ///
 /// Zooming and scrolling never touch this buffer (only the uniforms change). Changes are applied
 /// as a difference: new (or moved) strokes are appended, removed strokes are simply no longer
 /// drawn (their segments stay in the buffer until it is compacted, which happens only when most
 /// of it is unused). So loading or dropping a page, erasing or undo never re-encode the strokes
-/// that stay.
+/// that stay. New strokes are appended within a time budget per frame: a page with many strokes
+/// arriving at once is spread over a few frames instead of holding one up.
 final class InkGPUStore {
     struct Range {
-        let stroke: InkStroke
+        let id: ObjectIdentifier
+        let owner: InkStroke
         let start: Int
         let count: Int
+        let bounds: CGRect
+        let width: CGFloat
     }
 
     private let device: MTLDevice
@@ -28,15 +33,22 @@ final class InkGPUStore {
     private var capacity = 0
     private var used = 0
     private var syncedVersion = -1
+    /// Strokes of the current version not on the GPU yet (appended over the next frames).
+    private var pending: [RenderStroke] = []
+
+    var hasPending: Bool { !pending.isEmpty }
 
     init(device: MTLDevice) {
         self.device = device
     }
 
-    static func segments(of stroke: InkStroke, extra: [CGPoint] = []) -> [GPUSegment] {
-        let points = stroke.points + extra
+    static func segments(of stroke: RenderStroke) -> [GPUSegment] {
+        segments(points: stroke.points, width: stroke.width, color: stroke.color)
+    }
+
+    static func segments(points: [CGPoint], width: CGFloat, color: SIMD3<Float>) -> [GPUSegment] {
         // r.x = radius, r.yzw = colour
-        let r = SIMD4<Float>(Float(stroke.width / 2), stroke.color.x, stroke.color.y, stroke.color.z)
+        let r = SIMD4<Float>(Float(width / 2), color.x, color.y, color.z)
         guard let first = points.first else { return [] }
         if points.count == 1 {
             return [GPUSegment(ab: SIMD4(Float(first.x), Float(first.y), Float(first.x), Float(first.y)), r: r)]
@@ -50,49 +62,65 @@ final class InkGPUStore {
         return out
     }
 
-    /// Bring the GPU copy up to date with the scene.
-    func sync(with scene: InkScene) {
-        guard scene.version != syncedVersion || scene.needsFullRebuild else { return }
-        syncedVersion = scene.version
-        let strokes = scene.strokes
-        let edited = scene.takeEditedStrokes()
-        if scene.needsFullRebuild {
-            scene.needsFullRebuild = false
-            rebuild(strokes)
-            return
+    /// Brings the GPU copy up to date with `strokes` (spending at most `budget` seconds appending).
+    /// Returns true once `edited` / `fullRebuild` have been taken into account.
+    @discardableResult
+    func sync(_ strokes: [RenderStroke], version: Int, edited: Set<ObjectIdentifier>, fullRebuild: Bool,
+              budget: CFTimeInterval) -> Bool {
+        let deadline = CACurrentMediaTime() + budget
+        if version != syncedVersion || fullRebuild {
+            syncedVersion = version
+            if fullRebuild {
+                rebuild(strokes)
+                pending.removeAll()
+                return true
+            }
+            let present = Set(strokes.map(\.id))
+            var kept = Set<ObjectIdentifier>()
+            ranges = ranges.filter { range in
+                guard present.contains(range.id), !edited.contains(range.id) else { return false }
+                kept.insert(range.id)
+                return true
+            }
+            pending = strokes.filter { !kept.contains($0.id) }
+            // Compact only when most of the buffer is no longer drawn.
+            let live = ranges.reduce(0) { $0 + $1.count }
+            if used > 200_000, live < used / 4 {
+                rebuild(strokes)
+                pending.removeAll()
+                return true
+            }
         }
-        let present = Set(strokes.map(ObjectIdentifier.init))
-        var kept = Set<ObjectIdentifier>()
-        ranges = ranges.filter { range in
-            let id = ObjectIdentifier(range.stroke)
-            guard present.contains(id), !edited.contains(id) else { return false }
-            kept.insert(id)
-            return true
+        var appended = 0
+        for stroke in pending {
+            append(stroke)
+            appended += 1
+            if appended % 16 == 0, CACurrentMediaTime() > deadline { break }
         }
-        for stroke in strokes where !kept.contains(ObjectIdentifier(stroke)) { append(stroke) }
-        // Compact only when most of the buffer is no longer drawn.
-        let live = ranges.reduce(0) { $0 + $1.count }
-        if used > 200_000, live < used / 4 { rebuild(strokes) }
+        pending.removeFirst(appended)
+        return true
     }
 
-    private func append(_ stroke: InkStroke) {
+    private func append(_ stroke: RenderStroke) {
         let segments = Self.segments(of: stroke)
         guard !segments.isEmpty else { return }
         if used + segments.count > capacity {
             grow(to: max(capacity * 2, used + segments.count, 4096))
         }
         write(segments, at: used)
-        ranges.append(Range(stroke: stroke, start: used, count: segments.count))
+        ranges.append(Range(id: stroke.id, owner: stroke.owner, start: used, count: segments.count,
+                            bounds: stroke.bounds, width: stroke.width))
         used += segments.count
     }
 
-    private func rebuild(_ strokes: [InkStroke]) {
+    private func rebuild(_ strokes: [RenderStroke]) {
         var all: [GPUSegment] = []
         var newRanges: [Range] = []
         for stroke in strokes {
             let segments = Self.segments(of: stroke)
             guard !segments.isEmpty else { continue }
-            newRanges.append(Range(stroke: stroke, start: all.count, count: segments.count))
+            newRanges.append(Range(id: stroke.id, owner: stroke.owner, start: all.count, count: segments.count,
+                                   bounds: stroke.bounds, width: stroke.width))
             all += segments
         }
         capacity = max(all.count * 3 / 2, 4096)
