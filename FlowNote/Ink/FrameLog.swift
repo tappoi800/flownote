@@ -68,52 +68,64 @@ final class FrameLog: NSObject {
         RenderLog.shared.setEnabled(false)
         for observer in runLoopObservers { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         runLoopObservers.removeAll()
+        MainStallSampler.shared.stop()
     }
 
-    // MARK: Main run loop passes
+    // MARK: Main run loop
 
-    /// Every turn of the main run loop is timed: from waking up to going back to sleep, split
-    /// into the work done (events, timers, queued blocks) and the commit of the views to the
-    /// screen (Core Animation's commit, which runs just before the run loop sleeps). A turn longer
-    /// than `slowPass` is marked in the log with its split and what ran in it, so a frame the main
-    /// thread missed shows whether our code, the views' commit or a system part held it up.
+    /// The main run loop is timed in stretches: from waking up (or starting the next round of
+    /// timers or event sources) to the next such point or going back to sleep. A stretch longer
+    /// than `slowStretch` is marked in the log with what ran in it, and, when it went on past
+    /// 10 ms, where the main thread was at that moment (sampled from another thread): so a frame
+    /// the main thread missed shows whether our code, the views or a system part held it up.
     private var runLoopObservers: [CFRunLoopObserver] = []
-    private var passStart: CFTimeInterval = 0
-    private var commitStart: CFTimeInterval = 0
-    private var passMarks: [String] = []
-    private static let slowPass: CFTimeInterval = 0.006
+    private var stretchStart: CFTimeInterval = 0
+    private var stretchMarks: [String] = []
+    private static let slowStretch: CFTimeInterval = 0.006
 
     private func watchRunLoop() {
         guard runLoopObservers.isEmpty else { return }
         let main = CFRunLoopGetMain()
-        // Woke up (first of all observers).
-        let wake = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, Int.min) { [weak self] _, _ in
-            self?.passStart = CACurrentMediaTime()
-            self?.passMarks.removeAll()
+        let begins = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeTimers.rawValue
+            | CFRunLoopActivity.beforeSources.rawValue
+        // First of all observers: a new stretch begins (the one before it ends).
+        let begin = CFRunLoopObserverCreateWithHandler(nil, begins, true, Int.min) { [weak self] _, _ in
+            self?.endStretch()
+            self?.beginStretch()
         }
-        // About to sleep, before Core Animation's commit (its observer has order 2000000).
-        let beforeCommit = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_999) { [weak self] _, _ in
-            self?.commitStart = CACurrentMediaTime()
-        }
-        // About to sleep, after everything else.
+        // Last of all observers (after the views were committed): about to sleep.
         let sleep = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, Int.max) { [weak self] _, _ in
-            self?.passEnded()
+            self?.endStretch()
         }
-        for observer in [wake, beforeCommit, sleep].compactMap({ $0 }) {
+        for observer in [begin, sleep].compactMap({ $0 }) {
             CFRunLoopAddObserver(main, observer, .commonModes)
             runLoopObservers.append(observer)
         }
+        MainStallSampler.shared.start()
     }
 
-    private func passEnded() {
+    private func beginStretch() {
+        stretchStart = CACurrentMediaTime()
+        stretchMarks.removeAll()
+        MainStallSampler.shared.turnBegan(at: stretchStart)
+    }
+
+    private func endStretch() {
+        guard stretchStart > 0 else { return }
         let now = CACurrentMediaTime()
-        defer { passStart = 0; commitStart = 0; passMarks.removeAll() }
-        guard passStart > 0, now - passStart > Self.slowPass else { return }
-        let commit = commitStart >= passStart ? now - commitStart : 0
-        let work = (now - passStart) - commit
-        let what = passMarks.isEmpty ? "" : "（この間: \(passMarks.joined(separator: "、"))）"
-        mark(String(format: "メインの1周 %.1fms = 処理 %.1fms + 画面の確定 %.1fms%@", (now - passStart) * 1000,
-                    work * 1000, commit * 1000, what))
+        let start = stretchStart
+        let marks = stretchMarks
+        stretchStart = 0
+        stretchMarks.removeAll()
+        let samples = MainStallSampler.shared.turnEnded()
+        guard now - start > Self.slowStretch else { return }
+        var text = String(format: "メインが続けて %.1fms 動いた", (now - start) * 1000)
+        if !marks.isEmpty { text += "（この間: \(marks.joined(separator: "、"))）" }
+        for sample in samples {
+            text += String(format: "\n            %.0fms の時点でメインがいた場所:", sample.after * 1000)
+            for line in MainStallSampler.describe(sample.frames) { text += "\n              \(line)" }
+        }
+        mark(text)
     }
 
     /// The editor reports its main-thread frame work and the scroll position.
@@ -127,7 +139,7 @@ final class FrameLog: NSObject {
     func mark(_ text: String) {
         guard link != nil else { return }
         let now = CACurrentMediaTime()
-        if passStart > 0, !text.hasPrefix("メインの1周") { passMarks.append(text) }
+        if stretchStart > 0, !text.hasPrefix("メインが続けて") { stretchMarks.append(text) }
         recentMarks.append((now, text))
         for i in events.indices { events[i].marks.append((now, text)) }
     }
