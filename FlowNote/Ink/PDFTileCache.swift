@@ -2,7 +2,8 @@ import CoreGraphics
 import Metal
 import UIKit
 
-/// Renders PDF pages into 512x512 Metal textures ("tiles") on a background thread.
+/// Renders PDF pages into 512x512 Metal textures ("tiles") on a background thread. Used from the
+/// render thread only.
 ///
 /// Level L has 2^L texels per canvas unit. For a frame the renderer asks for the level that
 /// matches `zoom x screen scale` (rounded up). Tiles that are not ready yet are covered by coarser
@@ -38,8 +39,11 @@ final class PDFTileCache {
     private var preparations: [(keys: Set<Key>, done: () -> Void)] = []
     private var inFlight: Key?
     private var frame = 0
-    /// Called on the main thread when a tile has been rendered.
+    /// Called on the owning (render) thread when a tile has been rendered.
     var onTileReady: (() -> Void)?
+    /// Runs a block on the owning thread: every method of the cache is called on one thread
+    /// (the render thread), and finished tiles come back to it through this.
+    var deliver: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
 
     init(device: MTLDevice) {
         self.device = device
@@ -187,9 +191,10 @@ final class PDFTileCache {
         let page = layout.pages[key.page]
         let generation = self.generation
         let device = self.device
+        let deliver = self.deliver
         queue.async { [weak self] in
             let texture = Self.render(key: key, page: page, device: device)
-            DispatchQueue.main.async {
+            deliver {
                 guard let self, self.generation == generation else { return }
                 self.inFlight = nil
                 if let texture {

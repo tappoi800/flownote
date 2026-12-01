@@ -153,7 +153,8 @@ extension RootViewController {
         library.close(note)
 
         var results: [[String: Any]] = []
-        let actions = ["write", "scroll", "menu", "pull", "write", "scroll", "menu", "pull", "write", "scroll", "menu", "pull"]
+        let actions = ["write", "scroll", "zoom", "menu", "pull", "write", "scroll", "zoom", "menu", "pull",
+                       "write", "scroll", "zoom", "menu", "pull"]
         func step(_ i: Int) {
             guard i < actions.count, let editor = self.ciEditor else {
                 if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
@@ -162,7 +163,9 @@ extension RootViewController {
                 return self.finishCIRun()
             }
             // Scrolling is compared from the middle of the note (it needs room to scroll).
-            editor.showPage(actions[i] == "scroll" || actions[i] == "write" ? 10 : editor.note.pageCount - 1)
+            editor.showPage(["scroll", "write", "zoom"].contains(actions[i]) ? 10 : editor.note.pageCount - 1)
+            // The frames the content should change on screen: while the action drives it.
+            var contentWindow: (from: CFTimeInterval, to: CFTimeInterval)?
             let recorder = FrameRecorder()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 recorder.start()
@@ -170,7 +173,21 @@ extension RootViewController {
                     OpenTimings.reset()
                     InkNoteViewController.ciFrameLog = []
                     recorder.mark()
-                    if actions[i] == "scroll" {
+                    RenderStats.start()
+                    let actionStart = CACurrentMediaTime()
+                    if actions[i] == "scroll" || actions[i] == "write" || actions[i] == "zoom" {
+                        contentWindow = (actionStart + 0.05, actionStart + 1.15)
+                    }
+                    if actions[i] == "zoom" {
+                        // Pinching in and out for 1.2 s (zoom 1 -> 2 -> 1).
+                        var frame = 0
+                        let zoomer = DisplayLinkLoop { done in
+                            frame += 1
+                            editor.zoomForTesting(1 + sin(CGFloat(frame) / 72 * .pi))
+                            done = frame >= 72
+                        }
+                        zoomer.start()
+                    } else if actions[i] == "scroll" {
                         // Ordinary scrolling for 1.2 s (the comparison: the same screen redrawn every frame).
                         var remaining = 72
                         let scroller = DisplayLinkLoop { done in
@@ -203,6 +220,12 @@ extension RootViewController {
                         }
                         writer.start()
                     } else if actions[i] == "menu" {
+                        // The scroll to the new page (about 0.3 s) once it starts.
+                        editor.onInsertScrollStart = { _ in
+                            let now = CACurrentMediaTime()
+                            contentWindow = (now + 0.02, now + 0.28)
+                            editor.onInsertScrollStart = nil
+                        }
                         editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
                     } else {
                         editor.setPullArmed(true)
@@ -215,10 +238,17 @@ extension RootViewController {
                         let frames = InkNoteViewController.ciFrameLog ?? []
                         InkNoteViewController.ciFrameLog = nil
                         let draws = frames.map { $0.draw }.filter { $0 > 0 }
-                        row["drawnFrames"] = draws.count
                         row["drawMaxMs"] = draws.max() ?? 0
                         row["drawAvgMs"] = draws.isEmpty ? 0 : draws.reduce(0, +) / Double(draws.count)
                         row["tickMaxMs"] = frames.map { $0.tick }.max() ?? 0
+                        let presents = RenderStats.stop()
+                        row["drawnFrames"] = presents.count
+                        if let window = contentWindow {
+                            let frame = (row["frameMs"] as? Double ?? 1000.0 / 60) / 1000
+                            let content = RenderStats.dropped(presents, from: window.from, to: window.to, frame: frame)
+                            row["contentDropped"] = content.dropped
+                            row["contentLongestMs"] = content.longestMs
+                        }
                         results.append(row)
                         step(i + 1)
                     }
@@ -325,7 +355,7 @@ extension RootViewController {
                     try? data.write(to: self.ciDocuments.appendingPathComponent("search-timing.json"))
                 }
                 try? FileManager.default.removeItem(at: self.ciDocuments.appendingPathComponent("frame-log.txt"))
-                try? FileManager.default.copyItem(at: FrameLog.shared.fileURL, to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
+                try? FileManager.default.copyItem(at: FrameLog.shared.flushedFileURL(), to: self.ciDocuments.appendingPathComponent("frame-log.txt"))
                 self.finishCIRun()
             }
         }
