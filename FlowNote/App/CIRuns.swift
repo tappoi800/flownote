@@ -25,7 +25,8 @@ import UIKit
 extension RootViewController {
     static let timingNotes = ["計測ノートA", "計測ノートB", "計測ノートC"]
 
-    var ciDocuments: URL { NoteLibrary.shared.root }
+    /// The app's Documents folder (where CI looks), whatever folder the library is using.
+    var ciDocuments: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
     func finishCIRun() {
         let token = UserDefaults.standard.string(forKey: "FlowNoteRunToken") ?? "done"
