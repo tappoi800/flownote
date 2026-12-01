@@ -121,6 +121,29 @@ jobs:
                      -authenticationKeyID "$ASC_KEY_ID" \
                      -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
+      # The archive is built unsigned; the export signs it. This shows whether the iCloud
+      # entitlement made it into the signed app (only the iCloud keys are printed).
+      - name: Check the iCloud entitlement in the signed app
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import glob, plistlib
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  ents = node.get("entitlements")
+                  if isinstance(ents, dict):
+                      found.append({k: v for k, v in ents.items() if "icloud" in k or "ubiquity" in k})
+                  for value in node.values(): walk(value)
+              elif isinstance(node, list):
+                  for value in node: walk(value)
+          for path in glob.glob("build/export/**/DistributionSummary.plist", recursive=True):
+              with open(path, "rb") as f: walk(plistlib.load(f))
+          print("iCloud entitlements in the signed app:", found or "none found")
+          if not any(e.get("com.apple.developer.icloud-container-identifiers") for e in found):
+              print("::warning::The signed app has no iCloud container entitlement")
+          PY
+
       # Does not fail the upload; the group can also be created by hand later.
       - name: Ensure internal TestFlight group
         continue-on-error: true

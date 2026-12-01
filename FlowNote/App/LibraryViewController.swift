@@ -19,6 +19,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
 
     deinit {
         if let libraryObserver { NotificationCenter.default.removeObserver(libraryObserver) }
+        if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
     }
 
     private func create(template item: TemplateLibrary.Item) {
@@ -80,7 +81,25 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.reload()
         }
+        storageObserver = NotificationCenter.default.addObserver(forName: .flowNoteStorageChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.showStorageState()
+        }
+        showStorageState()
         reload()
+    }
+
+    private var storageObserver: NSObjectProtocol?
+
+    /// Where the notes are (iCloud Drive or this device), and whether they are being moved.
+    private func showStorageState() {
+        let storage = CloudStorage.shared
+        if storage.migrating {
+            navigationItem.prompt = "このiPadのノートをiCloud Driveへ移しています…"
+        } else if storage.location == nil {
+            navigationItem.prompt = nil
+        } else {
+            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "このiPad内（iCloud Driveはオフ）"
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -177,7 +196,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         var content = cell.defaultContentConfiguration()
         content.text = entry.title
         let date = DateFormatter.localizedString(from: entry.modified, dateStyle: .medium, timeStyle: .short)
-        content.secondaryText = "\(entry.pageCount)ページ ・ \(date)"
+        content.secondaryText = entry.id == nil ? "iCloudから読み込み中…" : "\(entry.pageCount)ページ ・ \(date)"
         content.image = entry.thumbnail ?? UIImage(systemName: "doc")
         content.imageProperties.maximumSize = CGSize(width: 60, height: 84)
         content.imageProperties.reservedLayoutSize = CGSize(width: 60, height: 84)
