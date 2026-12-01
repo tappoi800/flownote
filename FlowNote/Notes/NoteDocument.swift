@@ -859,7 +859,14 @@ final class NoteDocument: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.saveInFlight = false
-                if case .failure(let error) = result { NSLog("FlowNote: save failed: %@", String(describing: error)) }
+                if result.error?.isChangedOnStorage == true {
+                    // Another device's version arrived first: it is put together with this one,
+                    // which is then saved (nothing was written meanwhile).
+                    FrameLog.shared.mark("保存の前にほかの端末の変更が届いた: 先に反映")
+                    self.storageChanged()
+                } else if case .failure(let error) = result {
+                    NSLog("FlowNote: save failed: %@", String(describing: error))
+                }
                 self.finishSave(snapshot, written: written, error: result.error)
                 if self.saveAgain {
                     self.saveAgain = false
@@ -1014,7 +1021,7 @@ final class NoteDocument: NSObject {
                 save {
                     Self.saveQueue.async { NoteFileStore.markResolved(versions, of: tocURL) }
                 }
-            } else if tocDirty {
+            } else if tocDirty || !dirty.isEmpty {
                 scheduleSave()
             }
         }
@@ -1077,8 +1084,21 @@ final class NoteDocument: NSObject {
         let (snapshot, written) = makeSnapshot()
         let target = url, base = savedTOC, policy = self.policy
         // Written on the save queue (waited for here): like every other save, never on the main queue.
-        let result = Self.saveQueue.sync {
+        var result = Self.saveQueue.sync {
             Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
+        }
+        if result.error?.isChangedOnStorage == true {
+            // Another device's version arrived first (closing the app: no time to wait): it is
+            // read and put together here, then this is written.
+            let read = Self.saveQueue.sync { Self.readFromStorage(target, policy: policy, knownPDFs: Set(pdfs.keys)) }
+            apply(fromStorage: read)
+            let (again, writtenAgain) = makeSnapshot()
+            let base = savedTOC
+            result = Self.saveQueue.sync {
+                Result { try NoteFileStore.write(again, to: target, presenter: self, base: base, policy: policy) }
+            }
+            finishSave(again, written: writtenAgain, error: result.error)
+            return try result.get()
         }
         finishSave(snapshot, written: written, error: result.error)
         try result.get()

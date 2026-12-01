@@ -163,6 +163,25 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(all, [1, 2, 3, 4], "every stroke of both devices is in the note")
     }
 
+    func testSavingNeverWritesOverAVersionThatArrivedMeanwhile() throws {
+        let deviceA = NoteLibrary(root: root, policy: shared("aaaa"))
+        let deviceB = NoteLibrary(root: root, policy: shared("bbbb"))
+        let url = try deviceA.createBlank(title: "上書きしない", pages: 2)
+        let a = try open(deviceA, url)
+        let b = try open(deviceB, url)
+        settle { true }
+        // B saves; A has not taken it in yet and saves its own change.
+        b.apply([1: [stroke(5)]], origin: nil)
+        try b.saveNow()
+        a.apply([0: [stroke(6)]], origin: nil)
+        a.save()
+        settle { !a.hasUnsavedChanges }
+        deviceA.close(a)
+        deviceB.close(b)
+        let all = Set(try storedStrokes(url).map { $0[1] })
+        XCTAssertEqual(all, [5, 6], "A's save did not write over B's")
+    }
+
     func testAnOtherDevicesChangeWaitsUntilTheHandStops() throws {
         let deviceA = NoteLibrary(root: root, policy: shared("aaaa"))
         let deviceB = NoteLibrary(root: root, policy: shared("bbbb"))

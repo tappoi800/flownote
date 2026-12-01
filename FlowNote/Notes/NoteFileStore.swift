@@ -124,6 +124,12 @@ enum NoteFileStore {
             }
         }
         try coordinatedWrite(package, presenter: presenter) { url in
+            // Shared folder: another device's table of contents may have arrived since this one
+            // last read it. Then nothing is written: the caller puts the two together first.
+            if policy.shared, let base,
+               let onStorage = try? readTOC(at: url), onStorage != base, onStorage != snapshot.toc {
+                throw NoteFileError.changedOnStorage
+            }
             for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
                 try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
             }
