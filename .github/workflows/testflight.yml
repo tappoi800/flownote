@@ -76,9 +76,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      # Signed "to run locally" (no certificate, no profile), only so the entitlements (iCloud
-      # Drive) are in the archive: the export signs it for real and keeps them.
-      - name: Archive (ad-hoc signed, with entitlements)
+      - name: Archive (unsigned)
         run: |
           xcodebuild archive -project FlowNote.xcodeproj \
                      -scheme FlowNote \
@@ -88,8 +86,15 @@ jobs:
                      -archivePath build/app.xcarchive \
                      -derivedDataPath build/DerivedData \
                      CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
-                     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
-                     DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+                     CODE_SIGNING_ALLOWED=NO
+
+      # The unsigned app has no entitlements, and the export keeps only those the app already
+      # has. So the app is signed ad hoc with them here (no certificate, no profile; the build
+      # system no longer allows this for iOS, codesign does); the export then signs it for real.
+      - name: Put the entitlements (iCloud Drive) into the archived app
+        run: |
+          codesign --force --sign - --entitlements FlowNote/FlowNote.entitlements --generate-entitlement-der \
+                   build/app.xcarchive/Products/Applications/FlowNote.app
 
       - name: Check the archive carries the iCloud entitlement
         run: |
