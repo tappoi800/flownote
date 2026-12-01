@@ -569,8 +569,11 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         lastLinkTime = update.targetTimestamp
         take()
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
+        // A note just shown (or someone waiting for the frame with its ink) gets every stroke at
+        // once; later, a page arriving while scrolling is spread over frames.
+        let budget = drawnTransform == nil || !waitingForFrame.isEmpty ? 1.0 : 0.003
         let inkChanged = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
-                                    fullRebuild: state.fullRebuild, budget: 0.003)
+                                    fullRebuild: state.fullRebuild, budget: budget)
         state.editedStrokes.removeAll()
         state.fullRebuild = false
         let transform = self.transform(at: update.targetTimestamp)
