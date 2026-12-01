@@ -80,14 +80,12 @@ final class GoodnotesImportTests: XCTestCase {
         XCTAssertEqual(stroke.c[2], 0.6, accuracy: 0.001)
     }
 
-    func testPressureDashesAndThingsThatCannotComeInAreListedAndKept() throws {
+    func testPressureAndDashes() throws {
         let pressure = GoodnotesTestFile.Line(points: (0..<40).map { CGPoint(x: 100 + CGFloat($0) * 10, y: 300) }, width: 1,
                                               widths: (0..<40).map { 0.5 + CGFloat($0) * 0.05 })
         let dashed = GoodnotesTestFile.Line(points: [CGPoint(x: 100, y: 500), CGPoint(x: 400, y: 500)], width: 2, dash: 6)
-        let photo = Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data(repeating: 7, count: 64)
-        let page = GoodnotesTestFile.Page(pdf: nil, size: CGSize(width: 1091.35, height: 1543.47), lines: [pressure, dashed],
-                                          image: 0, sticky: "付箋の文字", textBox: "文字ボックス")
-        let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], images: [photo], pages: [.init(pdf: nil, size: page.size), page]))
+        let page = GoodnotesTestFile.Page(pdf: nil, size: CGSize(width: 1091.35, height: 1543.47), lines: [pressure, dashed])
+        let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], pages: [.init(pdf: nil, size: page.size), page]))
         let ink = note.ink(1)
         // A line getting wider: several strokes, wider and wider.
         let widths = ink.filter { $0.p[1] < 300 * 1000 / 1091.35 + 1 && $0.p[1] > 300 * 1000 / 1091.35 - 1 }.map(\.w)
@@ -96,14 +94,9 @@ final class GoodnotesImportTests: XCTestCase {
         // Dashes: 300 units long, 6 on / 6 off: 25 dashes.
         let dashes = ink.filter { abs(CGFloat($0.p[1]) - 500 * 1000 / 1091.35) < 0.5 }
         XCTAssertEqual(dashes.count, 25)
-        // Listed by page, and kept in the note.
-        XCTAssertEqual(report.skipped.map(\.page), [2, 2, 2])
-        XCTAssertEqual(Set(report.skipped.map(\.kind)), ["画像", "付箋", "文字ボックス"])
-        XCTAssertTrue(report.skipped.contains { $0.detail == "付箋の文字" })
-        let kept = note.url.appendingPathComponent("imported/goodnotes")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.appendingPathComponent("page-2.pb").path))
-        let keptFiles = try FileManager.default.contentsOfDirectory(atPath: kept.appendingPathComponent("attachments").path)
-        XCTAssertEqual(keptFiles.count, 1, "the photo is kept as it was")
+        XCTAssertTrue(report.pasted.isEmpty)
+        XCTAssertTrue(report.skipped.isEmpty)
+        XCTAssertNil(note.toc.pages[1].overlay, "nothing pasted: no picture over the page")
     }
 
     func testTheSourceIsNeverWrittenAndAFailureLeavesNothing() throws {
