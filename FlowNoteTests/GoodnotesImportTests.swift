@@ -50,6 +50,64 @@ final class GoodnotesImportTests: XCTestCase {
         XCTAssertNotNil(note.pdfPage(3))
     }
 
+    func testManyPagesEachGetTheirOwnInkAndBackgroundPage() throws {
+        // As in a real lecture note: a cover, then pages that share one paper record (a lined
+        // template), and pages on a lecture PDF's pages; page records out of order (their keys
+        // give the order); notes files whose id carries. Page i has i + 1 lines, at y 100 + 40 i.
+        let a4 = CGSize(width: 595.28 * gn, height: 841.89 * gn)
+        let lecture = GoodnotesTestFile.pdf(Array(repeating: CGSize(width: 595.28, height: 841.89), count: 4))
+        let template = GoodnotesTestFile.pdf([CGSize(width: 595.28, height: 841.89)])
+        let backgrounds: [(pdf: Int, page: Int?)] = [(1, nil), (1, 1), (1, 1), (0, 3), (0, 1), (1, 1), (0, 4), (1, 1), (0, 2)]
+        let pages: [GoodnotesTestFile.Page] = backgrounds.enumerated().map { i, b in
+            let y = CGFloat(100 + 40 * i)
+            let lines = (0...i).map { k in
+                GoodnotesTestFile.Line(points: [CGPoint(x: 100 + CGFloat(k) * 50, y: y), CGPoint(x: 130 + CGFloat(k) * 50, y: y)], width: 3)
+            }
+            return GoodnotesTestFile.Page(pdf: b.pdf, pdfPage: b.page, size: a4, lines: lines)
+        }
+        let (note, report) = try build(GoodnotesTestFile.make(pdfs: [lecture, template], pages: pages))
+        XCTAssertEqual(report.pages, pages.count)
+        XCTAssertEqual(note.toc.pages.count, pages.count)
+        XCTAssertEqual(report.strokes, pages.indices.map { $0 + 1 }.reduce(0, +))
+        let k = 1000 / a4.width
+        for i in pages.indices {
+            let ink = note.ink(i)
+            XCTAssertEqual(ink.count, i + 1, "page \(i + 1) has its own lines only")
+            for stroke in ink {
+                XCTAssertEqual(CGFloat(stroke.p[1]), CGFloat(100 + 40 * i) * k, accuracy: 0.01, "page \(i + 1)")
+            }
+            XCTAssertEqual(note.toc.pages[i].background.page, (backgrounds[i].page ?? 1) - 1, "page \(i + 1)'s PDF page")
+        }
+        let lectureID = note.toc.pages[3].background.attachment
+        let templateID = note.toc.pages[0].background.attachment
+        XCTAssertNotEqual(lectureID, templateID)
+        XCTAssertEqual(pages.indices.map { note.toc.pages[$0].background.attachment == lectureID },
+                       backgrounds.map { $0.pdf == 0 })
+    }
+
+    func testMovedLinesAreWhereTheyWereMovedTo() throws {
+        // Moved with the lasso: kept where they were written, with how far they were moved.
+        let a4 = CGSize(width: 595.28 * gn, height: 841.89 * gn)
+        var moved = GoodnotesTestFile.Line(points: [CGPoint(x: 100, y: 900), CGPoint(x: 200, y: 900)], width: 3)
+        moved.offset = CGPoint(x: 30, y: -700)
+        let still = GoodnotesTestFile.Line(points: [CGPoint(x: 100, y: 400), CGPoint(x: 200, y: 400)], width: 3)
+        let (note, _) = try build(GoodnotesTestFile.make(pdfs: [], pages: [.init(pdf: nil, size: a4, lines: [moved, still])]))
+        let ink = note.ink(0)
+        XCTAssertEqual(ink.count, 2)
+        let k = 1000 / a4.width
+        XCTAssertEqual(CGFloat(ink[0].p[0]), 130 * k, accuracy: 0.01)
+        XCTAssertEqual(CGFloat(ink[0].p[1]), 200 * k, accuracy: 0.01)
+        XCTAssertEqual(CGFloat(ink[1].p[1]), 400 * k, accuracy: 0.01)
+    }
+
+    func testNotesFileIDCarries() {
+        XCTAssertEqual(GoodnotesFile.notesID(forPage: "12345678-ABCD-4EF0-9123-456789ABCDDF"), "12345678-ABCD-4EF0-9123-456789ABCDE0")
+        XCTAssertEqual(GoodnotesFile.notesID(forPage: "12345678-ABCD-4EF0-9123-456789AB0C0F"), "12345678-ABCD-4EF0-9123-456789AB0C10")
+        XCTAssertEqual(GoodnotesFile.notesID(forPage: "00000000-0000-0000-0000-00000000FFFF"), "00000000-0000-0000-0000-000000010000")
+        XCTAssertEqual(GoodnotesFile.notesID(forPage: "00000000-0000-0000-0000-0FFFFFFFFFFF"), "00000000-0000-0000-0000-100000000000")
+        XCTAssertEqual(GoodnotesFile.notesID(forPage: "00000000-0000-0000-FFFF-FFFFFFFFFFFF"), "00000000-0000-0001-0000-000000000000")
+    }
+
     func testInkLandsExactlyWhereItWas() throws {
         // A4 page, 1000 ink units = 595.28 pt = 1091.35 Goodnotes units.
         let size = CGSize(width: 595.28 * gn, height: 841.89 * gn)
