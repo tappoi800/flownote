@@ -863,6 +863,7 @@ final class NoteDocument: NSObject {
                     // Another device's version arrived first: it is put together with this one,
                     // which is then saved (nothing was written meanwhile).
                     FrameLog.shared.mark("保存の前にほかの端末の変更が届いた: 先に反映")
+                    self.saveAfterMerge = true
                     self.storageChanged()
                 } else if case .failure(let error) = result {
                     NSLog("FlowNote: save failed: %@", String(describing: error))
@@ -898,6 +899,9 @@ final class NoteDocument: NSObject {
     }
 
     private var readingStorage = false
+    /// A save stopped because another device's version arrived first: once it is put together
+    /// with this one, the note is saved at once.
+    private var saveAfterMerge = false
     private var storageChangedAgain = false
     /// Read from storage and waiting until no one is writing.
     private var waitingFromStorage: StorageRead?
@@ -1021,6 +1025,10 @@ final class NoteDocument: NSObject {
                 save {
                     Self.saveQueue.async { NoteFileStore.markResolved(versions, of: tocURL) }
                 }
+            } else if saveAfterMerge {
+                // A save stopped for this: written right away (before the next change arrives).
+                saveAfterMerge = false
+                save()
             } else if tocDirty || !dirty.isEmpty {
                 scheduleSave()
             }
