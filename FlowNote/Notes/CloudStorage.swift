@@ -35,6 +35,9 @@ final class CloudStorage {
     /// Viewing only (iPhone): nothing is written to the note folders.
     static var viewingOnly: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
+    /// "このiPad" or "このiPhone" (where the notes are when iCloud Drive is off).
+    static var deviceName: String { UIDevice.current.userInterfaceIdiom == .phone ? "このiPhone" : "このiPad" }
+
     private(set) var location: Location?
     private var waiters: [(Location) -> Void] = []
     private var looking = false
