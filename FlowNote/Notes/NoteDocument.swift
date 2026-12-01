@@ -89,24 +89,27 @@ final class NoteDocument: NSObject {
         let needsUpgrade: Bool
         /// The note's PDFs, opened (and their page lists read) in the background.
         let pdfs: [UUID: CGPDFDocument]
+        var policy: StoragePolicy = .local
     }
 
     /// Reads what opening the note needs. Off the main thread only (it reads files and may wait
     /// for file coordination); runs on `saveQueue`, so it comes after any save in progress.
-    static func prepare(_ url: URL) throws -> Opening {
+    static func prepare(_ url: URL, policy: StoragePolicy = .local) throws -> Opening {
         dispatchPrecondition(condition: .notOnQueue(.main))
+        // Coordinated: a note (or part of it) only in the cloud is brought in first; this waits
+        // here, in the background, never on the main thread.
         let toc = try OpenTimings.measure("1 open: coordinated table-of-contents read") {
             try NoteFileStore.readTOCForOpening(at: url)
         }
         // PDFs this table of contents uses again come back from `unused/` before anything reads them.
-        _ = NoteFileStore.restoreReferenced(in: url, toc: toc)
+        _ = NoteFileStore.restoreReferenced(in: url, toc: toc, policy: policy)
         var needsUpgrade = false
-        if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
+        if let data = try? NoteFileStore.read(url.appendingPathComponent(NoteFormat.tocFile), policy: policy),
            let header = try? JSONDecoder().decode(VersionHeader.self, from: data) {
             needsUpgrade = header.formatVersion < NoteFormat.currentVersion
         }
         let pdfs = openPDFs(toc.attachments, in: url)
-        return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs)
+        return Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: pdfs, policy: policy)
     }
 
     /// Tests only (reads files on the calling thread).
@@ -131,23 +134,27 @@ final class NoteDocument: NSObject {
         toc = opening.toc
         id = opening.toc.id
         pdfs = opening.pdfs
+        policy = opening.policy
+        savedTOC = opening.toc
         super.init()
-        let toc = opening.toc, url = opening.url
+        let toc = opening.toc, url = opening.url, policy = opening.policy
         for page in toc.pages {
             revisions[page.id] = Self.revision(of: page.ink) ?? 0
         }
         // A version 1 note was read as version 2: write it back in the new form.
-        if opening.needsUpgrade { tocDirty = true }
+        if opening.needsUpgrade, !policy.readOnly { tocDirty = true }
         // Attachments and templates no page uses (kept for undo before the note was closed) go.
         pruneUnused()
         // Notes from version 1 have no hash on their attachments: computed in the background.
         let missing = toc.attachments.filter { $0.sha256 == nil }
-        if !missing.isEmpty {
+        if !missing.isEmpty, !policy.readOnly {
             let base = url
             Self.saveQueue.async { [weak self] in
                 var hashes: [UUID: String] = [:]
                 for entry in missing {
-                    if let data = try? Data(contentsOf: base.appendingPathComponent(entry.file)) { hashes[entry.id] = Self.sha256(data) }
+                    if let data = try? NoteFileStore.read(base.appendingPathComponent(entry.file), policy: policy) {
+                        hashes[entry.id] = Self.sha256(data)
+                    }
                 }
                 DispatchQueue.main.async {
                     guard let self, !hashes.isEmpty else { return }
@@ -161,9 +168,11 @@ final class NoteDocument: NSObject {
         }
         // Leftovers of an interrupted save; PDFs set aside more than 7 days ago go for good.
         let snapshot = toc
-        Self.saveQueue.async {
-            NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot)
-            NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400)
+        if !policy.readOnly {
+            Self.saveQueue.async {
+                NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot, policy: policy)
+                NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, policy: policy)
+            }
         }
         // Registering with the file coordination service waits on it: done off the main thread so
         // opening a note does not.
@@ -190,9 +199,13 @@ final class NoteDocument: NSObject {
     private struct VersionHeader: Decodable { var formatVersion: Int }
 
     private static func revision(of file: String?) -> Int? {
-        guard let file, let dash = file.lastIndex(of: "-"), let dot = file.lastIndex(of: ".") else { return nil }
-        return Int(file[file.index(after: dash)..<dot])
+        file.flatMap(NoteFormat.parsePageFile)?.revision
     }
+
+    /// How this note's folder may be read and changed (shared with other devices, viewing only).
+    let policy: StoragePolicy
+    /// The table of contents as last read from or written to storage.
+    private(set) var savedTOC: NoteTOC
 
     var title: String { toc.title }
     var pageCount: Int { toc.pages.count }
@@ -289,6 +302,8 @@ final class NoteDocument: NSObject {
     var isLoadingInk: Bool { !loading.isEmpty }
     /// Pages being read in the background, with everyone waiting for each.
     private var loading: [UUID: [() -> Void]] = [:]
+    /// Pages whose file could not be read yet (shared folder), and when to try again.
+    private var retryAfter: [UUID: CFTimeInterval] = [:]
 
     /// Reads and decodes the page's ink on a background queue; `done` runs on the main queue
     /// once it is in memory (right away when it already is).
@@ -298,22 +313,45 @@ final class NoteDocument: NSObject {
             if cache[page.id] == nil { cache[page.id] = [] }
             return done()
         }
+        if let retry = retryAfter[page.id], CACurrentMediaTime() < retry {
+            // Could not be read a moment ago: asked again once the wait is over.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (retry - CACurrentMediaTime())) { [weak self] in
+                self?.retryAfter[page.id] = nil
+                guard let self, let index = self.toc.pages.firstIndex(where: { $0.id == page.id }) else { return done() }
+                self.loadInk(index, done: done)
+            }
+            return
+        }
         if loading[page.id] != nil {
             loading[page.id]?.append(done)  // already being read: told when it is in
             return
         }
         loading[page.id] = [done]
-        let base = url
+        let base = url, policy = self.policy
         FrameLog.shared.mark("線の読み込み開始 p\(index + 1)（裏）")
         Self.inkLoadQueue.async { [weak self] in
-            let strokes = (try? NoteFileStore.readInk(at: base, file: file)) ?? []
+            // Shared folder: a coordinated read, which waits here until a page file that is only
+            // in the cloud has arrived. If it still cannot be read, the page is "not here yet"
+            // (not cached, tried again later), never an empty page that a save would write over.
+            let read = Result { try NoteFileStore.readInk(at: base, file: file, policy: policy) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 let waiting = self.loading.removeValue(forKey: page.id) ?? []
-                if self.cache[page.id] == nil, self.toc.pages.contains(where: { $0.id == page.id && $0.ink == file }) {
+                let strokes: [PageStroke]?
+                switch read {
+                case .success(let ink): strokes = ink
+                case .failure(let error):
+                    NSLog("FlowNote: could not read %@: %@", file, String(describing: error))
+                    strokes = policy.shared ? nil : []
+                }
+                if let strokes, self.cache[page.id] == nil, self.toc.pages.contains(where: { $0.id == page.id && $0.ink == file }) {
                     self.cache[page.id] = strokes
                 }
-                FrameLog.shared.mark("線の読み込み完了（裏） \(strokes.count)本")
+                if strokes == nil {
+                    // Asked again by whoever needs it, a little later (not in a tight loop).
+                    self.retryAfter[page.id] = CACurrentMediaTime() + 2
+                }
+                FrameLog.shared.mark("線の読み込み完了（裏） \(strokes?.count ?? -1)本")
                 waiting.forEach { $0() }
             }
         }
@@ -563,7 +601,7 @@ final class NoteDocument: NSObject {
         let hash = Self.sha256(data)
         if let existing = toc.attachments.first(where: { $0.sha256 == hash }) { return existing.id }
         let base = url
-        if lookInUnused, let restored = Self.saveQueue.sync(execute: { NoteFileStore.restoreUnused(sha256: hash, in: base) }) {
+        if lookInUnused, let restored = Self.saveQueue.sync(execute: { NoteFileStore.restoreUnused(sha256: hash, in: base, policy: policy) }) {
             toc.attachments.append(restored)
             touch()
             return restored.id
@@ -581,7 +619,7 @@ final class NoteDocument: NSObject {
     /// as unused, in the background; the pages go in on the main thread, then `done` runs.
     func insertPDF(_ data: Data, pages numbers: [Int]? = nil, at index: Int, done: @escaping (Error?) -> Void) {
         let known = Dictionary(toc.attachments.compactMap { entry in entry.sha256.map { ($0, entry.id) } }, uniquingKeysWith: { a, _ in a })
-        let base = url
+        let base = url, policy = self.policy
         Self.saveQueue.async(qos: .userInitiated) {
             guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider), pdf.numberOfPages > 0 else {
                 return DispatchQueue.main.async { done(NoteFileError.io("PDFを読めません")) }
@@ -589,7 +627,7 @@ final class NoteDocument: NSObject {
             let wanted = (numbers ?? Array(0..<pdf.numberOfPages)).filter { $0 >= 0 && $0 < pdf.numberOfPages }
             let sizes = wanted.compactMap { number in pdf.page(at: number + 1).map { (number, PageArt.pdfSize($0)) } }
             let hash = Self.sha256(data)
-            let restored = known[hash] == nil ? NoteFileStore.restoreUnused(sha256: hash, in: base) : nil
+            let restored = known[hash] == nil ? NoteFileStore.restoreUnused(sha256: hash, in: base, policy: policy) : nil
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard !sizes.isEmpty else { return done(nil) }
@@ -672,6 +710,7 @@ final class NoteDocument: NSObject {
 
     private func scheduleSave() {
         saveTimer?.invalidate()
+        guard !policy.readOnly else { return }
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
             self?.save()
         }
@@ -689,7 +728,7 @@ final class NoteDocument: NSObject {
             if strokes.isEmpty {
                 toc.pages[index].ink = nil  // empty pages have no file
             } else {
-                let file = NoteFormat.pageInkFile(page: page.id, revision: revision)
+                let file = NoteFormat.pageInkFile(page: page.id, revision: revision, device: policy.device)
                 toc.pages[index].ink = file
                 pages.append((file, strokes))
             }
@@ -710,8 +749,8 @@ final class NoteDocument: NSObject {
         var makeThumbnail: (() -> Data?)?
         if let first = toc.pages.first {
             let key = "\(first.id.uuidString)-\(revisions[first.id] ?? 0)-\(first.background.template?.uuidString ?? "")"
-            let exists = key == thumbnailKey && (thumbnailOnDisk
-                || FileManager.default.fileExists(atPath: url.appendingPathComponent(NoteFormat.thumbnailFile).path))
+            // Not looked for on storage (main thread): drawn again once per opening at most.
+            let exists = key == thumbnailKey && thumbnailOnDisk
             thumbnailOnDisk = exists
             if !exists {
                 thumbnailKey = key
@@ -742,6 +781,7 @@ final class NoteDocument: NSObject {
         lastSaveError = error
         guard error == nil else { return }  // stays dirty: the next save writes it again
         if snapshot.makeThumbnail != nil || snapshot.thumbnail != nil { thumbnailOnDisk = true }
+        savedTOC = snapshot.toc
         for (id, revision) in written where revisions[id] == revision {
             dirty.remove(id)
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {
@@ -760,7 +800,7 @@ final class NoteDocument: NSObject {
     /// Saves in the background now (if anything changed).
     func save() {
         saveTimer?.invalidate()
-        guard !isDeleted, !dirty.isEmpty || tocDirty else { return }
+        guard !policy.readOnly, !isDeleted, !dirty.isEmpty || tocDirty else { return }
         guard !saveInFlight else {
             saveAgain = true
             return
@@ -768,21 +808,22 @@ final class NoteDocument: NSObject {
         let start = CACurrentMediaTime()
         let (snapshot, written) = makeSnapshot()
         FrameLog.shared.mark(String(format: "自動保存（メインスレッドの部分 %.1fms、書き込みは裏）", (CACurrentMediaTime() - start) * 1000))
-        let target = url
+        let target = url, base = savedTOC, policy = self.policy
         saveInFlight = true
         // Finish writing even if the app goes to the background right now.
         let task = UIApplication.shared.beginBackgroundTask(withName: "FlowNote save")
         Self.saveQueue.async { [weak self] in
             defer { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
-            // Deleted meanwhile: do not bring the package back.
-            guard FileManager.default.fileExists(atPath: target.appendingPathComponent(NoteFormat.tocFile).path) else {
+            // Deleted meanwhile: do not bring the package back. (A table of contents that is only
+            // in the cloud is still there.)
+            guard NoteFileStore.exists(target.appendingPathComponent(NoteFormat.tocFile)) else {
                 DispatchQueue.main.async {
                     self?.saveInFlight = false
                     self?.savedSoFar()
                 }
                 return
             }
-            let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self) }
+            let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.saveInFlight = false
@@ -843,16 +884,17 @@ final class NoteDocument: NSObject {
     /// Saves on the calling (main) thread and waits; for tests, export and before a note is closed.
     func saveNow() throws {
         saveTimer?.invalidate()
+        guard !policy.readOnly else { return }
         Self.saveQueue.sync {}  // let a background save finish first
         guard !isDeleted, !dirty.isEmpty || tocDirty else { return }
         let (snapshot, written) = makeSnapshot()
-        do {
-            try NoteFileStore.write(snapshot, to: url, presenter: self)
-            finishSave(snapshot, written: written, error: nil)
-        } catch {
-            finishSave(snapshot, written: written, error: error)
-            throw error
+        let target = url, base = savedTOC, policy = self.policy
+        // Written on the save queue (waited for here): like every other save, never on the main queue.
+        let result = Self.saveQueue.sync {
+            Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
         }
+        finishSave(snapshot, written: written, error: result.error)
+        try result.get()
     }
 }
 
