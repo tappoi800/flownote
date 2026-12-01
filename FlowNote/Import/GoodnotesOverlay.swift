@@ -81,9 +81,12 @@ extension GoodnotesImport {
             var textColor: [Float] = [0, 0, 0, 1]
             if let color = item.textColor, color.count == 4, color[3] > 0 { textColor = color }
             if let text = item.text, !text.isEmpty {
-                let font = Self.font(item.fontName, size: item.fontSize ?? 24)
+                // The frame fits the text as Goodnotes measured it; half a character to spare, so
+                // that a font measuring a little wider here does not break a line there was not.
+                let size = item.fontSize ?? 24
+                let font = Self.font(item.fontName, size: size)
                 drawText(text, font: font, color: Self.color(textColor),
-                         at: CGPoint(x: rect.minX + item.inset, y: rect.minY + item.inset), width: rect.width - item.inset * 2)
+                         at: CGPoint(x: rect.minX + item.inset, y: rect.minY + item.inset), width: rect.width - item.inset * 2 + size / 2)
             }
             if sticky, let footer = item.footer, !footer.isEmpty {
                 // Lighter than the text, 12 units, its baseline 12.44 units above the foot.

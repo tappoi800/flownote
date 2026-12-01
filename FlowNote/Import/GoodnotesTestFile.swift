@@ -20,7 +20,7 @@ enum GoodnotesTestFile {
         var lines: [Line] = []
         var image: Int? = nil          // index into `images`, placed at (50, 50), 100 x 80
         var sticky: String? = nil      // at (40, 300), 256 x 256, yellow
-        var textBox: String? = nil     // at (300, 500), text 120 x 58, insets 10
+        var textBox: String? = nil     // at (300, 500), text (24 a character) x 58, insets 10
         var linesOnTop: [Line] = []    // lines written after the image, sticky and text box
         /// Lines written on the sticky note, as Goodnotes keeps them: before the sticky note's
         /// record, in page units of when the sticky note was at (100, 300), with offset (-100, -300).
@@ -89,7 +89,7 @@ enum GoodnotesTestFile {
                     .message(20, Proto().message(1, Proto().float(1, 300).float(2, 500)).float(3, 1))
                     .message(30, Proto().message(1, Proto().message(1, Proto().float(1, 1).float(2, 1).float(3, 1))))
                     .message(32, Proto().message(1, runs(text, color: (0.12, 0.11, 0.11, 1)))
-                        .message(2, Proto().float(1, 120).float(2, 58)).message(5, style())
+                        .message(2, Proto().float(1, Float(text.count * 24)).float(2, 58)).message(5, style())
                         .message(10, Proto().float(1, 10).float(2, 10).float(3, 10).float(4, 10)))).record)
             }
             for line in page.linesOnTop {
