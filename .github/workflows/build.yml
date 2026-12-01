@@ -339,13 +339,16 @@ jobs:
           run_app goodnotes -FlowNoteGoodnotesTiming YES -FlowNoteFrameLog YES
           cp "$DATA/Documents/goodnotes-timing.json" shots/goodnotes-timing.json
           cp "$DATA/Documents/frame-log.txt" shots/goodnotes-frame-log.txt || true
+          cp "$DATA/Documents/goodnotes-pressure-reference.pdf" "$DATA/Documents/goodnotes-pressure-flownote.pdf" shots/ || true
           python3 - <<'PY'
           import json
           r = json.load(open("shots/goodnotes-timing.json"))
-          print(f"GOODNOTES: {r.get('pages')} pages, {r.get('strokes')} lines in {r['importSeconds']:.1f}s | while writing: "
+          print(f"GOODNOTES: {r.get('pages')} pages, {r.get('strokes')} lines, {r.get('pasted')} pasted in {r['importSeconds']:.1f}s | while writing: "
                 f"main dropped {r['afterDropped']} longest {r['afterLongestMs']:.0f}ms ({r['writtenFrames']} frames written) {r.get('error', '')}")
           if r.get("pages") != 120:
               raise SystemExit("::error::Goodnotes: not every page came in")
+          if r.get("pasted") != 90:
+              raise SystemExit("::error::Goodnotes: the images, sticky notes and text boxes were not all pasted")
           if r["afterLongestMs"] > 150:
               raise SystemExit("::error::Goodnotes: the main thread stalled while importing")
           PY
