@@ -11,6 +11,8 @@ enum GoodnotesTestFile {
         var color: (Float, Float, Float, Float) = (0, 0, 0, 1)
         var widths: [CGFloat]? = nil   // width changing along the line (pressure)
         var dash: Float? = nil
+        /// Moved since it was written (by the lasso): kept as written plus this (body `6`).
+        var offset: CGPoint? = nil
     }
 
     struct Page {
@@ -41,17 +43,31 @@ enum GoodnotesTestFile {
         for attachment in pdfIDs + imageIDs {
             events.append(Proto().string(1, attachment).message(6, Proto().string(1, attachment).string(2, attachment)).record)
         }
-        for page in pages {
-            let pageID = id(), layer = id(), stickyID = id()
-            var p = Proto().string(1, doc).string(2, pageID)
-                .message(8, Proto().float(1, Float(page.size.width)).float(2, Float(page.size.height)))
-            if let pdf = page.pdf { p = p.string(4, pdfIDs[pdf]) }
-            if let number = page.pdfPage { p = p.varint(5, UInt64(number)) }
-            events.append(Proto().string(1, pageID).message(2, p).record)
-            events.append(Proto().string(1, layer).message(54, Proto().string(1, doc).string(2, layer)
-                .message(3, Proto().string(1, pageID))).record)
-            // The notes file: the layer's id with its last character moved on.
-            let notesID = String(layer.dropLast()) + String(layer.last == "F" ? "0" : String(Int(String(layer.last!), radix: 16)! + 1, radix: 16).uppercased())
+        // As Goodnotes keeps them: one paper record (2) for each different size and background,
+        // shared by the pages that use it; one page record (54) for each page, naming its paper.
+        // The page records are not in page order (odd pages first): the order is each page's
+        // key (`4.1`). Every other page id ends in "FF", so its notes file's id carries.
+        var papers: [String: String] = [:]
+        var pageRecords: [Data] = []
+        for (n, page) in pages.enumerated() {
+            let paperKey = "\(page.pdf ?? -1)/\(page.pdfPage ?? 0)/\(page.size.width)x\(page.size.height)"
+            let paperID: String
+            if let known = papers[paperKey] {
+                paperID = known
+            } else {
+                paperID = id()
+                papers[paperKey] = paperID
+                var p = Proto().string(1, doc).string(2, paperID)
+                    .message(8, Proto().float(1, Float(page.size.width)).float(2, Float(page.size.height)))
+                if let pdf = page.pdf { p = p.string(4, pdfIDs[pdf]) }
+                if let number = page.pdfPage { p = p.varint(5, UInt64(number)) }
+                events.append(Proto().string(1, paperID).message(2, p).record)
+            }
+            let pageID = n % 2 == 0 ? String(id().dropLast(2)) + "FF" : id()
+            let stickyID = id()
+            pageRecords.append(Proto().string(1, pageID).message(54, Proto().string(1, doc).string(2, pageID)
+                .message(3, Proto().string(1, paperID)).message(4, Proto().string(1, orderKey(n)))).record)
+            let notesID = GoodnotesFile.notesID(forPage: pageID)!
             notesIndex.append(Proto().string(1, notesID).string(2, "notes/\(notesID)").record)
             var notes = Data()
             for line in page.lines {
@@ -61,9 +77,10 @@ enum GoodnotesTestFile {
             }
             for line in page.onSticky where page.sticky != nil {
                 let element = id()
+                var moved = line
+                moved.offset = CGPoint(x: -100, y: -300)
                 notes.append(header(element).record)
-                notes.append(Proto().message(7, stroke(element, line).message(6, Proto().float(1, -100).float(2, -300))
-                    .message(100, Proto().string(1, stickyID))).record)
+                notes.append(Proto().message(7, stroke(element, moved).message(100, Proto().string(1, stickyID))).record)
             }
             if let image = page.image {
                 let element = id()
@@ -99,11 +116,20 @@ enum GoodnotesTestFile {
             }
             files.append(("notes/\(notesID)", notes))
         }
+        for i in Array(stride(from: 1, to: pages.count, by: 2)) + Array(stride(from: 0, to: pages.count, by: 2)) {
+            events.append(pageRecords[i])
+        }
         files += [("index.events.pb", events), ("index.notes.pb", notesIndex), ("index.attachments.pb", attachmentsIndex)]
         return Zip.write(files)
     }
 
     private static func id() -> String { UUID().uuidString }
+
+    /// Page `n`'s key: two characters, in byte order, from characters Goodnotes uses.
+    static func orderKey(_ n: Int) -> String {
+        let characters = Array("!-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz")
+        return String([characters[n / characters.count % characters.count], characters[n % characters.count]])
+    }
 
     private static func color(_ r: Float, _ g: Float, _ b: Float, _ a: Float) -> Proto {
         Proto().float(1, r).float(2, g).float(3, b).float(4, a)
@@ -146,8 +172,11 @@ enum GoodnotesTestFile {
             ])
         }
         let (r, g, b, a) = line.color
+        // `6` is there (empty) on every line, as Goodnotes writes it.
+        let offset = line.offset.map { Proto().float(1, Float($0.x)).float(2, Float($0.y)) } ?? Proto()
         var body = Proto().string(1, element).bytes(2, AppleLZ4.stored(tpl))
             .message(4, Proto().float(1, r).float(2, g).float(3, b).float(4, a))
+            .message(6, offset)
             .message(15, Proto().varint(1, 3).varint(2, 1)).varint(21, 24)
         if line.widths != nil { body = body.varint(3, 1) }
         return body
