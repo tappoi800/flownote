@@ -10,11 +10,58 @@ enum RenderStats {
     private static var times: [CFTimeInterval] = []
     private static var running = false
 
+    private static var strokeGaps = 0
+    private static var strokeFrames = 0
+
     static func start() {
         os_unfair_lock_lock(&lock)
         times.removeAll()
+        strokeGaps = 0
+        strokeFrames = 0
+        cpu.removeAll()
         running = true
         os_unfair_lock_unlock(&lock)
+    }
+
+    static var isRunning: Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return running
+    }
+
+    /// A drawn frame, checked for the strokes just written: `missing` of them were not on it
+    /// (render thread).
+    static func strokesChecked(missing: Int) {
+        os_unfair_lock_lock(&lock)
+        if running {
+            strokeFrames += 1
+            if missing > 0 { strokeGaps += 1 }
+        }
+        os_unfair_lock_unlock(&lock)
+    }
+
+    private static var cpu: [Double] = []
+
+    /// The render thread's CPU time for a drawn frame (ms).
+    static func drew(cpuMs: Double) {
+        os_unfair_lock_lock(&lock)
+        if running { cpu.append(cpuMs) }
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// Median and longest render-thread CPU time per drawn frame (ms).
+    static var renderCPU: (median: Double, max: Double) {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let sorted = cpu.sorted()
+        return (sorted.isEmpty ? 0 : sorted[sorted.count / 2], sorted.last ?? 0)
+    }
+
+    /// Frames checked, and frames on which a stroke just written was missing.
+    static var strokeCheck: (frames: Int, gaps: Int) {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return (strokeFrames, strokeGaps)
     }
 
     /// A frame was presented (any thread).

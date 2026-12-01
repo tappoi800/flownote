@@ -1250,7 +1250,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Canvas units per page unit (1000 page units = width of the widest page).
     private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit }
 
+    /// Pencil input. Everything one input event changes in the scene reaches the renderer as one
+    /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
+    /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        inkView.batch { handleInput(phase, samples) }
+    }
+
+    private func handleInput(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         if phase == .down { FrameLog.shared.begin("書く（ペンを置いた）") }
         // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
         // touching elsewhere.
@@ -1351,6 +1358,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 pushUndo(inkView.strokes)
                 let ids = Set(targets.map(ObjectIdentifier.init))
                 inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
+                inkView.retire(stroke)  // the scribble itself is not kept
                 inkView.setNeedsDisplay()
                 return
             }
@@ -1364,6 +1372,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 let dirty = stroke.points + inkView.prediction
                 inkView.live = nil
                 inkView.prediction = []
+                inkView.retire(stroke)
                 inkView.invalidate(dirty, width: stroke.width)
             }
         }
