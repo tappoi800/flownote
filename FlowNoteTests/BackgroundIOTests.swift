@@ -55,13 +55,13 @@ final class BackgroundIOTests: XCTestCase {
         let url = try wait { done in library.createBlank(title: "一覧", pages: 2) { done($0) } }.get()
         let entries = wait { done in library.refreshList { done($0) } }
         XCTAssertEqual(entries.map(\.title), ["一覧"])
-        XCTAssertEqual(library.url(of: entries[0].id), url)
+        XCTAssertEqual(library.url(of: entries[0].id).map(NoteLibrary.key), NoteLibrary.key(url))
 
         let note = try wait { done in library.open(url) { done($0) } }.get()
         note.apply([0: [PageStroke(p: [1, 2, 3, 4], w: 1, c: [0, 0, 0])]], origin: nil)
         let renamed = try wait { done in library.rename(url, to: "新しい名前") { done($0) } }.get()
         XCTAssertEqual(renamed.deletingPathExtension().lastPathComponent, "新しい名前")
-        XCTAssertEqual(note.url, renamed)
+        XCTAssertEqual(NoteLibrary.key(note.url), NoteLibrary.key(renamed))
 
         let archive = try wait { done in library.exportArchive(renamed) { done($0) } }.get()
         XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))

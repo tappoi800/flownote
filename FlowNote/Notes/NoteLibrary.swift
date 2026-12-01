@@ -107,15 +107,15 @@ final class NoteLibrary {
     }
 
     /// The tables of contents of the open notes (their latest state, saved or not).
-    private func openTOCs() -> [URL: NoteTOC] {
-        Dictionary(openNotes.values.map { ($0.document.url.standardizedFileURL, $0.document.toc) }, uniquingKeysWith: { a, _ in a })
+    private func openTOCs() -> [String: NoteTOC] {
+        Dictionary(openNotes.values.map { (Self.key($0.document.url), $0.document.toc) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private static func list(root: URL, open: [URL: NoteTOC], thumbnails: Bool) -> [Entry] {
+    private static func list(root: URL, open: [String: NoteTOC], thumbnails: Bool) -> [Entry] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
         return names.filter { $0.hasSuffix(".\(NoteFormat.fileExtension)") }.compactMap { name in
             let url = root.appendingPathComponent(name)
-            guard let toc = open[url.standardizedFileURL] ?? (try? NoteFileStore.readTOC(at: url)) else { return nil }
+            guard let toc = open[Self.key(url)] ?? (try? NoteFileStore.readTOC(at: url)) else { return nil }
             var entry = Entry(url: url, id: toc.id, title: url.deletingPathExtension().lastPathComponent, modified: toc.modified,
                               pageCount: toc.pages.count)
             if thumbnails {
@@ -123,6 +123,11 @@ final class NoteLibrary {
             }
             return entry
         }.sorted { $0.modified > $1.modified }
+    }
+
+    /// The same note whatever form its URL has (a package URL may end with "/" or not).
+    static func key(_ url: URL) -> String {
+        url.standardizedFileURL.path
     }
 
     /// The notes as last read (main thread). `refreshList` reads them again.
@@ -167,9 +172,9 @@ final class NoteLibrary {
 
     /// The id of the note at `url`, from the open notes and the list as last read.
     func id(of url: URL) -> UUID? {
-        let key = url.standardizedFileURL
-        if let open = openNotes.values.first(where: { $0.document.url.standardizedFileURL == key }) { return open.document.id }
-        return entries.first(where: { $0.url.standardizedFileURL == key })?.id
+        let key = Self.key(url)
+        if let open = openNotes.values.first(where: { Self.key($0.document.url) == key }) { return open.document.id }
+        return entries.first(where: { Self.key($0.url) == key })?.id
     }
 
     // MARK: - Creating
@@ -290,7 +295,7 @@ final class NoteLibrary {
         let base = sanitized(title)
         var candidate = root.appendingPathComponent("\(base).\(NoteFormat.fileExtension)")
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path), candidate.standardizedFileURL != current?.standardizedFileURL {
+        while FileManager.default.fileExists(atPath: candidate.path), Self.key(candidate) != current.map(Self.key) {
             candidate = root.appendingPathComponent("\(base) \(n).\(NoteFormat.fileExtension)")
             n += 1
         }
@@ -304,8 +309,8 @@ final class NoteLibrary {
     /// thread. Pair every success with `close`. Several requests for the same note while it is
     /// being read share one read.
     func open(_ url: URL, done: @escaping (Result<NoteDocument, Error>) -> Void) {
-        let key = url.standardizedFileURL
-        if let found = openNotes.first(where: { $0.value.document.url.standardizedFileURL == key }) {
+        let key = Self.key(url)
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == key }) {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return done(.success(found.value.document))
         }
@@ -325,12 +330,12 @@ final class NoteLibrary {
         }
     }
 
-    private var opening: [URL: [(Result<NoteDocument, Error>) -> Void]] = [:]
+    private var opening: [String: [(Result<NoteDocument, Error>) -> Void]] = [:]
 
     /// One more user of the note read in the background (the shared instance if it is open).
     private func register(_ prepared: NoteDocument.Opening) -> NoteDocument {
-        let key = prepared.url.standardizedFileURL
-        if let found = openNotes.first(where: { $0.value.document.url.standardizedFileURL == key }) {
+        let key = Self.key(prepared.url)
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == key }) {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return found.value.document
         }
@@ -347,7 +352,7 @@ final class NoteLibrary {
     /// `open(_:done:)`). Pair every call with `close`.
     func open(_ url: URL) throws -> NoteDocument {
         // Already open: the shared instance (no need to read the file again).
-        if let found = openNotes.first(where: { $0.value.document.url.standardizedFileURL == url.standardizedFileURL }) {
+        if let found = openNotes.first(where: { Self.key($0.value.document.url) == Self.key(url) }) {
             openNotes[found.key] = (found.value.document, found.value.users + 1)
             return found.value.document
         }
