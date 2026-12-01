@@ -198,6 +198,13 @@ struct NotePage: Codable, Equatable {
     var background: NoteBackground
     /// The file holding this page's ink, relative to the package; nil when the page is empty.
     var ink: String?
+    /// The page's earlier ink files, newest first ("" for empty), as far back as 30 saves: tells
+    /// which of two versions written on different devices is the newer one (`NoteMerge`).
+    /// Missing in notes written before it existed.
+    var history: [String]? = nil
+
+    /// What `history` records for the current ink.
+    var inkMark: String { ink ?? "" }
 }
 
 /// What is behind a page's ink:
