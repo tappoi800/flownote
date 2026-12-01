@@ -1,6 +1,7 @@
 import UIKit
 
-/// What a Goodnotes import brought in, and what it could not, page by page (prototype look).
+/// What a Goodnotes import brought in: on which page things were pasted as pictures (images,
+/// sticky notes, text boxes that cannot be moved yet), and what could not come in (prototype look).
 /// Shown when the imports are done; for one note later from the library ("取り込み結果").
 final class ImportResultsViewController: UITableViewController {
     private struct Section {
@@ -29,13 +30,32 @@ final class ImportResultsViewController: UITableViewController {
     }
 
     private static func section(_ title: String, _ report: GoodnotesImport.Report) -> Section {
-        let rows = report.skipped.map { item in
-            "\(item.page)ページ：\(item.kind)" + (item.detail.map { "「\($0)」" } ?? "")
+        var rows = pastedRows(report.pasted)
+        rows += report.skipped.map { item in
+            "\(item.page)ページ：持ってこられなかった\(item.kind)" + (item.detail.map { "「\($0)」" } ?? "")
         }
-        let summary = "\(report.pages)ページ・\(report.strokes)本の線を取り込みました（\(String(format: "%.1f", report.seconds))秒）。"
-            + (rows.isEmpty ? "持ってこられなかった要素はありません。"
-                            : "下の\(rows.count)個は持ってこられませんでした（元のデータはノートの中に取ってあります）。")
+        let pages = Set(report.pasted.map(\.page)).count
+        var summary = "\(report.pages)ページ・\(report.strokes)本の線を取り込みました（\(String(format: "%.1f", report.seconds))秒）。"
+        if !report.pasted.isEmpty {
+            summary += "絵として貼った要素は\(pages)ページに\(report.pasted.count)個です（動かせませんが、見た目はGoodnotesのとおりです。"
+                + "元のデータはノートの中に取ってあります）。"
+        }
+        if report.strokesInPictures > 0 {
+            summary += "絵の下にあった線\(report.strokesInPictures)本は、絵と一緒に貼りました。"
+        }
+        summary += report.skipped.isEmpty ? "持ってこられなかった要素はありません。"
+                                          : "持ってこられなかった要素が\(report.skipped.count)個あります（元のデータはノートの中に取ってあります）。"
         return Section(title: title, summary: summary, rows: rows)
+    }
+
+    /// "2ページ：絵として貼った要素 画像2・付箋1", one row per page.
+    static func pastedRows(_ pasted: [GoodnotesImport.Report.Item]) -> [String] {
+        let order = ["画像", "付箋", "文字ボックス"]
+        return Dictionary(grouping: pasted, by: \.page).sorted { $0.key < $1.key }.map { page, items in
+            let counts = Dictionary(grouping: items, by: \.kind).mapValues(\.count)
+            let kinds = counts.keys.sorted { (order.firstIndex(of: $0) ?? 99, $0) < (order.firstIndex(of: $1) ?? 99, $1) }
+            return "\(page)ページ：絵として貼った要素 " + kinds.map { "\($0)\(counts[$0] ?? 0)" }.joined(separator: "・")
+        }
     }
 
     override func viewDidLoad() {
