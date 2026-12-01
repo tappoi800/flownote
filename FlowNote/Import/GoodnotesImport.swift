@@ -57,6 +57,8 @@ enum GoodnotesImport {
         var fill: [Float]?          // RGBA
         var textColor: [Float]?     // RGBA
         var footer: String?
+        /// Lines written on it (indices of their records in page-N.pb), drawn over it.
+        var strokes: [Int]? = nil
     }
 
     static let reportFile = "imported/goodnotes/report.json"
@@ -158,9 +160,24 @@ enum GoodnotesImport {
                 default: break
                 }
             }
+            // Lines written on a sticky note or text box go over it, wherever their records are.
+            var hosts: [String: Int] = [:]
+            for (z, element) in elements.enumerated() where frames[z] != nil {
+                if case .sticky(let item) = element, let id = item.id { hosts[id] = z }
+                if case .textBox(let item) = element, let id = item.id { hosts[id] = z }
+            }
+            var attached: [Int: [(z: Int, stroke: GoodnotesFile.Stroke)]] = [:]
+            for (z, element) in elements.enumerated() {
+                guard case .stroke(var stroke) = element, let host = stroke.host.flatMap({ hosts[$0] }),
+                      let frame = frames[host] else { continue }
+                let dx: CGFloat = stroke.offset.x + frame.minX, dy: CGFloat = stroke.offset.y + frame.minY
+                stroke.points = stroke.points.map { p -> (x: CGFloat, y: CGFloat, width: CGFloat) in (x: p.x + dx, y: p.y + dy, width: p.width) }
+                attached[host, default: []].append((z, stroke))
+            }
+            let onOthers = Set(attached.values.flatMap { $0.map(\.z) })
             // Lines under something pasted go into the picture, under it.
             var baked = Set<Int>()
-            for (z, element) in elements.enumerated() {
+            for (z, element) in elements.enumerated() where !onOthers.contains(z) {
                 guard case .stroke(let stroke) = element, let bounds = bounds(stroke) else { continue }
                 if frames.contains(where: { $0.key > z && $0.value.intersects(bounds) }) { baked.insert(z) }
             }
@@ -171,7 +188,9 @@ enum GoodnotesImport {
             for (z, element) in elements.enumerated() {
                 switch element {
                 case .stroke(let stroke):
-                    if baked.contains(z) {
+                    if onOthers.contains(z) {
+                        continue  // drawn with the element it is written on
+                    } else if baked.contains(z) {
                         overlay.draw(stroke)
                         strokesInPictures += 1
                     } else {
@@ -194,11 +213,18 @@ enum GoodnotesImport {
                     if case .sticky = element { isSticky = true } else { isSticky = false }
                     if let frame = frames[z] {
                         overlay.draw(item, in: frame, sticky: isSticky)
+                        var lines: [Int] = []
+                        for written in attached[z] ?? [] {
+                            overlay.draw(written.stroke)
+                            strokesInPictures += 1
+                            if let raw = written.stroke.raw { lines.append(keep(raw)) }
+                        }
                         pasted.append(.init(page: index + 1, kind: item.kind, detail: item.text.map { String($0.prefix(40)) }))
                         keptElements.append(KeptElement(page: index + 1, z: z, kind: isSticky ? "sticky" : "textBox",
                                                         frame: points(frame, scale), record: record, file: nil, text: item.text,
                                                         font: item.fontName, fontSize: item.fontSize.map { Double($0 * scale) },
-                                                        fill: item.fill, textColor: item.textColor, footer: item.footer))
+                                                        fill: item.fill, textColor: item.textColor, footer: item.footer,
+                                                        strokes: lines.isEmpty ? nil : lines))
                     } else {
                         skipped.append(.init(page: index + 1, kind: item.kind, detail: item.text.map { String($0.prefix(40)) }))
                     }

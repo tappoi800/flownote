@@ -33,6 +33,12 @@ struct GoodnotesFile {
         var points: [(x: CGFloat, y: CGFloat, width: CGFloat)]
         /// Dash pattern: nil = solid; `dash` 0 = round dots.
         var dash: CGFloat?
+        /// Written on a sticky note or text box (body `100.1`, its element id): drawn over it
+        /// whatever the order of the records, at `points + offset + its top-left` (body `6`).
+        var host: String? = nil
+        var offset: CGPoint = .zero
+        /// The record, for a line written on another element (kept with that element).
+        var raw: Data? = nil
     }
 
     struct Image {
@@ -56,6 +62,8 @@ struct GoodnotesFile {
         var inset: CGFloat = 0
         /// Small text at the foot (a sticky note's author).
         var footer: String? = nil
+        /// The element's id (lines written on it name it).
+        var id: String? = nil
     }
 
     var title: String = ""
@@ -118,7 +126,16 @@ struct GoodnotesFile {
             }
             defer { header = nil }
             if let body = record.message(7) {
-                if let stroke = try? stroke(body) { out.append(.stroke(stroke)) } else {
+                if var stroke = try? stroke(body) {
+                    if let host = body.message(100)?.string(1) {
+                        stroke.host = host
+                        let x: Float = body.message(6)?.float(1) ?? 0
+                        let y: Float = body.message(6)?.float(2) ?? 0
+                        stroke.offset = CGPoint(x: CGFloat(x), y: CGFloat(y))
+                        stroke.raw = record.bytes
+                    }
+                    out.append(.stroke(stroke))
+                } else {
                     out.append(.other(Other(kind: "線（読めない形）", frame: nil, text: nil, raw: record.bytes)))
                 }
             } else if let sticky = record.message(20) {
@@ -129,7 +146,7 @@ struct GoodnotesFile {
                                          text: run.text, raw: record.bytes,
                                          fontName: style?.string(30), fontSize: style?.float(40).map { CGFloat($0) },
                                          fill: rgba(sticky.message(30)), textColor: run.color ?? rgba(style?.message(3)),
-                                         inset: 8, footer: sticky.string(33))))
+                                         inset: 8, footer: sticky.string(33), id: sticky.string(1))))
             } else if let box = record.message(21) {
                 // 20.1 top-left, 30.1.1 fill, 32 text (32.1 runs, 32.2 text size, 32.5.1 style, 32.10 insets).
                 let content = box.message(32)
@@ -141,7 +158,7 @@ struct GoodnotesFile {
                 out.append(.textBox(Other(kind: "文字ボックス", frame: rect, text: run.text, raw: record.bytes,
                                           fontName: style?.string(30), fontSize: style?.float(40).map { CGFloat($0) },
                                           fill: rgba(box.message(30)?.message(1)?.message(1)),
-                                          textColor: run.color ?? rgba(style?.message(3)), inset: inset)))
+                                          textColor: run.color ?? rgba(style?.message(3)), inset: inset, id: box.string(1))))
             } else if let image = record.message(1), let attachment = image.string(4) ?? header?.string(4) {
                 let box = image.message(2)
                 let origin = box?.message(1), size = box?.message(2)
