@@ -190,7 +190,13 @@ jobs:
               sleep 1
             done
             echo "::error::CI run '$*' did not finish"
-            pgrep -f "FlowNote.app/FlowNote" >/dev/null && echo "FlowNote is still running (stuck)" || echo "FlowNote is not running (crashed?)"
+            cat "$DATA/Documents/ci-progress.txt" 2>/dev/null || true
+            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
+              echo "FlowNote is still running (stuck): every thread's calls"
+              sample "$PID" 2 -mayDie 2>/dev/null | grep -vE "^\s*$" | grep -E "Thread_|FlowNote|NSFileCoordinator|dispatch_sync|_dispatch_|semaphore|lock|wait" | head -120 || true
+            else
+              echo "FlowNote is not running (crashed?)"
+            fi
             xcrun simctl spawn "$UDID" log show --last 4m --style compact --predicate 'process == "FlowNote"' 2>/dev/null | tail -60 || true
             ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i flownote | tail -3 || true
             exit 1
