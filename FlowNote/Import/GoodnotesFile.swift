@@ -118,8 +118,11 @@ struct GoodnotesFile {
             } else if let image = record.message(1), let attachment = image.string(4) ?? header?.string(4) {
                 let box = image.message(2)
                 let origin = box?.message(1), size = box?.message(2)
-                let rect = CGRect(x: CGFloat(origin?.float(1) ?? 0), y: CGFloat(origin?.float(2) ?? 0),
-                                  width: CGFloat(size?.float(1) ?? 0), height: CGFloat(size?.float(2) ?? 0))
+                let x: Float = origin?.float(1) ?? 0
+                let y: Float = origin?.float(2) ?? 0
+                let w: Float = size?.float(1) ?? 0
+                let h: Float = size?.float(2) ?? 0
+                let rect = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h))
                 out.append(.image(Image(attachment: attachment, frame: rect, raw: record.bytes)))
             } else if !record.fields.isEmpty {
                 let kinds = record.fields.map(\.number).map(String.init).joined(separator: ",")
@@ -132,9 +135,11 @@ struct GoodnotesFile {
     private static func frame(_ message: ProtoMessage) -> CGRect? {
         guard let origin = message.message(20)?.message(1) else { return nil }
         let size = message.message(21)
-        let w = size?.message(2)?.float(1) ?? size?.message(3)?.float(2) ?? 0
-        let h = size?.message(2)?.float(2) ?? 0
-        return CGRect(x: CGFloat(origin.float(1) ?? 0), y: CGFloat(origin.float(2) ?? 0), width: CGFloat(w), height: CGFloat(h))
+        let w: Float = size?.message(2)?.float(1) ?? size?.message(3)?.float(2) ?? 0
+        let h: Float = size?.message(2)?.float(2) ?? 0
+        let x: Float = origin.float(1) ?? 0
+        let y: Float = origin.float(2) ?? 0
+        return CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h))
     }
 
     /// Text kept as LZ4 in `{2: bv41...}`: the first string in it.
@@ -157,9 +162,15 @@ struct GoodnotesFile {
             let v = layout.values
             let width = CGFloat(v[1].float)
             let kinds = v[2].array.map(\.int)
-            let points = v[3].array.map { (CGFloat($0[0].float), CGFloat($0[1].float)) }
-            let curves = v[4].array.map { (CGFloat($0[0].float), CGFloat($0[1].float), CGFloat($0[2].float), CGFloat($0[3].float)) }
-            let dashes = v[6].array.map { CGFloat($0.float) }
+            let points: [(CGFloat, CGFloat)] = v[3].array.map { p -> (CGFloat, CGFloat) in
+                (CGFloat(p[0].float), CGFloat(p[1].float))
+            }
+            let curves: [(CGFloat, CGFloat, CGFloat, CGFloat)] = v[4].array.map { c -> (CGFloat, CGFloat, CGFloat, CGFloat) in
+                let cx = CGFloat(c[0].float), cy = CGFloat(c[1].float)
+                let x = CGFloat(c[2].float), y = CGFloat(c[3].float)
+                return (cx, cy, x, y)
+            }
+            let dashes: [CGFloat] = v[6].array.map { d -> CGFloat in CGFloat(d.float) }
             var line: [(CGFloat, CGFloat)] = []
             var p = 0, q = 0
             for kind in kinds {
@@ -170,36 +181,48 @@ struct GoodnotesFile {
                     line += Self.quadratic(from: last, control: (cx, cy), to: (x, y), step: max(width / 2, 0.5))
                 }
             }
-            return Stroke(tool: .pen, color: color, points: line.map { ($0.0, $0.1, width) },
-                          dash: dashes.isEmpty ? nil : dashes[0])
+            let withWidth: [(x: CGFloat, y: CGFloat, width: CGFloat)] = line.map { p -> (x: CGFloat, y: CGFloat, width: CGFloat) in
+                (x: p.0, y: p.1, width: width)
+            }
+            return Stroke(tool: .pen, color: color, points: withWidth, dash: dashes.isEmpty ? nil : dashes[0])
         case let signature where signature.hasPrefix("vA(v)A(u)A(u)A(v)A(v)A(u)A(u)A(u)A(u)A(v)"):
             // Width changing along the line: centre-line points (x, y, width).
-            let flat = layout.values[3].array.map { CGFloat($0.float) }
+            let flat: [CGFloat] = layout.values[3].array.map { f -> CGFloat in CGFloat(f.float) }
             var points: [(CGFloat, CGFloat, CGFloat)] = []
             var i = 0
             while i + 2 < flat.count {
                 points.append((flat[i], flat[i + 1], flat[i + 2])); i += 3
             }
-            return Stroke(tool: .pressure, color: color, points: points, dash: nil)
+            let triples: [(x: CGFloat, y: CGFloat, width: CGFloat)] = points.map { p -> (x: CGFloat, y: CGFloat, width: CGFloat) in
+                (x: p.0, y: p.1, width: p.2)
+            }
+            return Stroke(tool: .pressure, color: color, points: triples, dash: nil)
         case let signature where signature.hasPrefix("vuA(v)A(S(uuuuu))A(S(uuuuuuuuuuu))"):
             // Pencil: a width, a first point, then curves with (x, y, tilt, tilt, strength) at each end.
             let v = layout.values
             let width = CGFloat(v[1].float)
             var line: [(CGFloat, CGFloat, CGFloat)] = []
             if let first = v[3].array.first {
-                line.append((CGFloat(first[0].float), CGFloat(first[1].float), width * CGFloat(max(first[4].float, 0.2)) * 2))
+                let x = CGFloat(first[0].float), y = CGFloat(first[1].float)
+                let strength = CGFloat(max(first[4].float, 0.2))
+                line.append((x, y, width * strength * 2))
             }
             for curve in v[4].array where curve.array.count >= 11 {
                 let c = curve.array
                 guard let last = line.last else { break }
-                let end = (CGFloat(c[6].float), CGFloat(c[7].float))
-                let w = width * CGFloat(max(c[10].float, 0.2)) * 2
-                for point in Self.quadratic(from: (last.0, last.1), control: (CGFloat(c[1].float), CGFloat(c[2].float)), to: end,
-                                            step: max(width / 2, 0.5)) {
+                let control: (CGFloat, CGFloat) = (CGFloat(c[1].float), CGFloat(c[2].float))
+                let end: (CGFloat, CGFloat) = (CGFloat(c[6].float), CGFloat(c[7].float))
+                let strength = CGFloat(max(c[10].float, 0.2))
+                let w: CGFloat = width * strength * 2
+                let step: CGFloat = max(width / 2, 0.5)
+                for point in Self.quadratic(from: (last.0, last.1), control: control, to: end, step: step) {
                     line.append((point.0, point.1, w))
                 }
             }
-            return Stroke(tool: tool == 5 ? .pencil : .pressure, color: color, points: line, dash: nil)
+            let triples: [(x: CGFloat, y: CGFloat, width: CGFloat)] = line.map { p -> (x: CGFloat, y: CGFloat, width: CGFloat) in
+                (x: p.0, y: p.1, width: p.2)
+            }
+            return Stroke(tool: tool == 5 ? .pencil : .pressure, color: color, points: triples, dash: nil)
         default:
             throw NoteFileError.io("読めない線の形: \(layout.signature)")
         }
@@ -210,9 +233,13 @@ struct GoodnotesFile {
                           step: CGFloat) -> [(CGFloat, CGFloat)] {
         let length = hypot(c.0 - a.0, c.1 - a.1) + hypot(b.0 - c.0, b.1 - c.1)
         let n = max(1, min(64, Int((length / step).rounded(.up))))
-        return (1...n).map { k in
-            let t = CGFloat(k) / CGFloat(n), u = 1 - t
-            return (u * u * a.0 + 2 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2 * u * t * c.1 + t * t * b.1)
+        return (1...n).map { k -> (CGFloat, CGFloat) in
+            let t = CGFloat(k) / CGFloat(n)
+            let u: CGFloat = 1 - t
+            let wa: CGFloat = u * u, wc: CGFloat = 2 * u * t, wb: CGFloat = t * t
+            let x: CGFloat = wa * a.0 + wc * c.0 + wb * b.0
+            let y: CGFloat = wa * a.1 + wc * c.1 + wb * b.1
+            return (x, y)
         }
     }
 }

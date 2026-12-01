@@ -171,10 +171,20 @@ enum GoodnotesImport {
     static func convert(_ stroke: GoodnotesFile.Stroke, k: CGFloat) -> [PageStroke] {
         guard !stroke.points.isEmpty else { return [] }
         // The colour as it looks over white paper (a highlighter's, a pencil's).
-        let a = max(0, min(1, stroke.color.a))
-        let color = [stroke.color.r, stroke.color.g, stroke.color.b].map { 1 - a * (1 - max(0, min(1, $0))) }
+        let a: Float = max(0, min(1, stroke.color.a))
+        func overWhite(_ c: Float) -> Float {
+            let clamped: Float = max(0, min(1, c))
+            return 1 - a * (1 - clamped)
+        }
+        let color: [Float] = [overWhite(stroke.color.r), overWhite(stroke.color.g), overWhite(stroke.color.b)]
         func make(_ points: ArraySlice<(x: CGFloat, y: CGFloat, width: CGFloat)>, width: CGFloat) -> PageStroke {
-            PageStroke(p: points.flatMap { [Float($0.x * k), Float($0.y * k)] }, w: Float(width * k), c: color)
+            var flat: [Float] = []
+            flat.reserveCapacity(points.count * 2)
+            for point in points {
+                flat.append(Float(point.x * k))
+                flat.append(Float(point.y * k))
+            }
+            return PageStroke(p: flat, w: Float(width * k), c: color)
         }
         let points = ArraySlice(stroke.points)
 
@@ -222,8 +232,10 @@ enum GoodnotesImport {
             var from = previous
             var length = hypot(point.x - from.x, point.y - from.y)
             while length > left {
-                let t = left / length
-                let cut = (x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t, width: point.width)
+                let t: CGFloat = left / length
+                let cx: CGFloat = from.x + (point.x - from.x) * t
+                let cy: CGFloat = from.y + (point.y - from.y) * t
+                let cut: (x: CGFloat, y: CGFloat, width: CGFloat) = (x: cx, y: cy, width: point.width)
                 if drawing {
                     current.append(cut)
                     out.append(ArraySlice(current))
