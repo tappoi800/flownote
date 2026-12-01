@@ -100,6 +100,30 @@ final class GoodnotesImportTests: XCTestCase {
         XCTAssertEqual(CGFloat(ink[1].p[1]), 400 * k, accuracy: 0.01)
     }
 
+    func testShapesComeInWithTheirCorners() throws {
+        // Drawn and held: a straight line and a zigzag, kept as corners in `9`; plus an erased
+        // shape (the generator adds one to every page), which brings nothing.
+        let a4 = CGSize(width: 595.28 * gn, height: 841.89 * gn)
+        let underline = GoodnotesTestFile.Line(points: [CGPoint(x: 90, y: 126), CGPoint(x: 195, y: 126)], width: 2.08, shape: true)
+        let zigzag = GoodnotesTestFile.Line(points: [CGPoint(x: 240, y: 85), CGPoint(x: 245, y: 93), CGPoint(x: 254, y: 89),
+                                                     CGPoint(x: 246, y: 102), CGPoint(x: 255, y: 103)],
+                                            width: 2.08, color: (0.82, 0, 0, 1), shape: true)
+        let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], pages: [.init(pdf: nil, size: a4, lines: [underline, zigzag])]))
+        XCTAssertEqual(report.strokes, 2)
+        let ink = note.ink(0)
+        XCTAssertEqual(ink.count, 2)
+        let k = 1000 / a4.width
+        for (stroke, line) in zip(ink, [underline, zigzag]) {
+            XCTAssertEqual(stroke.p.count, line.points.count * 2)
+            for (i, p) in line.points.enumerated() {
+                XCTAssertEqual(CGFloat(stroke.p[i * 2]), p.x * k, accuracy: 0.01)
+                XCTAssertEqual(CGFloat(stroke.p[i * 2 + 1]), p.y * k, accuracy: 0.01)
+            }
+            XCTAssertEqual(CGFloat(stroke.w), 2.08 * k, accuracy: 0.001)
+        }
+        XCTAssertEqual(ink[1].c[0], 0.82, accuracy: 0.001)
+    }
+
     func testNotesFileIDCarries() {
         XCTAssertEqual(GoodnotesFile.notesID(forPage: "12345678-ABCD-4EF0-9123-456789ABCDDF"), "12345678-ABCD-4EF0-9123-456789ABCDE0")
         XCTAssertEqual(GoodnotesFile.notesID(forPage: "12345678-ABCD-4EF0-9123-456789AB0C0F"), "12345678-ABCD-4EF0-9123-456789AB0C10")
