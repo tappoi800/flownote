@@ -106,6 +106,8 @@ struct RenderState {
     var editedStrokes = Set<ObjectIdentifier>()
     var fullRebuild = false
     var live: RenderStroke?
+    /// A live stroke that ended without being kept (see `InkScene.retire`).
+    var retiredLive: ObjectIdentifier?
     var selection: RenderSelection?
     var samples: [TransformSample] = []
     var viewSize = CGSize.zero
@@ -255,6 +257,9 @@ final class NoteRenderer {
         publish()
     }
 
+    /// Tests: every state handed to the render thread, as it was handed over.
+    static var publishedForTesting: ((RenderState) -> Void)?
+
     /// Hands what changed to the render thread. Never waits: if the render thread is taking the
     /// state at this very moment, it is tried again on the next main-queue turn.
     func publish() {
@@ -271,6 +276,7 @@ final class NoteRenderer {
                 out.strokes = scene.strokes.map(RenderStroke.init)
             }
             out.live = scene.live.map { RenderStroke(live: $0, prediction: scene.prediction) }
+            out.retiredLive = scene.retiredLive
             if let selection = scene.selection {
                 if out.selection?.version != selection.version {
                     out.selection = RenderSelection(strokes: selection.strokes.map(RenderStroke.init),
@@ -297,6 +303,8 @@ final class NoteRenderer {
         shared.state.strokes = out.strokes
         shared.state.strokesVersion = out.strokesVersion
         shared.state.live = out.live
+        shared.state.retiredLive = out.retiredLive
+        Self.publishedForTesting?(shared.state)
         shared.state.selection = out.selection
         shared.state.viewSize = out.viewSize
         shared.state.screenScale = out.screenScale
@@ -576,8 +584,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                                     fullRebuild: state.fullRebuild, budget: budget)
         state.editedStrokes.removeAll()
         state.fullRebuild = false
+        let holding = holdLiveUntilCommitted()
         let transform = self.transform(at: update.targetTimestamp)
-        let changed = needsDraw || inkChanged || drawnGeneration != state.generation || drawnTransform != transform
+        let changed = needsDraw || inkChanged || holding || drawnGeneration != state.generation || drawnTransform != transform
         guard changed, let transform, layout != nil, state.viewSize.width > 0 else {
             idleFrames += 1
             RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: false, cpu: 0, tiles: 0))
@@ -589,6 +598,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         drawnGeneration = state.generation
         drawnTransform = transform
         let tileCount = encode(drawable: update.drawable, transform: transform)
+        if RenderStats.isRunning {
+            RenderStats.drew(cpuMs: (CACurrentMediaTime() - start) * 1000)
+            checkWrittenStrokesDrawn()
+        }
         RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: true,
                                                cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount))
         if !waitingForFrame.isEmpty, !store.hasPending {
@@ -596,6 +609,60 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             waitingForFrame.removeAll()
             DispatchQueue.main.async { done.forEach { $0() } }
         }
+    }
+
+    /// The stroke being written stays on screen until the same stroke is in the GPU buffer as
+    /// committed ink: when the pen lifts, the live stroke is drawn for as long as its committed
+    /// copy has not been put on the GPU (if that ever waits for a later frame), so no frame is
+    /// without it. A stroke that was dropped (a scribble that erased, a cancel) goes at once.
+    /// Returns true while an ended stroke is still drawn this way.
+    private func holdLiveUntilCommitted() -> Bool {
+        if let live = state.live {
+            heldLive = live
+            heldSince = 0
+            return false
+        }
+        guard let held = heldLive else { return false }
+        heldSince += 1
+        // On the GPU now, dropped on purpose, or (safety) long gone from the note.
+        if store.isOnGPU(held.id) || state.retiredLive == held.id || heldSince > 120 {
+            heldLive = nil
+            return false
+        }
+        // Its committed copy (the final shape, without the predicted points) when it has
+        // arrived, else the last live one. A just-written stroke is the last one: found at once.
+        state.live = state.strokes.last(where: { $0.id == held.id }) ?? held
+        return true
+    }
+
+    private var heldLive: RenderStroke?
+    private var heldSince = 0
+
+    // MARK: CI: no frame without a stroke just written
+
+    private var recentLive: [ObjectIdentifier] = []
+    private var lastFrameLive: ObjectIdentifier?
+
+    /// Checks the frame just drawn: every stroke written lately is on it (as the stroke being
+    /// written, or in the GPU buffer as committed ink) unless it was dropped on purpose or has
+    /// since left the note (erased, undone).
+    private func checkWrittenStrokesDrawn() {
+        if let id = state.live?.id, recentLive.last != id {
+            recentLive.append(id)
+            if recentLive.count > 8 { recentLive.removeFirst() }
+        }
+        let committed = Set(state.strokes.suffix(64).map(\.id))
+        var missing = 0
+        recentLive.removeAll { id in
+            if state.live?.id == id || store.isOnGPU(id) || state.retiredLive == id { return false }
+            if committed.contains(id) || id == lastFrameLive {
+                missing += 1  // in the note (or ending just now) but not on this frame
+                return false
+            }
+            return true  // erased or undone since: no longer expected
+        }
+        RenderStats.strokesChecked(missing: missing)
+        lastFrameLive = state.live?.id
     }
 
     /// Nothing changed for a while: the display link stops until something is handed over.

@@ -38,6 +38,14 @@ final class InkGPUStore {
 
     var hasPending: Bool { !pending.isEmpty }
 
+    /// A batch this small (a stroke just written, an undo) always goes to the GPU in the frame it
+    /// arrives in; only larger ones (a page just loaded) are spread over frames.
+    static let immediateStrokes = 32
+
+    /// Whether this stroke is in the GPU buffer (drawn as committed ink this frame).
+    func isOnGPU(_ id: ObjectIdentifier) -> Bool { onGPU.contains(id) }
+    private var onGPU = Set<ObjectIdentifier>()
+
     init(device: MTLDevice) {
         self.device = device
     }
@@ -75,6 +83,7 @@ final class InkGPUStore {
             if fullRebuild {
                 rebuild(strokes)
                 pending.removeAll()
+                onGPU = Set(ranges.map(\.id))
                 return true
             }
             let present = Set(strokes.map(\.id))
@@ -90,16 +99,19 @@ final class InkGPUStore {
             if used > 200_000, live < used / 4 {
                 rebuild(strokes)
                 pending.removeAll()
+                onGPU = Set(ranges.map(\.id))
                 return true
             }
         }
         var appended = 0
+        let all = pending.count <= Self.immediateStrokes
         for stroke in pending {
             append(stroke)
             appended += 1
-            if appended % 16 == 0, CACurrentMediaTime() > deadline { break }
+            if !all, appended % 16 == 0, CACurrentMediaTime() > deadline { break }
         }
         pending.removeFirst(appended)
+        if changed || appended > 0 { onGPU = Set(ranges.map(\.id)) }
         return changed || appended > 0
     }
 
