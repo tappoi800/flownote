@@ -226,7 +226,7 @@ final class PDFTileCache {
         // Page points, y down.
         let k = page.frame.width / page.pointSize.width
         ctx.scaleBy(x: k, y: k)
-        PageArt.draw(paper: page.paper, pdf: page.ref, fitPDF: page.fitPDF, size: page.pointSize, in: ctx)
+        PageArt.draw(paper: page.paper, pdf: page.ref, fitPDF: page.fitPDF, size: page.pointSize, overlay: page.overlay, in: ctx)
 
         guard let data = ctx.data else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size, mipmapped: false)

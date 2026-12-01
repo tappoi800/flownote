@@ -48,7 +48,14 @@ enum PageArt {
         return quarterTurns % 2 == 1 ? CGSize(width: box.height, height: box.width) : box.size
     }
 
-    static func draw(paper: PaperStyle?, pdf ref: CGPDFPage?, fitPDF: Bool, size: CGSize, in ctx: CGContext) {
+    /// Then the page's overlay (pictures pasted over the background), if any, at the page's size.
+    static func draw(paper: PaperStyle?, pdf ref: CGPDFPage?, fitPDF: Bool, size: CGSize, overlay: CGPDFPage? = nil,
+                     in ctx: CGContext) {
+        drawBackground(paper: paper, pdf: ref, fitPDF: fitPDF, size: size, in: ctx)
+        if let overlay { drawBackground(paper: nil, pdf: overlay, fitPDF: false, size: size, in: ctx) }
+    }
+
+    private static func drawBackground(paper: PaperStyle?, pdf ref: CGPDFPage?, fitPDF: Bool, size: CGSize, in ctx: CGContext) {
         if let paper, !paper.isPlainWhite {
             drawPaper(paper, size: size, in: ctx)
         }

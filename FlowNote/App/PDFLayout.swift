@@ -20,9 +20,11 @@ struct PDFLayout {
         var fitPDF = false
         /// Paper drawn from settings (ruled, grid, ...), nil for none.
         var paper: PaperStyle?
+        /// Pictures pasted over the background (see `NotePage.overlay`).
+        var overlay: CGPDFPage?
 
         /// Plain white pages without a PDF need no tiles (the renderer draws white paper).
-        var needsTiles: Bool { ref != nil || !(paper?.isPlainWhite ?? true) }
+        var needsTiles: Bool { ref != nil || overlay != nil || !(paper?.isPlainWhite ?? true) }
     }
 
     /// What a page shows, before layout.
@@ -31,6 +33,7 @@ struct PDFLayout {
         var size: CGSize
         var fitPDF = false
         var paper: PaperStyle?
+        var overlay: CGPDFPage?
     }
 
     /// Margins in PDF points (scaled with everything else).
@@ -56,7 +59,7 @@ struct PDFLayout {
         self.init(pages: note.toc.pages.indices.map { index in
             let page = note.toc.pages[index]
             return Source(ref: note.pdfPage(index), size: CGSize(width: page.width, height: page.height),
-                          fitPDF: note.fitsPDF(index), paper: note.paper(index))
+                          fitPDF: note.fitsPDF(index), paper: note.paper(index), overlay: note.overlayPage(index))
         }, width: width, pixel: pixel)
     }
 
@@ -74,7 +77,8 @@ struct PDFLayout {
             let w = size.width * scale
             let h = size.height * scale
             let frame = CGRect(x: snap((width - w) / 2), y: snap(y), width: w, height: h)
-            pages.append(Page(ref: source.ref, frame: frame, pointSize: size, fitPDF: source.fitPDF, paper: source.paper))
+            pages.append(Page(ref: source.ref, frame: frame, pointSize: size, fitPDF: source.fitPDF, paper: source.paper,
+                              overlay: source.overlay))
             y = frame.maxY + Self.gap * scale
         }
         self.pages = pages

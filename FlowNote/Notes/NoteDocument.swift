@@ -289,6 +289,12 @@ final class NoteDocument: NSObject {
         }
     }
 
+    /// The page's overlay (pictures pasted over the background, see `NotePage.overlay`), if any.
+    func overlayPage(_ index: Int) -> CGPDFPage? {
+        guard let overlay = toc.pages[index].overlay else { return nil }
+        return pdf(overlay.attachment)?.page(at: overlay.page + 1)
+    }
+
     /// Where the page's PDF comes from (for drawing it on another thread).
     private func pdfSource(_ index: Int) -> (url: URL, data: Data?, page: Int)? {
         let background = toc.pages[index].background
@@ -418,7 +424,7 @@ final class NoteDocument: NSObject {
             pages: indices.map { index in
                 let page = toc.pages[index]
                 return NoteExport.Page(size: CGSize(width: page.width, height: page.height), paper: paper(index),
-                                       pdf: pdfPage(index), fitPDF: fitsPDF(index), ink: cache[page.id],
+                                       pdf: pdfPage(index), fitPDF: fitsPDF(index), overlay: overlayPage(index), ink: cache[page.id],
                                        inkFile: cache[page.id] == nil ? page.ink : nil)
             })
     }
@@ -776,6 +782,7 @@ final class NoteDocument: NSObject {
         let historyPages = (undoStack + redoStack).compactMap(\.structure).flatMap { $0.before + $0.after }
         let historyTemplates = Set(historyPages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
         let usedAttachments = Set((toc.pages + historyPages).compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union((toc.pages + historyPages).compactMap { $0.overlay?.attachment })
             .union(toc.templates.compactMap(\.attachment))
             .union(self.toc.templates.filter { historyTemplates.contains($0.id) }.compactMap(\.attachment))
         toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
@@ -794,6 +801,11 @@ final class NoteDocument: NSObject {
                 let cachedInk = cache[first.id], inkFile = first.ink, base = url
                 let paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
                 let pdfSource = pdfSource(0)
+                let overlaySource: (url: URL, data: Data?, page: Int)? = first.overlay.flatMap { overlay in
+                    toc.attachments.first(where: { $0.id == overlay.attachment }).map { entry in
+                        (url: base.appendingPathComponent(entry.file), data: pendingAttachments[overlay.attachment], page: overlay.page)
+                    }
+                }
                 makeThumbnail = {
                     let ink = cachedInk ?? inkFile.flatMap { try? NoteFileStore.readInk(at: base, file: $0) } ?? []
                     let pdf = pdfSource.flatMap { source -> CGPDFPage? in
@@ -804,7 +816,16 @@ final class NoteDocument: NSObject {
                         }
                         return document?.page(at: source.page + 1)
                     }
-                    return NoteThumbnail.render(page: first, paper: paper, pdf: pdf, fitPDF: fit, ink: ink, unitWidth: unitWidth)
+                    let overlay = overlaySource.flatMap { source -> CGPDFPage? in
+                        let document: CGPDFDocument?
+                        switch source.data {
+                        case .some(let data): document = CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+                        case .none: document = CGPDFDocument(source.url as CFURL)
+                        }
+                        return document?.page(at: source.page + 1)
+                    }
+                    return NoteThumbnail.render(page: first, paper: paper, pdf: pdf, fitPDF: fit, overlay: overlay, ink: ink,
+                                                unitWidth: unitWidth)
                 }
             }
         }
@@ -1128,6 +1149,7 @@ final class NoteDocument: NSObject {
         let templates = Set(pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
         let keptTemplates = toc.templates.filter { templates.contains($0.id) }
         let attachments = Set(pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union(pages.compactMap { $0.overlay?.attachment })
             .union(keptTemplates.compactMap(\.attachment))
         let keptAttachments = toc.attachments.filter { attachments.contains($0.id) }
         if keptTemplates.count != toc.templates.count || keptAttachments.count != toc.attachments.count {
@@ -1267,13 +1289,13 @@ extension NoteTemplate {
 enum NoteThumbnail {
     static let width: CGFloat = 240
 
-    static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, ink: [PageStroke],
-                       unitWidth: Double, width: CGFloat = NoteThumbnail.width) -> Data? {
-        image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, ink: ink, unitWidth: unitWidth, width: width)?.pngData()
+    static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
+                       ink: [PageStroke], unitWidth: Double, width: CGFloat = NoteThumbnail.width) -> Data? {
+        image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, overlay: overlay, ink: ink, unitWidth: unitWidth, width: width)?.pngData()
     }
 
-    static func image(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, ink: [PageStroke],
-                      unitWidth: Double, width: CGFloat) -> UIImage? {
+    static func image(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
+                      ink: [PageStroke], unitWidth: Double, width: CGFloat) -> UIImage? {
         guard page.width > 0, page.height > 0 else { return nil }
         let scale = width / CGFloat(page.width)
         let size = CGSize(width: width, height: (CGFloat(page.height) * scale).rounded())
@@ -1286,7 +1308,7 @@ enum NoteThumbnail {
             cg.saveGState()
             cg.scaleBy(x: scale, y: scale)
             let pageSize = CGSize(width: page.width, height: page.height)
-            PageArt.draw(paper: paper, pdf: pdf, fitPDF: fitPDF, size: pageSize, in: cg)
+            PageArt.draw(paper: paper, pdf: pdf, fitPDF: fitPDF, size: pageSize, overlay: overlay, in: cg)
             InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, in: cg)
             cg.restoreGState()
         }
