@@ -270,7 +270,8 @@ enum NoteFileStore {
         // First, what the table of contents uses again comes back from `unused/`.
         restoreReferenced(in: package, toc: toc, policy: policy)
         let fm = FileManager.default
-        let tocs = [toc] + (base.map { [$0] } ?? [])
+        // Shared: what the version read last refers to may still be read by another device.
+        let tocs = [toc] + (policy.shared ? base.map { [$0] } ?? [] : [])
         let keep = Set(tocs.flatMap { $0.pages.compactMap(\.ink) + $0.attachments.map(\.file) })
         let hashes = Dictionary(tocs.flatMap(\.attachments).compactMap { entry in
             entry.sha256.map { ((entry.file as NSString).lastPathComponent, $0) }
