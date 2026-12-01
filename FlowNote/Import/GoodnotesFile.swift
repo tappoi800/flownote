@@ -1,0 +1,464 @@
+import Compression
+import CoreGraphics
+import Foundation
+
+/// Reads a Goodnotes 6 `.goodnotes` file (a zip) into plain values. See docs/goodnotes-format.md
+/// for the layout. Reading only: the file itself is never written to. Runs off the main thread.
+struct GoodnotesFile {
+    struct Page {
+        let id: String
+        /// Size in Goodnotes units (A4 is 1091.35 wide: 1.8333 per PDF point).
+        let size: CGSize
+        /// The PDF behind the page (templates are PDFs too), and its page number if given (1-based).
+        let background: String?
+        let backgroundPage: Int?
+        /// Its layers' element lists, in order.
+        var elements: [Element] = []
+    }
+
+    enum Element {
+        case stroke(Stroke)
+        case image(Image)
+        case sticky(Other)
+        case textBox(Other)
+        case other(Other)
+    }
+
+    struct Stroke {
+        enum Tool { case pen, pressure, pencil }
+        var tool: Tool
+        /// RGBA, 0...1.
+        var color: (r: Float, g: Float, b: Float, a: Float)
+        /// The centre line: points with the width there (Goodnotes units). Curves are flattened.
+        var points: [(x: CGFloat, y: CGFloat, width: CGFloat)]
+        /// Dash pattern: nil = solid; `dash` 0 = round dots.
+        var dash: CGFloat?
+    }
+
+    struct Image {
+        let attachment: String
+        let frame: CGRect
+        let raw: Data
+    }
+
+    struct Other {
+        let kind: String
+        let frame: CGRect?
+        let text: String?
+        let raw: Data
+    }
+
+    var title: String = ""
+    var pages: [Page] = []
+    /// Attachment id -> file contents (PDFs, images).
+    var attachments: [String: Data] = [:]
+
+    // MARK: - Reading
+
+    static func read(_ data: Data) throws -> GoodnotesFile {
+        let zip = try Zip.entries(data)
+        var files: [String: Data] = [:]
+        for entry in zip { files[entry.name] = entry.data }
+        guard let events = files["index.events.pb"] else { throw NoteFileError.io("Goodnotesのファイルではありません") }
+        var file = GoodnotesFile()
+
+        // Attachments listed in the index (their files are attachments/<id>).
+        for record in try ProtoStream.records(files["index.attachments.pb"] ?? Data()) {
+            if let id = record.string(1), let path = record.string(2), let contents = files[path] { file.attachments[id] = contents }
+        }
+
+        // Pages, layers (which page each belongs to), the title.
+        var pages: [Page] = []
+        var layerPage: [String: String] = [:]
+        for record in try ProtoStream.records(events) {
+            if let doc = record.message(30) {
+                file.title = doc.message(2)?.string(1) ?? file.title
+            } else if let page = record.message(2) {
+                guard let id = page.string(2) else { continue }
+                let size = page.message(8).map { CGSize(width: CGFloat($0.float(1) ?? 0), height: CGFloat($0.float(2) ?? 0)) } ?? .zero
+                let number = page.varint(5).map(Int.init)
+                pages.append(Page(id: id, size: size, background: page.string(4), backgroundPage: number))
+            } else if let layer = record.message(54) {
+                if let id = layer.string(2), let pageID = layer.message(3)?.string(1) { layerPage[id] = pageID }
+            }
+        }
+
+        // Each notes/<id> file belongs to a layer: same id but for its last character.
+        let notes = try ProtoStream.records(files["index.notes.pb"] ?? Data()).compactMap { record -> (String, Data)? in
+            guard let id = record.string(1), let path = record.string(2), let contents = files[path] else { return nil }
+            return (id, contents)
+        }
+        for (notesID, contents) in notes where !contents.isEmpty {
+            let pageID = layerPage[notesID] ?? layerPage.first(where: { $0.key.dropLast() == notesID.dropLast() })?.value
+            guard let pageID, let index = pages.firstIndex(where: { $0.id == pageID }) else { continue }
+            pages[index].elements += try elements(contents)
+        }
+        file.pages = pages
+        return file
+    }
+
+    /// The elements of one notes file: header and body records in pairs.
+    static func elements(_ data: Data) throws -> [Element] {
+        var out: [Element] = []
+        var header: ProtoMessage?
+        for record in try ProtoStream.records(data) {
+            if record.has(1), record.has(2), record.has(8) {
+                header = record  // element header (id, version, links)
+                continue
+            }
+            defer { header = nil }
+            if let body = record.message(7) {
+                if let stroke = try? stroke(body) { out.append(.stroke(stroke)) } else {
+                    out.append(.other(Other(kind: "線（読めない形）", frame: nil, text: nil, raw: record.bytes)))
+                }
+            } else if let sticky = record.message(20) {
+                out.append(.sticky(Other(kind: "付箋", frame: frame(sticky), text: text(sticky.message(31)?.message(1)), raw: record.bytes)))
+            } else if let box = record.message(21) {
+                out.append(.textBox(Other(kind: "文字ボックス", frame: frame(box), text: text(box.message(32)?.message(1)), raw: record.bytes)))
+            } else if let image = record.message(1), let attachment = image.string(4) ?? header?.string(4) {
+                let box = image.message(2)
+                let origin = box?.message(1), size = box?.message(2)
+                let rect = CGRect(x: CGFloat(origin?.float(1) ?? 0), y: CGFloat(origin?.float(2) ?? 0),
+                                  width: CGFloat(size?.float(1) ?? 0), height: CGFloat(size?.float(2) ?? 0))
+                out.append(.image(Image(attachment: attachment, frame: rect, raw: record.bytes)))
+            } else if !record.fields.isEmpty {
+                let kinds = record.fields.map(\.number).map(String.init).joined(separator: ",")
+                out.append(.other(Other(kind: "不明な要素（\(kinds)）", frame: nil, text: nil, raw: record.bytes)))
+            }
+        }
+        return out
+    }
+
+    private static func frame(_ message: ProtoMessage) -> CGRect? {
+        guard let origin = message.message(20)?.message(1) else { return nil }
+        let size = message.message(21)
+        let w = size?.message(2)?.float(1) ?? size?.message(3)?.float(2) ?? 0
+        let h = size?.message(2)?.float(2) ?? 0
+        return CGRect(x: CGFloat(origin.float(1) ?? 0), y: CGFloat(origin.float(2) ?? 0), width: CGFloat(w), height: CGFloat(h))
+    }
+
+    /// Text kept as LZ4 in `{2: bv41...}`: the first string in it.
+    private static func text(_ message: ProtoMessage?) -> String? {
+        guard let blob = message?.bytes(2), let raw = try? AppleLZ4.decode(blob) else { return nil }
+        return (try? ProtoMessage(raw))?.firstString()
+    }
+
+    // MARK: Strokes
+
+    static func stroke(_ body: ProtoMessage) throws -> Stroke {
+        guard let blob = body.bytes(2) else { throw NoteFileError.io("線の形がありません") }
+        let layout = try Tpl(AppleLZ4.decode(blob))
+        let c = body.message(4)
+        let color = (r: c?.float(1) ?? 0, g: c?.float(2) ?? 0, b: c?.float(3) ?? 0, a: c?.float(4) ?? 1)
+        let tool = body.varint(3)
+        switch layout.signature {
+        case "vuA(v)A(S(uu))A(S(uuuu))vA(f)":
+            // Pen and highlighter: a width, then points and quadratic curves.
+            let v = layout.values
+            let width = CGFloat(v[1].float)
+            let kinds = v[2].array.map(\.int)
+            let points = v[3].array.map { (CGFloat($0[0].float), CGFloat($0[1].float)) }
+            let curves = v[4].array.map { (CGFloat($0[0].float), CGFloat($0[1].float), CGFloat($0[2].float), CGFloat($0[3].float)) }
+            let dashes = v[6].array.map { CGFloat($0.float) }
+            var line: [(CGFloat, CGFloat)] = []
+            var p = 0, q = 0
+            for kind in kinds {
+                if kind == 0, p < points.count {
+                    line.append(points[p]); p += 1
+                } else if q < curves.count, let last = line.last {
+                    let (cx, cy, x, y) = curves[q]; q += 1
+                    line += Self.quadratic(from: last, control: (cx, cy), to: (x, y), step: max(width / 2, 0.5))
+                }
+            }
+            return Stroke(tool: .pen, color: color, points: line.map { ($0.0, $0.1, width) },
+                          dash: dashes.isEmpty ? nil : dashes[0])
+        case let signature where signature.hasPrefix("vA(v)A(u)A(u)A(v)A(v)A(u)A(u)A(u)A(u)A(v)"):
+            // Width changing along the line: centre-line points (x, y, width).
+            let flat = layout.values[3].array.map { CGFloat($0.float) }
+            var points: [(CGFloat, CGFloat, CGFloat)] = []
+            var i = 0
+            while i + 2 < flat.count {
+                points.append((flat[i], flat[i + 1], flat[i + 2])); i += 3
+            }
+            return Stroke(tool: .pressure, color: color, points: points, dash: nil)
+        case let signature where signature.hasPrefix("vuA(v)A(S(uuuuu))A(S(uuuuuuuuuuu))"):
+            // Pencil: a width, a first point, then curves with (x, y, tilt, tilt, strength) at each end.
+            let v = layout.values
+            let width = CGFloat(v[1].float)
+            var line: [(CGFloat, CGFloat, CGFloat)] = []
+            if let first = v[3].array.first {
+                line.append((CGFloat(first[0].float), CGFloat(first[1].float), width * CGFloat(max(first[4].float, 0.2)) * 2))
+            }
+            for curve in v[4].array where curve.array.count >= 11 {
+                let c = curve.array
+                guard let last = line.last else { break }
+                let end = (CGFloat(c[6].float), CGFloat(c[7].float))
+                let w = width * CGFloat(max(c[10].float, 0.2)) * 2
+                for point in Self.quadratic(from: (last.0, last.1), control: (CGFloat(c[1].float), CGFloat(c[2].float)), to: end,
+                                            step: max(width / 2, 0.5)) {
+                    line.append((point.0, point.1, w))
+                }
+            }
+            return Stroke(tool: tool == 5 ? .pencil : .pressure, color: color, points: line, dash: nil)
+        default:
+            throw NoteFileError.io("読めない線の形: \(layout.signature)")
+        }
+    }
+
+    /// Points along a quadratic Bézier curve (the start is not included), about `step` apart.
+    static func quadratic(from a: (CGFloat, CGFloat), control c: (CGFloat, CGFloat), to b: (CGFloat, CGFloat),
+                          step: CGFloat) -> [(CGFloat, CGFloat)] {
+        let length = hypot(c.0 - a.0, c.1 - a.1) + hypot(b.0 - c.0, b.1 - c.1)
+        let n = max(1, min(64, Int((length / step).rounded(.up))))
+        return (1...n).map { k in
+            let t = CGFloat(k) / CGFloat(n), u = 1 - t
+            return (u * u * a.0 + 2 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2 * u * t * c.1 + t * t * b.1)
+        }
+    }
+}
+
+// MARK: - Protobuf (only what the format uses)
+
+struct ProtoMessage {
+    enum Value {
+        case varint(UInt64)
+        case fixed32(UInt32)
+        case fixed64(UInt64)
+        case bytes(Data)
+    }
+
+    let bytes: Data
+    let fields: [(number: Int, value: Value)]
+
+    init(_ data: Data) throws {
+        bytes = data
+        var out: [(Int, Value)] = []
+        var reader = ByteReader(data)
+        while !reader.atEnd {
+            let key = try reader.varint()
+            let number = Int(key >> 3)
+            guard number > 0 else { throw NoteFileError.io("壊れたデータです") }
+            switch key & 7 {
+            case 0: out.append((number, .varint(try reader.varint())))
+            case 1: out.append((number, .fixed64(try reader.u64())))
+            case 5: out.append((number, .fixed32(try reader.u32())))
+            case 2:
+                let length = Int(try reader.varint())
+                out.append((number, .bytes(try reader.take(length))))
+            default: throw NoteFileError.io("壊れたデータです")
+            }
+        }
+        fields = out
+    }
+
+    func has(_ number: Int) -> Bool { fields.contains { $0.number == number } }
+
+    func bytes(_ number: Int) -> Data? {
+        for field in fields where field.number == number { if case .bytes(let data) = field.value { return data } }
+        return nil
+    }
+
+    func message(_ number: Int) -> ProtoMessage? { bytes(number).flatMap { try? ProtoMessage($0) } }
+
+    func string(_ number: Int) -> String? { bytes(number).flatMap { String(data: $0, encoding: .utf8) } }
+
+    func varint(_ number: Int) -> UInt64? {
+        for field in fields where field.number == number { if case .varint(let v) = field.value { return v } }
+        return nil
+    }
+
+    func float(_ number: Int) -> Float? {
+        for field in fields where field.number == number { if case .fixed32(let v) = field.value { return Float(bitPattern: v) } }
+        return nil
+    }
+
+    /// The first readable string anywhere inside (text kept as nested messages).
+    func firstString() -> String? {
+        for field in fields {
+            guard case .bytes(let data) = field.value else { continue }
+            // Text first (readable, no control characters); otherwise a nested message.
+            if let text = String(data: data, encoding: .utf8), !text.isEmpty,
+               !text.unicodeScalars.contains(where: { $0.value < 0x20 && $0.value != 0x0A && $0.value != 0x09 }) {
+                return text
+            }
+            if let inner = try? ProtoMessage(data), !inner.fields.isEmpty, let found = inner.firstString() { return found }
+        }
+        return nil
+    }
+}
+
+enum ProtoStream {
+    /// Records stored as (varint length, message), one after another.
+    static func records(_ data: Data) throws -> [ProtoMessage] {
+        var reader = ByteReader(data)
+        var out: [ProtoMessage] = []
+        while !reader.atEnd {
+            let length = Int(try reader.varint())
+            out.append(try ProtoMessage(try reader.take(length)))
+        }
+        return out
+    }
+}
+
+struct ByteReader {
+    private let data: Data
+    private var index: Int
+
+    init(_ data: Data) {
+        self.data = data
+        index = data.startIndex
+    }
+
+    var atEnd: Bool { index >= data.endIndex }
+
+    mutating func byte() throws -> UInt8 {
+        guard index < data.endIndex else { throw NoteFileError.io("データが途中で切れています") }
+        defer { index += 1 }
+        return data[index]
+    }
+
+    mutating func varint() throws -> UInt64 {
+        var result: UInt64 = 0, shift: UInt64 = 0
+        while true {
+            let b = try byte()
+            result |= UInt64(b & 0x7F) << shift
+            if b & 0x80 == 0 { return result }
+            shift += 7
+            guard shift < 64 else { throw NoteFileError.io("壊れたデータです") }
+        }
+    }
+
+    mutating func u16() throws -> UInt16 { UInt16(try byte()) | UInt16(try byte()) << 8 }
+    mutating func u32() throws -> UInt32 { UInt32(try u16()) | UInt32(try u16()) << 16 }
+    mutating func u64() throws -> UInt64 { UInt64(try u32()) | UInt64(try u32()) << 32 }
+
+    mutating func take(_ count: Int) throws -> Data {
+        guard count >= 0, index + count <= data.endIndex else { throw NoteFileError.io("データが途中で切れています") }
+        defer { index += count }
+        return data.subdata(in: index..<(index + count))
+    }
+}
+
+// MARK: - Apple LZ4 ("bv41" blocks)
+
+enum AppleLZ4 {
+    /// Decodes Apple's LZ4 frame (`bv41` / `bv4-` blocks ending with `bv4$`).
+    static func decode(_ data: Data) throws -> Data {
+        // The decoded size is the sum of the blocks' sizes.
+        var reader = ByteReader(data)
+        var total = 0
+        while !reader.atEnd {
+            let magic = try reader.take(4)
+            if magic == Data("bv4$".utf8) { break }
+            if magic == Data("bv41".utf8) {
+                total += Int(try reader.u32())
+                _ = try reader.take(Int(try reader.u32()))
+            } else if magic == Data("bv4-".utf8) {
+                let size = Int(try reader.u32())
+                total += size
+                _ = try reader.take(size)
+            } else {
+                throw NoteFileError.io("LZ4のデータではありません")
+            }
+        }
+        guard total > 0 else { return Data() }
+        var out = Data(count: total)
+        let written = out.withUnsafeMutableBytes { dst in
+            data.withUnsafeBytes { src in
+                compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, total,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, data.count, nil, COMPRESSION_LZ4)
+            }
+        }
+        guard written == total else { throw NoteFileError.io("LZ4を展開できません") }
+        return out
+    }
+
+    /// Stores `data` as one uncompressed block (what the tests write; decoders accept it).
+    static func stored(_ data: Data) -> Data {
+        var out = Data("bv4-".utf8)
+        var size = UInt32(data.count).littleEndian
+        out.append(Data(bytes: &size, count: 4))
+        out.append(data)
+        out.append(Data("bv4$".utf8))
+        return out
+    }
+}
+
+// MARK: - "tpl" layout
+
+/// `"tpl\0"`, total length (u32), a type signature ending in `\0`, then the values:
+/// `v` = u16, `u` = 4 bytes (integer or f32), `f` = f32, `A(…)` = count (u32) and items,
+/// `S(…)` = a struct.
+struct Tpl {
+    indirect enum Value {
+        case int(UInt32)
+        case items([Value])
+
+        var int: Int { if case .int(let v) = self { return Int(v) }; return 0 }
+        var float: Float { if case .int(let v) = self { return Float(bitPattern: v) }; return 0 }
+        var array: [Value] { if case .items(let v) = self { return v }; return [] }
+        subscript(_ i: Int) -> Value { let a = array; return i < a.count ? a[i] : .int(0) }
+    }
+
+    private indirect enum Kind {
+        case short, word, list([Kind]), record([Kind])
+    }
+
+    let signature: String
+    let values: [Value]
+
+    init(_ data: Data) throws {
+        var reader = ByteReader(data)
+        guard try reader.take(4) == Data("tpl\0".utf8) else { throw NoteFileError.io("線の形の見出しがありません") }
+        _ = try reader.u32()
+        var sig: [UInt8] = []
+        while true {
+            let b = try reader.byte()
+            if b == 0 { break }
+            sig.append(b)
+        }
+        signature = String(decoding: sig, as: UTF8.self)
+        let kinds = try Self.parse(Array(signature))
+        values = try kinds.map { try Self.read($0, &reader) }
+    }
+
+    private static func parse(_ chars: [Character]) throws -> [Kind] {
+        var i = 0
+        func items() throws -> [Kind] {
+            var out: [Kind] = []
+            while i < chars.count, chars[i] != ")" {
+                let c = chars[i]
+                switch c {
+                case "v": out.append(.short); i += 1
+                case "u", "f": out.append(.word); i += 1
+                case "A", "S":
+                    guard i + 1 < chars.count, chars[i + 1] == "(" else { throw NoteFileError.io("線の形が読めません") }
+                    i += 2
+                    let inner = try items()
+                    i += 1  // ")"
+                    out.append(c == "A" ? .list(inner) : .record(inner))
+                default: throw NoteFileError.io("線の形が読めません")
+                }
+            }
+            return out
+        }
+        return try items()
+    }
+
+    private static func read(_ kind: Kind, _ reader: inout ByteReader) throws -> Value {
+        switch kind {
+        case .short: return .int(UInt32(try reader.u16()))
+        case .word: return .int(try reader.u32())
+        case .record(let inner):
+            let parts = try inner.map { try read($0, &reader) }
+            return parts.count == 1 ? parts[0] : .items(parts)
+        case .list(let inner):
+            let count = Int(try reader.u32())
+            guard count <= 5_000_000 else { throw NoteFileError.io("線の形が大きすぎます") }
+            return .items(try (0..<count).map { _ in
+                let parts = try inner.map { try read($0, &reader) }
+                return parts.count == 1 ? parts[0] : .items(parts)
+            })
+        }
+    }
+}
