@@ -80,7 +80,7 @@ enum NoteSearch {
         let key = SearchIndex.normalize(query)
         guard !key.isEmpty else { return [] }
         return library.list().compactMap { entry -> NoteResult? in
-            let toc = library.openDocument(entry.id)?.toc ?? (try? NoteFileStore.readTOC(at: entry.url))
+            let toc = entry.id.flatMap { library.openDocument($0)?.toc } ?? (try? NoteFileStore.readTOC(at: entry.url))
             guard let toc else { return nil }
             let titleMatches = SearchIndex.normalize(entry.title).contains(key)
             let hits = search(query, toc: toc, note: entry.url)

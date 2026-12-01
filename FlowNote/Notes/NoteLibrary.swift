@@ -26,7 +26,8 @@ final class NoteLibrary {
 
     struct Entry {
         let url: URL
-        let id: UUID
+        /// nil while the note's table of contents is not on this device yet (only in the cloud).
+        let id: UUID?
         let title: String
         let modified: Date
         let pageCount: Int
@@ -42,18 +43,23 @@ final class NoteLibrary {
         let deleted: Date
     }
 
-    let root: URL
-    let trash: URL
+    private(set) var root: URL
+    private(set) var trash: URL
+    /// How the note folders may be read and changed (shared with other devices; viewing only).
+    private(set) var policy: StoragePolicy
     private var openNotes: [UUID: (document: NoteDocument, users: Int)] = [:]
     private var watcher: DispatchSourceFileSystemObject?
     private var observers: [NSObjectProtocol] = []
 
-    init(root: URL, trash: URL? = nil) {
+    init(root: URL, trash: URL? = nil, policy: StoragePolicy = .local) {
         self.root = root
         self.trash = trash ?? root.deletingLastPathComponent().appendingPathComponent("\(root.lastPathComponent)-Recently Deleted")
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
-        Self.listQueue.async { [weak self] in self?.purgeTrash() }
+        self.policy = policy
+        if !policy.readOnly {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
+            Self.listQueue.async { [weak self] in self?.purgeTrash() }
+        }
         watch()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -67,6 +73,27 @@ final class NoteLibrary {
     deinit {
         watcher?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// Moves the library to another place (iCloud Drive once it is known to be there): only
+    /// before any note is open. Directories are made (in the background) unless viewing only.
+    func use(root: URL, trash: URL, policy: StoragePolicy) {
+        precondition(openNotes.isEmpty && opening.isEmpty, "the library moves before any note is open")
+        self.root = root
+        self.trash = trash
+        self.policy = policy
+        entries = []
+        watcher?.cancel()
+        watcher = nil
+        if !policy.readOnly {
+            NoteDocument.saveQueue.async {
+                try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            }
+            Self.listQueue.async { [weak self] in self?.purgeTrash() }
+        }
+        NoteDocument.saveQueue.async { DispatchQueue.main.async { self.watch() } }
+        changed()
     }
 
     /// Reloads lists when the folder changes (the Files app adds, renames or deletes notes).
@@ -111,13 +138,19 @@ final class NoteLibrary {
         Dictionary(openNotes.values.map { (Self.key($0.document.url), $0.document.toc) }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// A note whose files are only in the cloud is listed too (from its name; its table of
+    /// contents is not read here, which would wait for it), and asked to come to this device.
     private static func list(root: URL, open: [String: NoteTOC], thumbnails: Bool) -> [Entry] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).map(NoteFormat.realName))
         return names.filter { $0.hasSuffix(".\(NoteFormat.fileExtension)") }.compactMap { name in
             let url = root.appendingPathComponent(name)
-            guard let toc = open[Self.key(url)] ?? (try? NoteFileStore.readTOC(at: url)) else { return nil }
-            var entry = Entry(url: url, id: toc.id, title: url.deletingPathExtension().lastPathComponent, modified: toc.modified,
-                              pageCount: toc.pages.count)
+            let title = url.deletingPathExtension().lastPathComponent
+            guard let toc = open[Self.key(url)] ?? (try? NoteFileStore.readTOC(at: url)) else {
+                guard NoteFileStore.exists(url) else { return nil }
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                return Entry(url: url, id: nil, title: title, modified: .distantPast, pageCount: 0)
+            }
+            var entry = Entry(url: url, id: toc.id, title: title, modified: toc.modified, pageCount: toc.pages.count)
             if thumbnails {
                 entry.thumbnail = UIImage(contentsOfFile: entry.thumbnailURL.path)?.preparingForDisplay()
             }
@@ -295,7 +328,7 @@ final class NoteLibrary {
         let base = sanitized(title)
         var candidate = root.appendingPathComponent("\(base).\(NoteFormat.fileExtension)")
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path), Self.key(candidate) != current.map(Self.key) {
+        while NoteFileStore.exists(candidate), Self.key(candidate) != current.map(Self.key) {
             candidate = root.appendingPathComponent("\(base) \(n).\(NoteFormat.fileExtension)")
             n += 1
         }
@@ -319,8 +352,9 @@ final class NoteLibrary {
             return
         }
         opening[key] = [done]
+        let policy = self.policy
         NoteDocument.saveQueue.async(qos: .userInitiated) {
-            let result = Result { try NoteDocument.prepare(url) }
+            let result = Result { try NoteDocument.prepare(url, policy: policy) }
             DispatchQueue.main.async {
                 let waiting = self.opening.removeValue(forKey: key) ?? []
                 for callback in waiting {
@@ -480,17 +514,24 @@ final class NoteLibrary {
         }
     }
 
+    /// Changing the library: refused when viewing only (nothing is written to the note folders).
+    private func changing<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
+        guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
+        inBackground(work, done: done)
+    }
+
     func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, done: @escaping (Result<URL, Error>) -> Void) {
-        inBackground({ try self.createBlank(title: title, pages: pages, template: template) }, done: done)
+        changing({ try self.createBlank(title: title, pages: pages, template: template) }, done: done)
     }
 
     func create(title: String, pdf data: Data, done: @escaping (Result<URL, Error>) -> Void) {
-        inBackground({ try self.create(title: title, pdf: data) }, done: done)
+        changing({ try self.create(title: title, pdf: data) }, done: done)
     }
 
     /// Copies a note package (or unpacks a `.flownotez`) from outside the library. `source` is
     /// read in the background; a security-scoped URL stays accessible until it is read.
     func importFile(_ source: URL, done: @escaping (Result<URL, Error>) -> Void) {
+        guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
         let scoped = source.startAccessingSecurityScopedResource()
         inBackground({ () throws -> URL in
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -525,6 +566,7 @@ final class NoteLibrary {
     /// Renames a note (its file name is its name). An open note is saved first, then moved and
     /// told its new place.
     func rename(_ url: URL, to title: String, done: @escaping (Result<URL, Error>) -> Void) {
+        guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
         guard let id = id(of: url), let document = openNotes[id]?.document else {
             return inBackground({ () throws -> URL in
                 var toc = try NoteFileStore.readTOC(at: url)
@@ -559,6 +601,7 @@ final class NoteLibrary {
     /// Moves a note to "Recently Deleted" (the caller closes its tabs first). An open note is
     /// saved first and writes nothing after.
     func delete(_ url: URL, done: @escaping (Result<Void, Error>) -> Void) {
+        guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
         let move = {
             self.inBackground({ try self.moveToTrash(url) }, done: { result in
                 self.changed()
@@ -587,11 +630,11 @@ final class NoteLibrary {
     }
 
     func restore(_ entry: TrashEntry, done: @escaping (Result<URL, Error>) -> Void) {
-        inBackground({ try self.restore(entry) }, done: done)
+        changing({ try self.restore(entry) }, done: done)
     }
 
     func deleteForever(_ entry: TrashEntry, done: @escaping (Result<Void, Error>) -> Void) {
-        inBackground({ try self.deleteForever(entry) }, done: done)
+        changing({ try self.deleteForever(entry) }, done: done)
     }
 }
 
