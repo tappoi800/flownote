@@ -67,7 +67,9 @@ extension RootViewController {
         }
         var results: [[String: Any]] = []
         func record(_ kind: String, _ seconds: Double) {
-            results.append(["category": kind, "seconds": seconds, "run": mode])
+            // Where the time went (stages of the open just measured), for slow ones.
+            let stages = OpenTimings.snapshot.mapValues { ($0 * 1000).rounded() }
+            results.append(["category": kind, "seconds": seconds, "run": mode, "stagesMs": stages])
         }
         // The library is on screen for a moment first (the launch warm-up runs meanwhile).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -101,8 +103,10 @@ extension RootViewController {
 
     /// Opens a note and reports the time until its first frame is drawn.
     private func timeOpen(_ url: URL, newTab: Bool = false, done: @escaping (Double) -> Void) {
+        OpenTimings.reset()
         let start = CACurrentMediaTime()
         openNote(at: url, newTab: newTab) {
+            OpenTimings.record("9 open: note handed to the tab", CACurrentMediaTime() - start)
             self.whenFirstFrameDrawn { done(CACurrentMediaTime() - start) }
         }
     }

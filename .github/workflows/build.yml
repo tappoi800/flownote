@@ -224,6 +224,9 @@ jobs:
               ok = bool(xs) and avg <= limit
               print(f"OPEN SPEED {cat} ({names[cat]}): n={len(xs)} avg={avg:.3f}s min={min(xs or [0]):.3f}s max={max(xs or [0]):.3f}s limit={limit}s -> {'OK' if ok else 'NG'}")
               failed |= not ok
+          for r in sorted(rows, key=lambda r: -r["seconds"])[:3]:
+              if r["seconds"] > 1.0:
+                  print(f"OPEN SPEED slow {r['category']} {r['seconds']:.2f}s stages (ms): {r.get('stagesMs')}")
           if failed:
               raise SystemExit("::error::Opening notes is too slow")
           PY
