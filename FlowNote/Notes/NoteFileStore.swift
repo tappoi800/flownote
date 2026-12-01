@@ -341,3 +341,52 @@ enum NoteFileStore {
         try result!.get()
     }
 }
+
+// MARK: - Versions iCloud kept apart
+
+extension NoteFileStore {
+    /// A file two devices wrote at the same time (the cover): the newest version is kept, the
+    /// others are marked resolved and removed. Coordinated; off the main thread.
+    static func keepNewestVersion(of url: URL) {
+        let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []
+        guard !conflicts.isEmpty else { return }
+        let current = NSFileVersion.currentVersionOfItem(at: url)
+        let newest = conflicts.max { ($0.modificationDate ?? .distantPast) < ($1.modificationDate ?? .distantPast) }
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: nil) { url in
+            if let newest, (newest.modificationDate ?? .distantPast) > (current?.modificationDate ?? .distantPast) {
+                _ = try? newest.replaceItem(at: url)
+            }
+            for version in conflicts { version.isResolved = true }
+            try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+        }
+    }
+
+    /// Versions of the table of contents that were put together into the current one.
+    static func markResolved(_ versions: [NSFileVersion], of url: URL) {
+        guard !versions.isEmpty else { return }
+        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil) { url in
+            for version in versions { version.isResolved = true }
+            try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+        }
+    }
+}
+
+/// What this device last had in common with the others, per note (kept on the device, outside
+/// the note: Application Support/Sync Base). Used as the starting point when two devices changed
+/// a note apart (`NoteMerge`).
+enum SyncBase {
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sync Base")
+    }
+
+    static func read(_ id: UUID) -> NoteTOC? {
+        (try? Data(contentsOf: folder.appendingPathComponent("\(id.uuidString).json"))).flatMap { try? NoteTOC.decode($0) }
+    }
+
+    static func write(_ toc: NoteTOC) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? NoteFormat.encoder().encode(toc) {
+            try? NoteFileStore.atomicWrite(data, to: folder.appendingPathComponent("\(toc.id.uuidString).json"))
+        }
+    }
+}

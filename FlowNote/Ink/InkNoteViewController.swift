@@ -687,6 +687,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         flushEdits()
     }
 
+    /// When the Pencil last touched (changes from other devices wait until it has rested a moment).
+    private var lastPencilInput: CFTimeInterval = 0
+
+    func noteCanTakeChangesNow(_ note: NoteDocument) -> Bool {
+        !isBusy && CACurrentMediaTime() - lastPencilInput > 0.5
+    }
+
     func noteDidChangeStructure(_ note: NoteDocument) {
         guard layoutWidth > 0 else { return }
         let start = CACurrentMediaTime()
@@ -1251,6 +1258,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit }
 
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        lastPencilInput = CACurrentMediaTime()
         if phase == .down { FrameLog.shared.begin("書く（ペンを置いた）") }
         // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
         // touching elsewhere.
