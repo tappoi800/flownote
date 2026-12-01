@@ -193,7 +193,9 @@ jobs:
             cat "$DATA/Documents/ci-progress.txt" 2>/dev/null || true
             if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
               echo "FlowNote is still running (stuck): every thread's calls"
-              sample "$PID" 2 -mayDie 2>/dev/null | grep -vE "^\s*$" | grep -E "Thread_|FlowNote|NSFileCoordinator|dispatch_sync|_dispatch_|semaphore|lock|wait" | head -120 || true
+              sample "$PID" 2 -mayDie -file /tmp/flownote-sample.txt >/dev/null 2>&1 || true
+              # Each thread's deepest calls (the call graph, trimmed to what fits).
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/flownote-sample.txt | cut -c1-200 | head -400 || true
             else
               echo "FlowNote is not running (crashed?)"
             fi
