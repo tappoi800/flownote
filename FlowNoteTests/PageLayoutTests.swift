@@ -98,18 +98,66 @@ final class PageLayoutTests: XCTestCase {
 
     func testZoomedOutCentredAndDoubleTapGoesBackToFitWidthKeepingThePlace() throws {
         let (editor, note) = try editor(pages: 4)
-        editor.setZoomForTesting(0.5)
-        let inset = editor.contentInsetForTesting
-        XCTAssertEqual(inset.left, editor.scrollBoundsForTesting.width / 4, accuracy: 1, "centred: half the screen's width is desk")
-        XCTAssertEqual(inset.left, inset.right)
-        // Tapped at canvas height 900, shown at 900 * 0.5 - offset on the screen.
+        let zoom = (editor.minimumZoomForTesting + 1) / 2
+        editor.setZoomForTesting(zoom)
+        XCTAssertEqual(editor.contentInsetForTesting, .zero, "centred by placing the zoomed view, not by insets")
+        XCTAssertEqual(editor.contentFrameForTesting.midX, editor.scrollBoundsForTesting.width / 2, accuracy: 0.5, "centred")
+        // Tapped at canvas height 900: it stays where it was on the screen.
         let tap = CGPoint(x: 500, y: 900)
-        let screenY = tap.y * 0.5 - editor.contentOffsetForTesting.y
+        let screenY = tap.y * zoom - editor.contentOffsetForTesting.y
         editor.fitWidthForTesting(tapAt: tap)
         XCTAssertEqual(editor.zoomScaleNowForTesting, 1)
-        XCTAssertEqual(editor.contentInsetForTesting, .zero)
         XCTAssertEqual(editor.contentOffsetForTesting.x, 0)
+        XCTAssertEqual(editor.contentFrameForTesting.minX, 0, accuracy: 0.001)
         XCTAssertEqual(tap.y - editor.contentOffsetForTesting.y, screenY, accuracy: 1, "the place tapped stays where it was on the screen")
+        library.close(note)
+    }
+
+    func testZoomOutLimitIsAbout113PagesOrFitWidth() {
+        // A4 portrait, full iPad screen: 1.13 pages in the height below the toolbar.
+        let portrait = InkNoteViewController.zoomOutLimit(availableHeight: 1316, pageHeight: 1032 * 841.89 / 595.28, pages: 1.13)
+        XCTAssertEqual(portrait, 1316 / (1.13 * 1032 * 841.89 / 595.28), accuracy: 0.0001)
+        XCTAssertLessThan(portrait, 1)
+        // Slides in a narrow window: fit width comes first.
+        XCTAssertEqual(InkNoteViewController.zoomOutLimit(availableHeight: 1300, pageHeight: 400 * 9 / 16, pages: 1.13), 1)
+    }
+
+    func testDoubleTapAtFitWidthZoomsOutToTheLimitAndBack() throws {
+        let (editor, note) = try editor(pages: 4)
+        let limit = editor.minimumZoomForTesting
+        XCTAssertLessThan(limit, 1)
+        // 1.13 A4 pages in the height below the toolbar (the editor's tallest page).
+        let frames = editor.pageFramesForTesting
+        XCTAssertEqual(limit * 1.13 * frames[0].height, editor.scrollBoundsForTesting.height, accuracy: 120,
+                       "about the screen's height (less the toolbar)")
+        editor.doubleTapForTesting(at: CGPoint(x: 500, y: 600))
+        XCTAssertEqual(editor.zoomScaleNowForTesting, limit, accuracy: 0.002)
+        XCTAssertEqual(editor.contentFrameForTesting.midX, editor.scrollBoundsForTesting.width / 2, accuracy: 0.5)
+        editor.doubleTapForTesting(at: CGPoint(x: 500, y: 600))
+        XCTAssertEqual(editor.zoomScaleNowForTesting, 1)
+        library.close(note)
+    }
+
+    func testWhileZoomingOutTheInkAndThePagesStayTogetherAndCentred() throws {
+        // Frame by frame from fit width to the limit: the place the render thread draws a canvas
+        // point (ink, PDF, paper and shadows alike) is where UIKit has it, and the pages stay in
+        // the middle (no back and forth).
+        let (editor, note) = try editor(pages: 4)
+        let frames = editor.pageFramesForTesting
+        let points = [CGPoint(x: frames[0].minX, y: frames[0].minY), CGPoint(x: frames[0].midX, y: frames[0].midY),
+                      CGPoint(x: frames[0].maxX, y: frames[0].maxY), CGPoint(x: 300, y: 700)]
+        var zoom: CGFloat = 1
+        while zoom > editor.minimumZoomForTesting {
+            editor.setZoomForTesting(zoom)
+            for p in points {
+                let (drawn, uikit) = editor.screenPointsForTesting(p)
+                XCTAssertEqual(drawn.x, uikit.x, accuracy: 0.5, "zoom \(zoom), \(p)")
+                XCTAssertEqual(drawn.y, uikit.y, accuracy: 0.5, "zoom \(zoom), \(p)")
+            }
+            let middle = editor.screenPointsForTesting(CGPoint(x: frames[0].midX, y: frames[0].midY)).drawn
+            XCTAssertEqual(middle.x, editor.scrollBoundsForTesting.width / 2, accuracy: 0.5, "centred at zoom \(zoom)")
+            zoom -= 0.01
+        }
         library.close(note)
     }
 
