@@ -122,13 +122,8 @@ final class InkSelection {
             let scale = max(sqrt(abs(transform.a * transform.d - transform.b * transform.c)), 0.001)
             return localFrame.insetBy(dx: -tolerance / scale, dy: -tolerance / scale).contains(local) ? .move : nil
         }
-        let shape = shownOutline
-        if Self.polygonContains(shape, p) { return .move }
-        for i in 0..<shape.count {
-            let a = shape[i], b = shape[(i + 1) % shape.count]
-            if InkGeometry.distance(from: p, toSegment: a, b) <= tolerance { return .move }
-        }
-        return nil
+        // A lasso selection is grabbed only inside the shape drawn (not around it).
+        return Self.polygonContains(shownOutline, p) ? .move : nil
     }
 
     // MARK: - Picking strokes with a lasso
