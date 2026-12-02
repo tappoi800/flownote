@@ -443,8 +443,9 @@ jobs:
           # curve over an axis and a word circled without touching it.
           # The boxes below were measured with the old page layout (pages in proportion, 32 pt
           # margins). Since the pages are laid out as in Goodnotes (edge to edge, gap 11), the demo
-          # page starts 177 pt further left and 25 pt higher: the same ink, moved.
-          DEMO_SHIFT = (-354, -50)
+          # page starts 177 pt further left and 25 pt higher: the same ink, moved. The tab strip,
+          # tool bar and sub bar (iPad) then moved it 331 px down (measured on the screenshots).
+          DEMO_SHIFT = (-354, -50 + 331)
           def dark_in(path, box):
               box = (box[0] + DEMO_SHIFT[0], box[1] + DEMO_SHIFT[1], box[2] + DEMO_SHIFT[0], box[3] + DEMO_SHIFT[1])
               return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
