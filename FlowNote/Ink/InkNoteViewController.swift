@@ -1477,8 +1477,50 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit(page: activePage) }
     private var activePage = 0
 
-    /// The page of the stroke being written (it is cut at its edges).
+    /// The page of the stroke being written (only its parts on that page are kept).
     private var strokeFrame: CGRect?
+
+    /// The stroke just written as ink: its parts on its page, each its own stroke, cut at the
+    /// page's edges. A stroke that never left the page is kept as it is (the same object: the
+    /// renderer goes on drawing it until it is on the GPU); otherwise the first part keeps it.
+    private func keepOnPage(_ stroke: InkStroke) -> [InkStroke] {
+        stroke.clip = nil
+        guard let frame = strokeFrame else { return [stroke] }
+        let runs = Self.pieces(of: stroke.points, inside: frame)
+        guard let first = runs.first else { return [] }
+        if runs.count == 1, first.count == stroke.points.count { return [stroke] }
+        stroke.points = first
+        return [stroke] + runs.dropFirst().map { run in
+            let piece = InkStroke(width: stroke.width, color: stroke.color)
+            piece.points = run
+            return piece
+        }
+    }
+
+    /// The runs of `points` inside `frame`, each ending (and starting) at the edge where the
+    /// line leaves (and comes back into) the frame.
+    static func pieces(of points: [CGPoint], inside frame: CGRect) -> [[CGPoint]] {
+        var runs: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        var previous: CGPoint?
+        for p in points {
+            let inside = frame.contains(p)
+            if let q = previous {
+                let wasInside = frame.contains(q)
+                if wasInside, !inside {
+                    current.append(edgePoint(from: q, to: p, in: frame))
+                    runs.append(current)
+                    current = []
+                } else if !wasInside, inside {
+                    current = [edgePoint(from: p, to: q, in: frame)]
+                }
+            }
+            if inside { current.append(p) }
+            previous = p
+        }
+        if !current.isEmpty { runs.append(current) }
+        return runs
+    }
 
     /// Where the segment from `inside` to `outside` leaves `frame` (a hair inside it).
     static func edgePoint(from inside: CGPoint, to outside: CGPoint, in frame: CGRect) -> CGPoint {
@@ -1570,6 +1612,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let zoom = scrollView.zoomScale
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(widthSlider.value) * canvasUnitsPerPageUnit, color: penColor)
+            // Drawn only on its page while written: off the page it is not shown (and not on
+            // another page), back on the page it goes on (as Goodnotes).
+            stroke.clip = pageFrame
             strokeStartTime = first.time
             lastSampleTime = first.time
             liveRaw = [first.location]
@@ -1592,13 +1637,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 return
             }
             let start = max(stroke.points.count - 1, 0)
+            // Off the page the stroke goes on as one motion (the modeler, scratch-outs and shapes
+            // see all of it); only its parts on the page are shown and kept.
             for sample in samples {
-                // Leaving the page: the stroke ends at the page's edge; nothing more until lifted.
-                if let frame = strokeFrame, !frame.contains(sample.location), let inside = liveRaw.last {
-                    let edge = Self.edgePoint(from: inside, to: sample.location, in: frame)
-                    handleInput(.up, [PencilStrokeRecognizer.Sample(location: edge, time: sample.time, force: sample.force)])
-                    return
-                }
                 feed(sample, into: stroke)
                 liveRaw.append(sample.location)
             }
@@ -1630,7 +1671,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 inkView.prediction = []
                 inkView.live = nil
                 pushUndo(inkView.strokes)
-                inkView.strokes.append(stroke)
+                inkView.strokes += keepOnPage(stroke)
                 shapeLog.append(["case": shapeLogCase, "event": "committed"].merging(edit.current.summary) { $1 })
                 return
             }
@@ -1645,15 +1686,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 + Array(stroke.points[min(from, stroke.points.count - 1)...]) + inkView.prediction
             inkView.prediction = []
             inkView.live = nil
-            // The stroke becomes ink in this same hand-over. Whether it was a scratch-out (and
-            // what it erases) is worked out off the main thread; the result is applied in one
-            // hand-over (`applyFinishedLifts`), and only then is the note told (one undo step for
-            // the stroke and what it did).
-            inkView.strokes.append(stroke)
+            // The stroke becomes ink in this same hand-over: its parts on its page (one stroke
+            // when it never left it). Whether it was a scratch-out (and what it erases) is worked
+            // out off the main thread from the whole motion, on and off the page; the result is
+            // applied in one hand-over (`applyFinishedLifts`), and only then is the note told (one
+            // undo step for the stroke and what it did).
+            let motion = stroke.points
+            let pieces = keepOnPage(stroke)
+            inkView.strokes += pieces
             inkView.invalidate(dirty, width: stroke.width)
             mark = markLift("commit", since: mark)
-            if tool == .pen {
-                startLiftJob(stroke, up: last)
+            if pieces.isEmpty { inkView.retire(stroke) }  // nothing on the page: not drawn any more
+            if tool == .pen, !pieces.isEmpty {
+                startLiftJob(pieces, motion: motion, up: last)
             } else {
                 pushUndo(inkView.strokes)
             }
@@ -1755,7 +1800,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// What the background needs to decide about a stroke just written: copies only (nothing
     /// here is read on the main thread meanwhile), plus the objects to act on when it is back.
     private struct LiftJob {
-        let stroke: InkStroke                   // main thread only
+        /// The ink kept: the stroke's parts on its page (main thread only), and their points then.
+        let pieces: [InkStroke]
+        let piecePoints: [[CGPoint]]
+        /// The whole modeled motion, on and off the page (what the scratch-out test looks at).
         let points: [CGPoint]
         let width: CGFloat
         let color: SIMD3<Float>
@@ -1794,7 +1842,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
     private let liftInbox = LiftInbox()
 
-    private func startLiftJob(_ stroke: InkStroke, up last: PencilStrokeRecognizer.Sample) {
+    private func startLiftJob(_ pieces: [InkStroke], motion: [CGPoint], up last: PencilStrokeRecognizer.Sample) {
+        guard let stroke = pieces.first else { return }
+        let own = Set(pieces.map(ObjectIdentifier.init))
         let step = 2 * canvasUnitsPerPageUnit
         let raw = liveRaw + [last.location]
         var others: [InkStroke] = [], originals: [InkStroke] = []
@@ -1807,14 +1857,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         var box = CGRect.null
         for p in raw { box = box.union(CGRect(origin: p, size: .zero)) }
         box = box.insetBy(dx: -5 * step - 1, dy: -5 * step - 1)
-        for other in inkView.strokes where other !== stroke
+        for other in inkView.strokes where !own.contains(ObjectIdentifier(other))
             && other.bounds.insetBy(dx: -other.width, dy: -other.width).intersects(box) {
             let copy = InkStroke(width: other.width, color: other.color)
             copy.points = other.points
             others.append(copy)
             originals.append(other)
         }
-        let job = LiftJob(stroke: stroke, points: stroke.points, width: stroke.width, color: stroke.color, raw: raw,
+        let job = LiftJob(pieces: pieces, piecePoints: pieces.map(\.points), points: motion, width: stroke.width,
+                          color: stroke.color, raw: raw,
                           duration: last.time - strokeStartTime, step: step, scribble: scribble,
                           others: others, originals: originals)
         pendingLifts += 1
@@ -1851,14 +1902,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         pendingLifts -= finished.count
         inkView.batch {
             for (job, result) in finished {
-                guard case .scribble(let erase) = result,
-                      inkView.strokes.contains(where: { $0 === job.stroke }), job.stroke.points == job.points else { continue }
-                let ids = Set(erase.map { ObjectIdentifier(job.originals[$0]) } + [ObjectIdentifier(job.stroke)])
+                let present = Set(inkView.strokes.map(ObjectIdentifier.init))
+                guard case .scribble(let erase) = result, let first = job.pieces.first,
+                      job.pieces.allSatisfy({ present.contains(ObjectIdentifier($0)) }),
+                      zip(job.pieces, job.piecePoints).allSatisfy({ $0.points == $1 }) else { continue }
+                let ids = Set(erase.map { ObjectIdentifier(job.originals[$0]) } + job.pieces.map(ObjectIdentifier.init))
                 inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
                 // Dropped on purpose, in this same hand-over: the renderer stops drawing it as a
                 // stroke just written (it may still be doing so, its committed copy not yet on
                 // the GPU), in the same frame the strokes it erased go.
-                inkView.retire(job.stroke)
+                inkView.retire(first)
                 inkView.setNeedsDisplay()
             }
         }
