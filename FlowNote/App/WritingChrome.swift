@@ -241,7 +241,8 @@ final class ToolBarView: UIView {
             back.isUserInteractionEnabled = false
             let button = UIButton(type: .system)
             button.setImage(UIImage(systemName: item.symbol, withConfiguration: symbol), for: .normal)
-            // White for now, also when selected (colouring the selected tool comes later).
+            // White; the selected one in the tool bar's blue (white on white would not show;
+            // colouring it by the pen's colour comes later).
             button.tintColor = .white
             button.accessibilityLabel = item.label
             button.accessibilityIdentifier = "tool-\(item.tool.rawValue)"
@@ -276,9 +277,12 @@ final class ToolBarView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The selected tool: on a white rounded square (its mark stays white for now).
+    /// The selected tool: on a white rounded square, its mark in the tool bar's blue.
     var selected: ChromeTool? {
-        didSet { for (tool, back) in backgrounds { back.isHidden = tool != selected } }
+        didSet {
+            for (tool, back) in backgrounds { back.isHidden = tool != selected }
+            for (tool, button) in buttons { button.tintColor = tool == selected ? ChromeStyle.toolBar : .white }
+        }
     }
 }
 
