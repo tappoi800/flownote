@@ -12,6 +12,7 @@ final class InkModeler {
     private var buffer = [FNInkPoint](repeating: FNInkPoint(), count: 4096)
     private var startTime: TimeInterval = 0
     private var lastTime: Double = 0
+    private var savedLastTime: Double = 0
     private var healthy = true
 
     deinit { fn_ink_destroy(handle) }
@@ -31,6 +32,22 @@ final class InkModeler {
 
     func end(at point: CGPoint, time: TimeInterval) -> [CGPoint] {
         feed(FNInkPhaseUp, point, time)
+    }
+
+    /// Saves the state; `restore()` goes back to it, dropping the input fed since. False when
+    /// the modeler is not in use (an error: raw points are passed through, nothing to restore).
+    var canRestore: Bool { healthy }
+
+    func save() {
+        guard healthy else { return }
+        fn_ink_save(handle)
+        savedLastTime = lastTime
+    }
+
+    func restore() {
+        guard healthy else { return }
+        fn_ink_restore(handle)
+        lastTime = savedLastTime
     }
 
     func predict() -> [CGPoint] {

@@ -213,9 +213,8 @@ final class PenHookTests: XCTestCase {
     }
 
     func testEveryStateHasTheStrokeWhenTheHookIsCut() throws {
-        // The hand-over: from the first sample until the stroke without its hook replaces it,
-        // every state the renderer can draw has the stroke (being written, as ink, or as the
-        // stroke without the hook).
+        // The hand-over: from the first sample to the lift, every state the renderer can draw has
+        // the stroke (being written, or as ink), and the ink is already without the hook.
         let (editor, note) = try editor()
         editor.setHookTrimForTesting(strength: 0.5)
         var states: [(live: ObjectIdentifier?, strokes: Set<ObjectIdentifier>)] = []
@@ -225,15 +224,14 @@ final class PenHookTests: XCTestCase {
             write(hooked, into: editor, at: CGPoint(x: CGFloat(k % 3) * 200, y: CGFloat(k / 3) * 100))
             let written = try XCTUnwrap(states.compactMap(\.live).first)
             let first = try XCTUnwrap(states.firstIndex(where: { $0.live == written }))
-            let last = try XCTUnwrap(states.last)
-            let replacement = last.strokes.subtracting(states[first].strokes)
-            XCTAssertEqual(replacement.count, 1, "the stroke without its hook")
-            XCTAssertFalse(last.strokes.contains(written), "replaced")
             for (i, state) in states.enumerated() where i >= first {
-                XCTAssertTrue(state.live == written || state.strokes.contains(written) || !state.strokes.isDisjoint(with: replacement),
-                              "stroke \(k), state \(i + 1) of \(states.count)")
+                XCTAssertTrue(state.live == written || state.strokes.contains(written), "stroke \(k), state \(i + 1) of \(states.count)")
             }
-            XCTAssertNil(last.live)
+            XCTAssertNil(states.last?.live)
+            XCTAssertTrue(states.last?.strokes.contains(written) ?? false)
+            // Ink without the hook from the first state it is ink in: never drawn with it.
+            let ink = try XCTUnwrap(editor.committedPointsForTesting.last)
+            XCTAssertLessThanOrEqual(ink.map(\.y).max() ?? 0, CGFloat(k / 3) * 100 + 100.01)
         }
         XCTAssertEqual(editor.hookLog.count, 6)
         library.close(note)
@@ -276,6 +274,23 @@ final class PenHookTests: XCTestCase {
         // A frame at 120 Hz: lifting the pen never holds the main thread longer.
         XCTAssertLessThan(before, 0.0083, "lifting the pen (nothing cut)")
         XCTAssertLessThan(cut, 0.0083, "lifting the pen (hook cut)")
+    }
+
+    func testUndoRightAfterLiftingWaitsForTheScratchOutTestWithoutBlocking() throws {
+        // Undo pressed while the scratch-out test of the stroke just written is still running:
+        // it returns at once and undoes the stroke when the test is done.
+        let (editor, note) = try editor()
+        func sample(_ s: S) -> PencilStrokeRecognizer.Sample { .init(location: s.point, time: s.time, force: s.force) }
+        editor.handle(.down, [sample(plain[0])])
+        for s in plain.dropFirst().dropLast() { editor.handle(.move, [sample(s)]) }
+        editor.handle(.up, [sample(plain[plain.count - 1])])
+        XCTAssertTrue(editor.hasPendingLifts)
+        editor.undo()
+        XCTAssertEqual(editor.sceneStrokeCount, 1, "not yet: the test for the stroke is still running")
+        editor.finishLiftsForTesting()
+        XCTAssertFalse(editor.hasPendingLifts)
+        XCTAssertEqual(editor.sceneStrokeCount, 0, "undone once the test was done")
+        library.close(note)
     }
 
     // MARK: Where the hook comes from
