@@ -13,7 +13,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 2 : 1 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 3 : 3 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 4 : 3 }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         section == 1 ? "開発者向け" : nil
@@ -38,6 +38,17 @@ final class SettingsViewController: UITableViewController {
         } else if indexPath.section == 0, indexPath.row == 2 {
             content.text = "「ダウンロードを保持」の設定方法"
             content.textProperties.color = .systemBlue
+        } else if indexPath.section == 0, indexPath.row == 3 {
+            content.text = "ページの横幅をそろえる"
+            content.secondaryText = "オフ：PDFの元の大きさの比で並べる（真ん中ぞろえ）"
+            let toggle = UISwitch()
+            toggle.isOn = InkNoteViewController.equalPageWidth
+            toggle.accessibilityIdentifier = "equalPageWidth"
+            toggle.addAction(UIAction { action in
+                UserDefaults.standard.set((action.sender as? UISwitch)?.isOn ?? true, forKey: InkNoteViewController.equalPageWidthKey)
+                NotificationCenter.default.post(name: .flowNotePageLayoutChanged, object: nil)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
         } else if indexPath.section == 0 {
             let info = Bundle.main.infoDictionary
             content.text = "バージョン"
