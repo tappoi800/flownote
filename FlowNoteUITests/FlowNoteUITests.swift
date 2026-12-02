@@ -48,7 +48,8 @@ final class FlowNoteUITests: XCTestCase {
     /// workflow reads the log: how often the screen moved during each kind of motion.
     func testMotionsAreRecordedFrameByFrame() {
         let app = XCUIApplication()
-        app.launchArguments = ["-FlowNoteFrameLog", "YES"]
+        // The demo note opens at launch (the frame log runs while a note is on screen).
+        app.launchArguments = ["-FlowNoteFrameLog", "YES", "-FlowNoteOpenDemo", "YES"]
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         sleep(5)
