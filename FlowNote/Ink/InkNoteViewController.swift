@@ -311,10 +311,87 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // Tools and history
     private var tool: Tool = .pen {
         // Switching tools puts any lasso selection down.
-        didSet { if tool != oldValue, selection != nil { commitSelection() } }
+        didSet {
+            if tool != oldValue, selection != nil { commitSelection() }
+            if tool != oldValue { updateChrome() }
+        }
+    }
+
+    // MARK: - Goodnotes-like bars (iPad): tool bar and sub bar over the pages
+
+    /// The tool bar and the sub bar (iPad); the iPhone keeps its small floating bar.
+    private let toolBarView = ToolBarView()
+    private var subBarView: SubBarView?
+    private var usesChrome: Bool { !viewingOnly }
+    /// The pen's three widths and the eraser's three sizes (page units), set from the sub bar.
+    static let penWidths: [Float] = [1.2, 2.0, 3.0]
+    static let eraserSizes: [Float] = [10, 16, 30]
+    /// A pen-up waits: what waits for the stroke being written to end (a tab switch).
+    private var afterPenUp: [() -> Void] = []
+
+    private func setTool(_ newTool: Tool) {
+        tool = newTool
+        toolSwitch.selectedSegmentIndex = [Tool.pen, .eraser, .lasso].firstIndex(of: newTool) ?? 0
+        updateChrome()
+    }
+
+    /// The tool bar's selection and the sub bar's contents for the current tool.
+    private func updateChrome() {
+        guard usesChrome, let subBarView else { return }
+        switch tool {
+        case .pen: toolBarView.selected = .pen
+        case .eraser: toolBarView.selected = .eraser
+        case .lasso: toolBarView.selected = .lasso
+        }
+        switch tool {
+        case .pen:
+            let widths = Self.penWidths
+            let width = widthSlider.value
+            let selectedWidth = widths.indices.min { abs(widths[$0] - width) < abs(widths[$1] - width) } ?? 0
+            subBarView.setItems(SubBarItems.pen(widths: widths.map { CGFloat($0) }, selectedWidth: selectedWidth,
+                                                colors: InkColors.all.map(\.ui), selectedColor: penColorIndex,
+                                                onWidth: { [weak self] i in
+                                                    self?.widthSlider.slider.value = Self.penWidths[i]
+                                                    self?.updateChrome()
+                                                },
+                                                onColor: { [weak self] i in self?.selectPenColor(i) }))
+        case .eraser:
+            let sizes = Self.eraserSizes
+            let size = eraserSizeSlider.value
+            let selected = sizes.indices.min { abs(sizes[$0] - size) < abs(sizes[$1] - size) } ?? 0
+            subBarView.setItems(SubBarItems.eraser(sizes: sizes.count, selected: selected, onSize: { [weak self] i in
+                self?.eraserSizeSlider.slider.value = Self.eraserSizes[i]
+                self?.updateChrome()
+            }))
+        case .lasso:
+            subBarView.setItems(SubBarItems.note("投げ縄：囲んで選ぶ"))
+        }
+    }
+
+    private func chromeTapped(_ item: ChromeTool) {
+        switch item {
+        case .pen: setTool(.pen)
+        case .eraser: setTool(.eraser)
+        case .lasso: setTool(.lasso)
+        case .search:
+            toolBarView.selected = .search
+            subBarView?.setItems(SubBarItems.note("ノート内を検索", action: { [weak self] in self?.onSearch?() }))
+            onSearch?()
+        case .addPage: break  // its menu (the page menu) opens on the tap
+        }
+    }
+
+    /// A stroke is being written (the Pencil is down).
+    var isWriting: Bool { inkView.live != nil }
+
+    /// Runs `action` now, or once the stroke being written has ended (a tab switched while
+    /// writing never loses the stroke).
+    func whenPenUp(_ action: @escaping () -> Void) {
+        if inkView.live == nil { action() } else { afterPenUp.append(action) }
     }
     private let toolSwitch = UISegmentedControl(items: ["ペン", "消しゴム", "投げ縄"])
-    private var penColor = InkColors.all[0].rgb
+    private var penColor = InkColors.all[InkColors.defaultIndex].rgb
+    private var penColorIndex = InkColors.defaultIndex
     private var colorButtons: [UIButton] = []
 
     // Lasso: circle, move, transform block, cut and paste
@@ -651,6 +728,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // The pages under the tool bar and the sub bar (iPad); the whole view on the iPhone.
+        let top = usesChrome ? ChromeStyle.barsHeight : 0
+        let pages = CGRect(x: 0, y: top, width: view.bounds.width, height: max(view.bounds.height - top, 0))
+        for v in [metalView, scrollView, overlay.view] where v.frame != pages { v.frame = pages }
         renderer.setViewSize(metalView.bounds.size, scale: screenScale)
         let width = scrollView.bounds.width
         if width > 0, abs(width - layoutWidth) > 0.01 {
@@ -680,7 +761,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             b.backgroundColor = color.ui
             b.layer.cornerRadius = 12
             b.layer.borderColor = UIColor.systemBlue.cgColor
-            b.layer.borderWidth = index == 0 ? 3 : 0
+            b.layer.borderWidth = index == penColorIndex ? 3 : 0
             b.accessibilityLabel = color.name
             b.widthAnchor.constraint(equalToConstant: 24).isActive = true
             b.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -703,9 +784,35 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchButton.setImage(UIImage(systemName: "magnifyingglass"), for: .normal)
         searchButton.accessibilityLabel = "検索"
         searchButton.addAction(UIAction { [weak self] _ in self?.onSearch?() }, for: .touchUpInside)
-        let toolbar = makePanel(viewingOnly ? [searchButton]
-                                    : [toolSwitch] + colorButtons + [undoButton, redoButton, pageButton, exportButton, searchButton],
-                                axis: .horizontal)
+        // The iPhone (viewing only) keeps the small floating bar with search; the iPad has the
+        // Goodnotes-like tool bar and sub bar (undo and redo in the sub bar).
+        let toolbar = makePanel(viewingOnly ? [searchButton] : [], axis: .horizontal)
+        toolbar.isHidden = !viewingOnly
+        _ = (pageButton, exportButton)
+        if usesChrome {
+            let subBar = SubBarView(undo: undoButton, redo: redoButton)
+            subBarView = subBar
+            toolBarView.onTap = { [weak self] item, _ in self?.chromeTapped(item) }
+            if let add = toolBarView.buttons[.addPage] {
+                add.menu = makePageMenu()
+                add.showsMenuAsPrimaryAction = true
+            }
+            for bar in [toolBarView, subBar] as [UIView] {
+                bar.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(bar)
+            }
+            NSLayoutConstraint.activate([
+                toolBarView.topAnchor.constraint(equalTo: view.topAnchor),
+                toolBarView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                toolBarView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                toolBarView.heightAnchor.constraint(equalToConstant: ChromeStyle.toolBarHeight),
+                subBar.topAnchor.constraint(equalTo: toolBarView.bottomAnchor),
+                subBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                subBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                subBar.heightAnchor.constraint(equalToConstant: ChromeStyle.subBarHeight + 1),
+            ])
+            updateChrome()
+        }
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
         searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
         searchHighlight.strokeColor = UIColor.systemOrange.cgColor
@@ -801,16 +908,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func toggleTool() {
-        tool = tool == .pen ? .eraser : .pen
-        toolSwitch.selectedSegmentIndex = tool == .eraser ? 1 : 0
+        setTool(tool == .pen ? .eraser : .pen)
     }
 
     private func selectPenColor(_ index: Int) {
         penColor = InkColors.all[index].rgb
+        penColorIndex = index
         for (i, b) in colorButtons.enumerated() { b.layer.borderWidth = i == index ? 3 : 0 }
         if tool == .eraser || tool == .lasso {
-            tool = .pen
-            toolSwitch.selectedSegmentIndex = 0
+            setTool(.pen)
+        } else {
+            updateChrome()
         }
     }
 
@@ -1613,6 +1721,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        defer {
+            if (phase == .up || phase == .cancel), inkView.live == nil, !afterPenUp.isEmpty {
+                let actions = afterPenUp
+                afterPenUp.removeAll()
+                DispatchQueue.main.async { actions.forEach { $0() } }
+            }
+        }
         lastPencilInput = CACurrentMediaTime()
         let start = CACurrentMediaTime()
         var handled: CFTimeInterval = 0
@@ -2418,7 +2533,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             commitSelection()
             // 4. Lasso the line again, make it red, duplicate it and move the copy to the right.
             lasso(CGRect(x: page.minX + 200, y: page.minY + 665, width: 260, height: 30))
-            selectionAction(.color(InkColors.all[2].rgb))
+            selectionAction(.color(InkColors.all[InkColors.red].rgb))
             selectionAction(.duplicate)
             if let selection {
                 drag(.move, from: selection.frameCenter,
