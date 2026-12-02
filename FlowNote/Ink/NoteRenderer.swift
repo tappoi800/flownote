@@ -95,6 +95,9 @@ enum RenderCommand {
     case afterFrame(() -> Void)
     /// The editor appeared (the display link runs) or went away (it stops).
     case running(Bool)
+    /// The view is moving (scrolling, flung, bouncing, zooming): every display frame at 120 Hz
+    /// until it stops; then the system may lower the rate again.
+    case moving(Bool)
 }
 
 /// Everything the render thread needs, as values. The main thread writes it under a lock it
@@ -238,14 +241,29 @@ final class NoteRenderer {
 
     /// The scroll / zoom position for the display frame at `time` (main display link, every tick).
     /// Handed over when it moved, and once more when it stops (so the render thread knows).
-    func setTransform(_ transform: CanvasTransform, at time: CFTimeInterval) {
+    /// True when it moved.
+    @discardableResult
+    func setTransform(_ transform: CanvasTransform, at time: CFTimeInterval) -> Bool {
         let moved = lastSample?.transform != transform
-        guard moved || sampleMoving else { return }
+        guard moved || sampleMoving else { return false }
         sampleMoving = moved
         let sample = TransformSample(time: time, transform: transform)
         lastSample = sample
         newSamples.append(sample)
         publish()
+        return moved
+    }
+
+    /// The view is moving or has stopped (see `RenderCommand.moving`).
+    func setMoving(_ moving: Bool) {
+        newCommands.append(.moving(moving))
+        publish()
+    }
+
+    /// The display link's rate: fixed at 120 Hz while the view moves, 80-120 otherwise.
+    static func frameRateRange(moving: Bool) -> CAFrameRateRange {
+        moving ? CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+               : CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
     }
 
     /// The latest position handed over (overlays, tests).
@@ -379,6 +397,8 @@ struct RenderFrameRecord {
     var drew: Bool
     var cpu: Double
     var tiles: Int
+    /// Drawn at a new scroll / zoom position (the screen moved this frame).
+    var moved = false
 }
 
 /// The render thread's frame records, read by the frame log on the main thread (with `tryLock`
@@ -445,6 +465,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
 
     private var link: CAMetalDisplayLink?
     private var running = false
+    /// The view is moving: the display link is held at 120 Hz.
+    private var moving = false
     private var layout: PDFLayout?
     private var state = RenderState()
     private var history: [TransformSample] = []
@@ -497,7 +519,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         if link == nil {
             let link = CAMetalDisplayLink(metalLayer: layer)
             link.delegate = self
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = NoteRenderer.frameRateRange(moving: moving)
             link.preferredFrameLatency = 1
             link.add(to: .current, forMode: .default)
             self.link = link
@@ -532,6 +554,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 tiles.prepare(region: region, level: level) { DispatchQueue.main.async(execute: done) }
             case .afterFrame(let done):
                 waitingForFrame.append(done)
+            case .moving(let on):
+                moving = on
+                link?.preferredFrameRateRange = NoteRenderer.frameRateRange(moving: on)
             case .running(let on):
                 running = on
                 if on {
@@ -554,9 +579,17 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     /// The scroll / zoom position for a frame displayed at `time`: between the two samples
     /// around it (one display frame behind the newest, so there is always a pair to go between
     /// and the motion is as even as the display, whatever the phase of the two display links).
+    /// When positions come less often than display frames (UIKit moving the view at 60 Hz, say),
+    /// it stays as far behind as they are apart, so every display frame still gets a position
+    /// of its own between two of them.
     private func transform(at time: CFTimeInterval) -> CanvasTransform? {
+        Self.position(history, at: time, frame: frameInterval)
+    }
+
+    /// See `transform(at:)`.
+    static func position(_ history: [TransformSample], at time: CFTimeInterval, frame: CFTimeInterval) -> CanvasTransform? {
         guard let last = history.last else { return nil }
-        let t = time - frameInterval
+        let t = time - delay(history.map(\.time), frame: frame)
         if t >= last.time { return last.transform }
         for i in stride(from: history.count - 1, to: 0, by: -1) {
             let a = history[i - 1], b = history[i]
@@ -566,6 +599,15 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         return history.first?.transform
+    }
+
+    /// How far behind the newest position to draw: one display frame, or the usual spacing of
+    /// the latest positions if they come further apart (at most 1/30 s). Pauses (the view still
+    /// in between) do not count: a motion starting again is drawn one display frame behind.
+    static func delay(_ times: [CFTimeInterval], frame: CFTimeInterval) -> CFTimeInterval {
+        let spacings = zip(times.dropFirst(), times).map { $0 - $1 }.suffix(3).filter { $0 <= 1.0 / 20 }.sorted()
+        guard spacings.count >= 2 else { return frame }
+        return min(max(frame, spacings[spacings.count / 2]), 1.0 / 30)
     }
 
     // MARK: Frames
@@ -598,6 +640,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         idleFrames = 0
         needsDraw = false
         drawnGeneration = state.generation
+        let movedFrame = drawnTransform != transform
         drawnTransform = transform
         let tileCount = encode(drawable: update.drawable, transform: transform)
         if RenderStats.isRunning {
@@ -605,7 +648,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             checkWrittenStrokesDrawn()
         }
         RenderLog.shared.add(RenderFrameRecord(time: start, gap: gap * 1000, drew: true,
-                                               cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount))
+                                               cpu: (CACurrentMediaTime() - start) * 1000, tiles: tileCount, moved: movedFrame))
         if !waitingForFrame.isEmpty, !store.hasPending {
             let done = waitingForFrame
             waitingForFrame.removeAll()
