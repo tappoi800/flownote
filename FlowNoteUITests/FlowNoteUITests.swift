@@ -34,7 +34,7 @@ final class FlowNoteUITests: XCTestCase {
         screenshot("ink-after")
 
         // Eraser: drag across the middle of the stroke.
-        app.segmentedControls["toolSwitch"].buttons["消しゴム"].tap()
+        app.buttons["tool-eraser"].tap()
         point(0.47, 0.31).press(forDuration: 0.2, thenDragTo: point(0.49, 0.46), withVelocity: 300, thenHoldForDuration: 0.2)
         sleep(2)
         screenshot("ink-erased")
