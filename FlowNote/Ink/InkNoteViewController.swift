@@ -30,8 +30,13 @@ import UIKit
 final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPencilInteractionDelegate,
     UIGestureRecognizerDelegate, NoteObserver {
     static let maxZoomFactor: CGFloat = 8
-    /// Zoomed out: pages smaller than the screen, centred on the desk.
-    static let minZoomFactor: CGFloat = 0.35
+    /// The furthest one can zoom out, as in Goodnotes: about `pages` (1.13) of the tallest page
+    /// fit in the height below the toolbar, unless fit width comes first (a slide in a narrow
+    /// window): then fit width. Zoom 1 is fit width.
+    static func zoomOutLimit(availableHeight: CGFloat, pageHeight: CGFloat, pages: CGFloat) -> CGFloat {
+        guard availableHeight > 0, pageHeight > 0, pages > 0 else { return 1 }
+        return min(availableHeight / (pages * pageHeight), 1)
+    }
 
     /// Settings: every page shown at the same width (on by default); off: pages in proportion
     /// to their PDF sizes, centred. How pages are shown only; the ink is not changed.
@@ -373,6 +378,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         PageShadow.Settings(opacity: CGFloat(shadowOpacitySlider.value), sigma: CGFloat(shadowBlurSlider.value),
                             offset: CGFloat(shadowOffsetSlider.value))
     }
+    /// How many pages (of the tallest) fit in the height when zoomed out all the way (Goodnotes: 1.13).
+    private let zoomOutPagesSlider = TuningSlider(title: "縮小の限界(枚)", range: 1...3, value: 1.13, format: "%.2f",
+                                                  identifier: "zoomOutPages")
+    /// The toolbar (the zoom-out limit leaves the height under it) and the corner button that
+    /// shows and hides the tuning panels (hidden at first).
+    private var toolbarPanel: UIView?
+    private let tuningButton = UIButton(type: .system)
+    private var tuningPanels: [UIView] = []
     private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
     /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
     private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
@@ -643,6 +656,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if width > 0, abs(width - layoutWidth) > 0.01 {
             relayout(forWidth: width)
         }
+        updateZoomOutLimit()
         applyDebugOptionsIfNeeded()
     }
 
@@ -724,7 +738,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
         }
         renderer.setShadow(shadowSettings)
-        let tuning = makePanel([widthSlider, pageGapSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
+        let tuning = makePanel([widthSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
@@ -747,15 +762,34 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         view.addSubview(toolbar)
         view.addSubview(tuning)
         view.addSubview(shapeTuningPanel)
-        tuning.isHidden = tuning.isHidden || viewingOnly
-        shapeTuningPanel.isHidden = shapeTuningPanel.isHidden || viewingOnly
+        toolbarPanel = toolbar
+        // The tuning panels: hidden at first, shown and hidden with the button in the corner.
+        tuningPanels = [tuning, shapeTuningPanel]
+        tuningPanels.forEach { $0.isHidden = true }
+        tuningButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        tuningButton.accessibilityLabel = "調整パネル"
+        tuningButton.accessibilityIdentifier = "tuningButton"
+        tuningButton.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.85)
+        tuningButton.layer.cornerRadius = 20
+        tuningButton.translatesAutoresizingMaskIntoConstraints = false
+        tuningButton.isHidden = viewingOnly
+        tuningButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let show = self.tuningPanels.first?.isHidden ?? true
+            self.tuningPanels.forEach { $0.isHidden = !show }
+        }, for: .touchUpInside)
+        view.addSubview(tuningButton)
         NSLayoutConstraint.activate([
+            tuningButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            tuningButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            tuningButton.widthAnchor.constraint(equalToConstant: 40),
+            tuningButton.heightAnchor.constraint(equalToConstant: 40),
             shapeTuningPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            shapeTuningPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            shapeTuningPanel.bottomAnchor.constraint(equalTo: tuningButton.topAnchor, constant: -8),
             toolbar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             toolbar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             tuning.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            tuning.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            tuning.bottomAnchor.constraint(equalTo: tuningButton.topAnchor, constant: -8),
         ])
     }
 
@@ -1281,10 +1315,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             for stroke in clipboard { stroke.scale(by: factor) }
         }
 
-        scrollView.minimumZoomScale = Self.minZoomFactor
+        updateZoomOutLimit()
         scrollView.maximumZoomScale = Self.maxZoomFactor
         scrollView.pinchGestureRecognizer?.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        scrollView.zoomScale = snappedZoom(min(max(zoom, Self.minZoomFactor), Self.maxZoomFactor))
+        scrollView.zoomScale = snappedZoom(min(max(zoom, scrollView.minimumZoomScale), Self.maxZoomFactor))
         centerContent()
         let z = scrollView.zoomScale
         scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
@@ -1314,50 +1348,86 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// Zoomed out, the pages are narrower than the screen: centred, with the desk at the sides
-    /// (never off to one side). At fit width and zoomed in there is no inset.
+    /// (never off to one side). The zoomed view itself is placed in the middle (as Apple's photo
+    /// viewer does), not the scroll view's insets: changing the insets while a pinch zooms makes
+    /// UIKit move the content to keep the pinch where it was, frame after frame, and back again
+    /// (the pages and the ink then shake). The render thread reads where the view is, so the
+    /// pages, their PDF, the shadows and the ink all follow the same place.
     private func centerContent() {
-        let side = max(0, (scrollView.bounds.width - scrollView.contentSize.width) / 2)
-        let inset = UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
-        if scrollView.contentInset != inset { scrollView.contentInset = inset }
+        if scrollView.contentInset != .zero { scrollView.contentInset = .zero }
+        let x = max(scrollView.bounds.width, scrollView.contentSize.width) / 2
+        if abs(contentView.center.x - x) > 0.0001 { contentView.center.x = x }
     }
 
-    // MARK: - Double tap: back to fit width
+    /// The zoom-out limit for this window and these pages (see `zoomOutLimit`).
+    private func updateZoomOutLimit() {
+        guard let layout, let tallest = layout.pages.map(\.frame.height).max() else { return }
+        let toolbarBottom = toolbarPanel.map { scrollView.convert(CGPoint(x: 0, y: $0.frame.maxY), from: view).y - scrollView.contentOffset.y } ?? 0
+        let available = scrollView.bounds.height - max(0, toolbarBottom)
+        let limit = Self.zoomOutLimit(availableHeight: available, pageHeight: tallest, pages: CGFloat(zoomOutPagesSlider.value))
+        if abs(scrollView.minimumZoomScale - limit) > 0.0001 { scrollView.minimumZoomScale = limit }
+    }
+
+    // MARK: - Double tap: fit width, or zoomed out
 
     private let doubleTapToFit = UITapGestureRecognizer()
 
-    /// Zoomed in or out, a double tap with a finger goes back to fit width in 0.25 s (easing
-    /// in and out), keeping the place tapped where it was on the screen (as far as it can).
+    /// A double tap with a finger: zoomed in or out, back to fit width; at fit width, out to the
+    /// zoom-out limit. In 0.25 s, easing in and out, keeping the place tapped where it was on
+    /// the screen (as far as it can).
     @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
-        guard tap.state == .ended, layout != nil, abs(scrollView.zoomScale - 1) > 0.001 else { return }
+        guard tap.state == .ended, layout != nil else { return }
         let canvas = tap.location(in: contentView)
-        let onScreen = tap.location(in: scrollView)
-        let screenY = onScreen.y - scrollView.contentOffset.y
+        let screenY = tap.location(in: scrollView).y - scrollView.contentOffset.y
+        let target = doubleTapZoom
+        guard abs(target - scrollView.zoomScale) > 0.001 else { return }
         UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
-            self.scrollView.zoomScale = 1
-            self.centerContent()
-            self.scrollView.contentOffset = self.snapped(Self.fitWidthOffset(canvasY: canvas.y, screenY: screenY))
+            self.zoom(to: target, keepingCanvasY: canvas.y, atScreenY: screenY)
         } completion: { _ in
             self.snapContentOffset()
             self.onViewStateChange?(self.currentViewState())
         }
     }
 
-    /// At fit width (zoom 1): the scroll offset that keeps canvas height `canvasY` at `screenY`.
-    static func fitWidthOffset(canvasY: CGFloat, screenY: CGFloat) -> CGPoint {
-        CGPoint(x: 0, y: canvasY - screenY)
+    /// Where a double tap goes from here.
+    private var doubleTapZoom: CGFloat {
+        abs(scrollView.zoomScale - 1) > 0.001 ? 1 : snappedZoom(scrollView.minimumZoomScale)
     }
 
-    /// Tests: fit width again, as a double tap does (without the animation).
+    private func zoom(to target: CGFloat, keepingCanvasY canvasY: CGFloat, atScreenY screenY: CGFloat) {
+        scrollView.zoomScale = target
+        centerContent()
+        scrollView.contentOffset = snapped(Self.zoomOffset(canvasY: canvasY, screenY: screenY, zoom: scrollView.zoomScale))
+    }
+
+    /// The scroll offset at `zoom` that keeps canvas height `canvasY` at `screenY` (centred or
+    /// fit width: no sideways offset).
+    static func zoomOffset(canvasY: CGFloat, screenY: CGFloat, zoom: CGFloat) -> CGPoint {
+        CGPoint(x: 0, y: canvasY * zoom - screenY)
+    }
+
+    /// Tests: a double tap at `point` (canvas units), without the animation.
+    func doubleTapForTesting(at point: CGPoint) {
+        let screenY = point.y * scrollView.zoomScale - scrollView.contentOffset.y
+        zoom(to: doubleTapZoom, keepingCanvasY: point.y, atScreenY: screenY)
+    }
+
+    /// Tests: fit width again, as a double tap does when zoomed in or out.
     func fitWidthForTesting(tapAt point: CGPoint) {
         let screenY = point.y * scrollView.zoomScale - scrollView.contentOffset.y
-        scrollView.zoomScale = 1
-        centerContent()
-        scrollView.contentOffset = snapped(Self.fitWidthOffset(canvasY: point.y, screenY: screenY))
+        zoom(to: 1, keepingCanvasY: point.y, atScreenY: screenY)
+    }
+    var minimumZoomForTesting: CGFloat { scrollView.minimumZoomScale }
+    /// Tests: a canvas point on the screen, as the render thread draws it and as UIKit has it.
+    func screenPointsForTesting(_ p: CGPoint) -> (drawn: CGPoint, uikit: CGPoint) {
+        let t = canvasTransform()
+        return (CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y), contentView.convert(p, to: metalView))
     }
     var zoomScaleNowForTesting: CGFloat { scrollView.zoomScale }
     var pageFramesForTesting: [CGRect] { layout?.pages.map(\.frame) ?? [] }
     var scrollBoundsForTesting: CGRect { scrollView.bounds }
     var contentInsetForTesting: UIEdgeInsets { scrollView.contentInset }
+    var contentFrameForTesting: CGRect { contentView.frame }
     var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
     func setZoomForTesting(_ zoom: CGFloat) {
         scrollView.zoomScale = zoom
@@ -1452,9 +1522,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func snapped(_ offset: CGPoint) -> CGPoint {
-        let inset = scrollView.contentInset
-        let minX = -inset.left
-        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width + inset.right, minX)
+        let minX: CGFloat = 0
+        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width, minX)
         let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
         let p = pixel
         return CGPoint(
