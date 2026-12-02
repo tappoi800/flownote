@@ -163,6 +163,7 @@ final class PenHookTests: XCTestCase {
         }
         let prediction = editor.predictionForTesting
         editor.handle(.up, [sample(stroke[stroke.count - 1])])
+        editor.finishLiftsForTesting()  // what was worked out off the main thread
         return prediction
     }
 
@@ -212,8 +213,9 @@ final class PenHookTests: XCTestCase {
     }
 
     func testEveryStateHasTheStrokeWhenTheHookIsCut() throws {
-        // The hand-over: from the first sample to the lift, every state the renderer can draw
-        // has the stroke (being written, or as ink), and the ink is the stroke without the hook.
+        // The hand-over: from the first sample until the stroke without its hook replaces it,
+        // every state the renderer can draw has the stroke (being written, as ink, or as the
+        // stroke without the hook).
         let (editor, note) = try editor()
         editor.setHookTrimForTesting(strength: 0.5)
         var states: [(live: ObjectIdentifier?, strokes: Set<ObjectIdentifier>)] = []
@@ -222,11 +224,16 @@ final class PenHookTests: XCTestCase {
             states.removeAll()
             write(hooked, into: editor, at: CGPoint(x: CGFloat(k % 3) * 200, y: CGFloat(k / 3) * 100))
             let written = try XCTUnwrap(states.compactMap(\.live).first)
-            for (i, state) in states.enumerated() where i >= states.firstIndex(where: { $0.live == written })! {
-                XCTAssertTrue(state.live == written || state.strokes.contains(written), "stroke \(k), state \(i + 1) of \(states.count)")
+            let first = try XCTUnwrap(states.firstIndex(where: { $0.live == written }))
+            let last = try XCTUnwrap(states.last)
+            let replacement = last.strokes.subtracting(states[first].strokes)
+            XCTAssertEqual(replacement.count, 1, "the stroke without its hook")
+            XCTAssertFalse(last.strokes.contains(written), "replaced")
+            for (i, state) in states.enumerated() where i >= first {
+                XCTAssertTrue(state.live == written || state.strokes.contains(written) || !state.strokes.isDisjoint(with: replacement),
+                              "stroke \(k), state \(i + 1) of \(states.count)")
             }
-            XCTAssertNil(states.last?.live)
-            XCTAssertTrue(states.last?.strokes.contains(written) ?? false)
+            XCTAssertNil(last.live)
         }
         XCTAssertEqual(editor.hookLog.count, 6)
         library.close(note)
@@ -248,22 +255,27 @@ final class PenHookTests: XCTestCase {
             let (editor, note) = try editor()
             defer { library.close(note) }
             editor.setHookTrimForTesting(strength: strength)
-            var best = TimeInterval.infinity
+            var worst: TimeInterval = 0
             for _ in 0..<3 {
                 editor.handle(.down, [sample(stroke[0])])
                 for s in stroke.dropFirst().dropLast() { editor.handle(.move, [sample(s)]) }
                 let start = CACurrentMediaTime()
                 editor.handle(.up, [sample(stroke[stroke.count - 1])])
-                best = min(best, CACurrentMediaTime() - start)
+                worst = max(worst, CACurrentMediaTime() - start)
+                let off = CACurrentMediaTime()
+                editor.finishLiftsForTesting()
+                print(String(format: "PENHOOK off the main thread and applied: %.2f ms", (CACurrentMediaTime() - off) * 1000))
                 print("PENHOOK lift parts (strength \(strength)): " + editor.liftTimings.sorted { $0.key < $1.key }
                     .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", "))
             }
             if strength > 0 { XCTAssertEqual(editor.hookLog.last?["cutEnd"], 3) }
-            return best
+            return worst
         }
         let before = try lift(strength: 0), cut = try lift(strength: 0.5)
-        print(String(format: "PENHOOK lift with a 2400-sample stroke: %.2f ms as before, %.2f ms with the hook cut", before * 1000, cut * 1000))
-        XCTAssertLessThan(cut - before, 0.004, "cutting adds little to lifting the pen")
+        print(String(format: "PENHOOK lift with a 2400-sample stroke, main thread, worst of 3: %.2f ms without cutting, %.2f ms with the hook cut", before * 1000, cut * 1000))
+        // A frame at 120 Hz: lifting the pen never holds the main thread longer.
+        XCTAssertLessThan(before, 0.0083, "lifting the pen (nothing cut)")
+        XCTAssertLessThan(cut, 0.0083, "lifting the pen (hook cut)")
     }
 
     // MARK: Where the hook comes from
