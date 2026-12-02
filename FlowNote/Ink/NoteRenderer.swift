@@ -68,7 +68,11 @@ struct RenderStroke {
         width = stroke.width
         color = stroke.color
         bounds = .null
+        clip = stroke.clip
     }
+
+    /// Drawn only inside this rectangle (the page of a stroke being written), canvas units.
+    var clip: CGRect?
 }
 
 struct RenderSelection {
@@ -839,8 +843,21 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             if !segments.isEmpty,
                let buffer = device.makeBuffer(bytes: segments, length: segments.count * MemoryLayout<GPUSegment>.stride,
                                               options: .storageModeShared) {
+                // A stroke being written shows only on its page (off it, it is not drawn).
+                if let clip = live.clip {
+                    let w = texture.width, h = texture.height
+                    let x0 = max(0, min(w, Int((clip.minX * pixelsPerUnit + transform.origin.x * drawableScale).rounded())))
+                    let y0 = max(0, min(h, Int((clip.minY * pixelsPerUnit + transform.origin.y * drawableScale).rounded())))
+                    let x1 = max(x0, min(w, Int((clip.maxX * pixelsPerUnit + transform.origin.x * drawableScale).rounded())))
+                    let y1 = max(y0, min(h, Int((clip.maxY * pixelsPerUnit + transform.origin.y * drawableScale).rounded())))
+                    guard x1 > x0, y1 > y0 else { continue }
+                    encoder.setScissorRect(MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
+                }
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: segments.count)
+                if live.clip != nil {
+                    encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: texture.width, height: texture.height))
+                }
             }
         }
 

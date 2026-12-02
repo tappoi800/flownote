@@ -130,6 +130,56 @@ final class PageLayoutTests: XCTestCase {
         library.close(note)
     }
 
+    func testAStrokeThatLeavesThePageAndComesBackKeepsItsPartsOnThePage() throws {
+        // Off the page and back on: two strokes, each ending and starting at the page's edge.
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let line = (0...40).map { CGPoint(x: 10 + CGFloat($0) * 2, y: 80 + 25 * sin(CGFloat($0) * .pi / 40)) }
+        let runs = InkNoteViewController.pieces(of: line, inside: frame)
+        XCTAssertEqual(runs.count, 2)
+        for run in runs { for p in run { XCTAssertTrue(frame.insetBy(dx: -0.01, dy: -0.01).contains(p), "\(p)") } }
+        XCTAssertEqual(runs[0].last!.y, 100, accuracy: 0.01, "ends at the edge")
+        XCTAssertEqual(runs[1].first!.y, 100, accuracy: 0.01, "starts again at the edge")
+        // Never off the page: one stroke, as it was.
+        let inside = (0...10).map { CGPoint(x: 10 + CGFloat($0), y: 50) }
+        XCTAssertEqual(InkNoteViewController.pieces(of: inside, inside: frame), [inside])
+    }
+
+    func testOffThePageAndBackTheStrokeGoesOnInPieces() throws {
+        let (editor, note) = try editor()
+        let frames = editor.pageFramesForTesting
+        // Down on page 1, over its bottom edge into the gap and back up onto it.
+        let bottom = frames[0].maxY
+        let points = (0...80).map { i -> CGPoint in
+            let t = CGFloat(i) / 80
+            return CGPoint(x: 200 + t * 300, y: bottom - 20 + 26 * sin(t * .pi))
+        }
+        line(editor, points)
+        let ink = editor.committedPointsForTesting
+        XCTAssertEqual(ink.count, 2, "the parts on the page, each its own stroke")
+        for stroke in ink { for p in stroke { XCTAssertLessThanOrEqual(p.y, bottom) } }
+        XCTAssertGreaterThan(ink[1].map(\.x).max() ?? 0, 480, "goes on after coming back")
+        library.close(note)
+    }
+
+    func testAScratchOutOverThePageEdgeStillErases() throws {
+        // A line near the bottom of the page, scratched out with swings that go over the edge.
+        let (editor, note) = try editor()
+        let bottom = editor.pageFramesForTesting[0].maxY
+        line(editor, (0...40).map { CGPoint(x: 200 + CGFloat($0), y: bottom - 6) })
+        XCTAssertEqual(editor.sceneStrokeCount, 1)
+        var zigzag: [CGPoint] = []
+        for i in 0..<20 {
+            let x0 = 195 + CGFloat(i) * 2.5
+            for k in 0...30 {
+                let y = i % 2 == 0 ? bottom - 21 + CGFloat(k) : bottom + 9 - CGFloat(k)
+                zigzag.append(CGPoint(x: x0 + 2.5 * CGFloat(k) / 30, y: y))
+            }
+        }
+        line(editor, zigzag)
+        XCTAssertEqual(editor.sceneStrokeCount, 0, "the line erased; none of the scratch-out's pieces kept")
+        library.close(note)
+    }
+
     func testSwitchingEqualWidthsChangesOnlyHowPagesAreShown() throws {
         let (editor, note) = try editor()
         note.insertPage(template: TemplateLibrary.builtInPlain, size: landscape, at: 1)
