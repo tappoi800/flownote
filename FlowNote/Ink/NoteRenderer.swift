@@ -584,7 +584,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                                     fullRebuild: state.fullRebuild, budget: budget, urgent: urgent)
         state.editedStrokes.removeAll()
         state.fullRebuild = false
-        let holding = holdLiveUntilCommitted()
+        let gpu = store
+        let holding = liveHold.update(live: state.live, strokes: state.strokes, retired: state.retiredLive,
+                                      isOnGPU: { gpu.isOnGPU($0) }).redraw
         let transform = self.transform(at: update.targetTimestamp)
         let changed = needsDraw || inkChanged || holding || drawnGeneration != state.generation || drawnTransform != transform
         guard changed, let transform, layout != nil, state.viewSize.width > 0 else {
@@ -611,57 +613,12 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         }
     }
 
-    /// A stroke just written stays on screen until it is in the GPU buffer as committed ink:
-    /// after the pen lifts, it is drawn directly (as the stroke being written is) for as long as
-    /// its committed copy has not been put on the GPU, whatever else starts meanwhile (the next
-    /// stroke, a page arriving), so no frame is without it. Strokes just written also go to the
-    /// GPU before anything else waiting (`urgent`). A stroke dropped on purpose (a scribble that
-    /// erased, a cancel) goes at once. Returns true while such strokes are drawn this way.
-    private func holdLiveUntilCommitted() -> Bool {
-        if let live = state.live, written.last?.id != live.id {
-            written.append(Written(id: live.id, last: live, frames: 0))
-            if written.count > 16 { written.removeFirst() }
-        }
-        let liveID = state.live?.id
-        var extras: [RenderStroke] = []
-        written.removeAll { item in
-            if item.id == liveID { return false }
-            item.frames += 1
-            // On the GPU now, dropped on purpose, or (safety) gone for long.
-            if store.isOnGPU(item.id) || state.retiredLive == item.id || item.frames > 120 { return true }
-            // Its committed copy (the final shape, without predicted points) when it has arrived:
-            // a stroke just written is near the end of the list.
-            if let committed = state.strokes.last(where: { $0.id == item.id }) {
-                extras.append(committed)
-            } else if item.frames <= 2 {
-                extras.append(item.last)  // ended, its committed copy not handed over yet
-            } else {
-                return true  // erased or undone since
-            }
-            return false
-        }
-        if let live = state.live { written[written.count - 1].last = live }
-        heldStrokes = extras
-        return !extras.isEmpty
-    }
-
-    private final class Written {
-        let id: ObjectIdentifier
-        var last: RenderStroke
-        var frames: Int
-        init(id: ObjectIdentifier, last: RenderStroke, frames: Int) {
-            self.id = id
-            self.last = last
-            self.frames = frames
-        }
-    }
-
-    /// Strokes written lately (the last 16), newest last.
-    private var written: [Written] = []
+    /// Strokes just written, drawn directly until they are on the GPU (see `LiveHold`).
+    private var liveHold = LiveHold()
     /// Ended strokes drawn directly this frame (their committed copy is not on the GPU yet).
-    private var heldStrokes: [RenderStroke] = []
+    private var heldStrokes: [RenderStroke] { liveHold.held }
     /// Strokes written lately: they go to the GPU before anything else waiting.
-    private var urgent: Set<ObjectIdentifier> { Set(written.map(\.id)) }
+    private var urgent: Set<ObjectIdentifier> { liveHold.recent }
 
     // MARK: CI: no frame without a stroke just written
 

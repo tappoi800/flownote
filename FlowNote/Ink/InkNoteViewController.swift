@@ -1638,6 +1638,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                       inkView.strokes.contains(where: { $0 === job.stroke }), job.stroke.points == job.points else { continue }
                 let ids = Set(erase.map { ObjectIdentifier(job.originals[$0]) } + [ObjectIdentifier(job.stroke)])
                 inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
+                // Dropped on purpose, in this same hand-over: the renderer stops drawing it as a
+                // stroke just written (it may still be doing so, its committed copy not yet on
+                // the GPU), in the same frame the strokes it erased go.
+                inkView.retire(job.stroke)
                 inkView.setNeedsDisplay()
             }
         }
