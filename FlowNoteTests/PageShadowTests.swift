@@ -61,7 +61,11 @@ final class PageShadowTests: XCTestCase {
         let m = PageShadow.reach * shadow.sigma * 0.5
         let moved = page.offsetBy(dx: 0, dy: shadow.offset * 0.5)
         let union = pieces.map(\.rect).reduce(CGRect.null) { $0.union($1) }
-        XCTAssertEqual(union, moved.insetBy(dx: -m, dy: -m))
+        let expected = moved.insetBy(dx: -m, dy: -m)
+        XCTAssertEqual(union.minX, expected.minX, accuracy: 1e-6)
+        XCTAssertEqual(union.minY, expected.minY, accuracy: 1e-6)
+        XCTAssertEqual(union.maxX, expected.maxX, accuracy: 1e-6)
+        XCTAssertEqual(union.maxY, expected.maxY, accuracy: 1e-6)
         // Sampled through a piece, the texture gives the page's blur at that point.
         let bottom = pieces.first { $0.rect.minY > moved.midY && $0.rect.minX < moved.midX && $0.rect.maxX > moved.midX }!
         for k in 0...10 {
