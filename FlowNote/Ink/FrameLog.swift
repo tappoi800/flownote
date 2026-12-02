@@ -23,11 +23,19 @@ final class FrameLog: NSObject {
         /// longest CPU time (ms), longest GPU time (ms), most tiles.
         var drawn = 0; var gap: Double = 0; var cpu: Double = 0; var gpu: Double = 0; var tiles = 0
         var renderGaps: [Double] = []
+        /// How the view moved this main frame (nil: still), whether a new scroll / zoom position
+        /// was handed to the render thread, and when the render thread drew a new position.
+        var phase: String?
+        var newPosition = false
+        var screenMoves: [CFTimeInterval] = []
     }
     private struct Event {
         var name: String; var start: CFTimeInterval; var end: CFTimeInterval; var frames: [Frame]
         var marks: [(CFTimeInterval, String)]; var context: String
+        /// A motion (scroll, fling, bounce, zoom): recorded until the view has been still 0.5 s.
+        var isMotion = false
     }
+    private var stillSince: CFTimeInterval?
 
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -70,6 +78,31 @@ final class FrameLog: NSObject {
         pending.y = y
     }
 
+    /// The editor's motion this main frame (see `InkNoteViewController.Motion`) and whether it
+    /// handed a new position over. A motion is recorded from 0.5 s before it starts until the
+    /// view has been still for 0.5 s (10 s at most).
+    func motion(_ phase: String?, newPosition: Bool) {
+        guard link != nil else { return }
+        if let phase { pending.phase = phase }
+        pending.newPosition = pending.newPosition || newPosition
+        let now = CACurrentMediaTime()
+        if phase != nil {
+            stillSince = nil
+            if !events.contains(where: \.isMotion) {
+                var event = Event(name: "動き（スクロール・慣性・ゴム・拡大縮小）", start: now, end: now + 10, frames: recent,
+                                  marks: recentMarks.filter { now - $0.0 <= 0.5 } + [(now, "▶︎ 動き始め")], context: context)
+                event.isMotion = true
+                events.append(event)
+            }
+        } else if let i = events.firstIndex(where: \.isMotion) {
+            if let still = stillSince {
+                if now - still >= 0.5 { events[i].end = min(events[i].end, now) }
+            } else {
+                stillSince = now
+            }
+        }
+    }
+
     /// Something happened (shown in the log at this time).
     func mark(_ text: String) {
         guard link != nil else { return }
@@ -98,6 +131,7 @@ final class FrameLog: NSObject {
         if let render = RenderLog.shared.take() {
             for record in render.frames {
                 if record.drew { frame.drawn += 1 }
+                if record.moved { frame.screenMoves.append(record.time) }
                 frame.gap = max(frame.gap, record.gap)
                 frame.renderGaps.append(record.gap)
                 frame.cpu = max(frame.cpu, record.cpu)
@@ -134,7 +168,8 @@ final class FrameLog: NSObject {
                        after.reduce(0) { $0 + $1.drawn }, missed, gaps.max() ?? 0,
                        median(cpus), cpus.last ?? 0, median(gpus), gpus.last ?? 0)
         text += "状態: \(event.context) / \(Self.deviceState)\n"
-        text += "   時刻ms   長さms  止まりms  処理ms | 描いた 最長間隔  描画ms   GPUms タイル |   位置y\n"
+        if event.isMotion { text += Self.motionSummary(after) }
+        text += "   時刻ms   長さms  止まりms  処理ms | 描いた 最長間隔  描画ms   GPUms タイル |   位置y | 動き 新位置 画面が動いた\n"
         var marks = event.marks.sorted { $0.0 < $1.0 }
         for frame in event.frames {
             while let mark = marks.first, mark.0 <= frame.t {
@@ -143,8 +178,9 @@ final class FrameLog: NSObject {
             }
             let stall = max(0, frame.dt - frameTime * 1000)
             let renderLate = frame.gap > frameTime * 1500
-            text += String(format: "%8.1f %8.1f %8.1f %7.1f | %6d %8.1f %7.1f %7.1f %5d | %8.1f%@\n", (frame.t - event.start) * 1000,
+            text += String(format: "%8.1f %8.1f %8.1f %7.1f | %6d %8.1f %7.1f %7.1f %5d | %8.1f | %@ %@ %d%@\n", (frame.t - event.start) * 1000,
                            frame.dt, stall, frame.work, frame.drawn, frame.gap, frame.cpu, frame.gpu, frame.tiles, frame.y,
+                           frame.phase ?? "-", frame.newPosition ? "○" : "-", frame.screenMoves.count,
                            (frame.dt > frameTime * 1500 ? "  ★メイン" : "") + (renderLate ? "  ☆描画" : ""))
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
@@ -164,6 +200,42 @@ final class FrameLog: NSObject {
     }
 
     private static let writeQueue = DispatchQueue(label: "flownote.frame-log", qos: .utility)
+
+    /// For each kind of motion: how often the screen moved (the render thread drew a new
+    /// position), counted in 120 Hz frames (1 = 8.3 ms, every display frame at 120 Hz;
+    /// 2 = 60 Hz), and how often the main thread ran and handed a new position over.
+    private static func motionSummary(_ frames: [Frame]) -> String {
+        var moves: [String: [Double]] = [:]
+        var ticks: [String: [Double]] = [:]
+        var positions: [String: (new: Int, all: Int)] = [:]
+        var previous: CFTimeInterval?
+        for frame in frames {
+            for time in frame.screenMoves {
+                if let previous, let phase = frame.phase { moves[phase, default: []].append((time - previous) * 1000) }
+                previous = time
+            }
+            if let phase = frame.phase {
+                ticks[phase, default: []].append(frame.dt)
+                positions[phase, default: (0, 0)].all += 1
+                if frame.newPosition { positions[phase, default: (0, 0)].new += 1 }
+            }
+        }
+        var text = ""
+        for phase in ["指で動かす", "慣性", "ゴム", "拡大縮小", "アニメーション"] {
+            guard let gaps = moves[phase], !gaps.isEmpty else {
+                if let p = positions[phase] { text += "動きの間隔 \(phase): 画面が動いたコマなし（メイン \(p.all)コマ）\n" }
+                continue
+            }
+            var counts = [0, 0, 0, 0]  // 1, 2, 3, 4+ frames of 120 Hz
+            for gap in gaps { counts[min(max(Int((gap / (1000.0 / 120)).rounded()), 1), 4) - 1] += 1 }
+            let main = (ticks[phase] ?? []).sorted()
+            let p = positions[phase] ?? (0, 0)
+            text += String(format: "動きの間隔 %@: 画面が動いた間隔 1コマ(8.3ms) %d回 / 2コマ %d回 / 3コマ %d回 / 4コマ以上 %d回 | メインの更新 中央 %.1fms 最長 %.1fms | 新しい位置が届いたメインのコマ %d/%d\n",
+                           phase, counts[0], counts[1], counts[2], counts[3],
+                           main.isEmpty ? 0 : main[main.count / 2], main.last ?? 0, p.new, p.all)
+        }
+        return text
+    }
 
     /// Heat and Low Power Mode (either can make iPadOS slow the screen down).
     private static var deviceState: String {

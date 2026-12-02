@@ -43,4 +43,35 @@ final class FlowNoteUITests: XCTestCase {
         sleep(2)
         screenshot("ink-undone")
     }
+
+    /// Real finger motions (UIKit's own fling, rubber band and zoom) with the frame log on; the
+    /// workflow reads the log: how often the screen moved during each kind of motion.
+    func testMotionsAreRecordedFrameByFrame() {
+        let app = XCUIApplication()
+        // The demo note opens at launch (the frame log runs while a note is on screen).
+        app.launchArguments = ["-FlowNoteFrameLog", "YES", "-FlowNoteOpenDemo", "YES"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        sleep(5)
+        let window = app.windows.firstMatch
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        // Zoom in (pinch), so there is room to scroll both ways.
+        window.pinch(withScale: 2.5, velocity: 2)
+        sleep(2)
+        // Flings: up and back down, each left to slow down by itself.
+        point(0.5, 0.75).press(forDuration: 0.05, thenDragTo: point(0.5, 0.35), withVelocity: 1500, thenHoldForDuration: 0)
+        sleep(3)
+        point(0.5, 0.35).press(forDuration: 0.05, thenDragTo: point(0.5, 0.75), withVelocity: 1500, thenHoldForDuration: 0)
+        sleep(3)
+        // Pull past the top and let go: the rubber band brings it back.
+        for _ in 0..<3 {
+            point(0.5, 0.3).press(forDuration: 0.05, thenDragTo: point(0.5, 0.9), withVelocity: 600, thenHoldForDuration: 0.1)
+            sleep(3)
+        }
+        // Zoom back out.
+        window.pinch(withScale: 0.5, velocity: -2)
+        sleep(3)
+    }
 }
