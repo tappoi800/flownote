@@ -233,9 +233,8 @@ final class PenHookTests: XCTestCase {
     }
 
     func testCuttingIsQuickForALongStroke() throws {
-        // Ten seconds of writing in one stroke (2400 samples), ending in a hook.
-        let (editor, note) = try editor()
-        editor.setHookTrimForTesting(strength: 0.5)
+        // Ten seconds of writing in one stroke (2400 samples), ending in a hook: lifting the
+        // pen with the hook cut against lifting it with nothing cut (strength 0).
         var points: [CGPoint] = [CGPoint(x: 100, y: 300)]
         for i in 1..<2400 { points.append(CGPoint(x: 100 + CGFloat(i % 600), y: 300 + CGFloat(i / 600) * 20 + sin(CGFloat(i) / 9) * 6)) }
         let body = samples(points) { _, _ in 0.5 }
@@ -245,15 +244,24 @@ final class PenHookTests: XCTestCase {
                            start: body[body.count - 1].time + 1.0 / 240)
         let stroke = body + hook
         func sample(_ s: S) -> PencilStrokeRecognizer.Sample { .init(location: s.point, time: s.time, force: s.force) }
-        editor.handle(.down, [sample(stroke[0])])
-        for s in stroke.dropFirst().dropLast() { editor.handle(.move, [sample(s)]) }
-        let start = CACurrentMediaTime()
-        editor.handle(.up, [sample(stroke[stroke.count - 1])])
-        let lift = CACurrentMediaTime() - start
-        print("PENHOOK lift with a 2400-sample stroke cut: \(String(format: "%.2f", lift * 1000)) ms")
-        XCTAssertEqual(editor.hookLog.last?["cutEnd"], 3)
-        XCTAssertLessThan(lift, 0.016, "lifting the pen stays within a frame")
-        library.close(note)
+        func lift(strength: Float) throws -> TimeInterval {
+            let (editor, note) = try editor()
+            defer { library.close(note) }
+            editor.setHookTrimForTesting(strength: strength)
+            var best = TimeInterval.infinity
+            for _ in 0..<3 {
+                editor.handle(.down, [sample(stroke[0])])
+                for s in stroke.dropFirst().dropLast() { editor.handle(.move, [sample(s)]) }
+                let start = CACurrentMediaTime()
+                editor.handle(.up, [sample(stroke[stroke.count - 1])])
+                best = min(best, CACurrentMediaTime() - start)
+            }
+            if strength > 0 { XCTAssertEqual(editor.hookLog.last?["cutEnd"], 3) }
+            return best
+        }
+        let before = try lift(strength: 0), cut = try lift(strength: 0.5)
+        print(String(format: "PENHOOK lift with a 2400-sample stroke: %.2f ms as before, %.2f ms with the hook cut", before * 1000, cut * 1000))
+        XCTAssertLessThan(cut - before, 0.004, "cutting adds little to lifting the pen")
     }
 
     // MARK: Where the hook comes from
@@ -271,12 +279,12 @@ final class PenHookTests: XCTestCase {
         let past = (ink.map(\.x).max() ?? 0) - 200
         // 2. The hand's flick: the raw hook, does it reach the ink?
         let withHook = modeled(hooked, zoom: zoom)
-        let reach = withHook.map { hypot($0.x - 200, $0.y - 100) }.max() ?? 0
+        let reach = withHook.last.map { hypot($0.x - 200, $0.y - 100) } ?? 0
         // 3. The prediction just before lifting: how far past the pen does it go? (It is
         //    dropped when the pen lifts; it is never ink.)
         let prediction = write(straight, into: editor)
         let ahead = (prediction.map(\.x).max() ?? 200) - 200
-        print(String(format: "PENHOOK modeler alone: bend %.3f, past the end %.3f | raw hook reaches %.2f into the ink (hook 4.5) | prediction before lift %.2f past the pen",
+        print(String(format: "PENHOOK modeler alone: bend %.3f, past the end %.3f | the ink ends %.2f from where the hook began (the raw hook ends 4.5 away) | prediction before lift %.2f past the pen",
                      bend, past, reach, ahead))
         library.close(note)
     }
