@@ -1,0 +1,164 @@
+import UIKit
+import XCTest
+@testable import FlowNote
+
+/// Pages laid out as Goodnotes does: the same width (or in proportion, centred), edge to edge at
+/// fit width, a gap of 11 page units; zoomed out, centred; a double tap goes back to fit width;
+/// ink only on its page. All data is generated.
+final class PageLayoutTests: XCTestCase {
+    private let a4 = CGSize(width: 595.28, height: 841.89)
+    private let landscape = CGSize(width: 841.89, height: 595.28)
+    private let slide = CGSize(width: 960, height: 540)
+
+    private func sources(_ sizes: [CGSize]) -> [PDFLayout.Source] { sizes.map { PDFLayout.Source(ref: nil, size: $0) } }
+
+    func testEveryPageTheSameWidthEdgeToEdgeWithAGapOf11() {
+        let layout = PDFLayout(pages: sources([a4, landscape, slide]), width: 1000, pixel: 0.5)
+        for page in layout.pages {
+            XCTAssertEqual(page.frame.minX, 0)
+            XCTAssertEqual(page.frame.width, 1000, accuracy: 0.001)
+            XCTAssertEqual(page.frame.height / page.frame.width, page.pointSize.height / page.pointSize.width, accuracy: 0.001)
+            XCTAssertEqual(page.scale, 1000 / page.pointSize.width, accuracy: 0.0001, "each page its own scale")
+        }
+        XCTAssertEqual(layout.pages[0].frame.minY, 11, accuracy: 0.5, "the gap above the first page")
+        for (a, b) in zip(layout.pages, layout.pages.dropFirst()) {
+            XCTAssertEqual(b.frame.minY - a.frame.maxY, 11, accuracy: 0.5, "the gap: 1.1% of the width")
+        }
+        XCTAssertEqual(layout.contentSize.width, 1000)
+        XCTAssertEqual(layout.contentSize.height - layout.pages[2].frame.maxY, 11, accuracy: 0.5)
+    }
+
+    func testInProportionWhenWidthsAreNotEqualCentred() {
+        let layout = PDFLayout(pages: sources([a4, landscape, slide]), width: 1000, pixel: 0.5, equalWidth: false)
+        let k = 1000 / slide.width
+        for page in layout.pages {
+            XCTAssertEqual(page.frame.width, page.pointSize.width * k, accuracy: 0.001, "in proportion to the widest")
+            XCTAssertEqual(page.frame.midX, 500, accuracy: 0.5, "centred")
+            XCTAssertEqual(page.scale, k, accuracy: 0.0001)
+        }
+    }
+
+    func testTheGapFollowsItsSetting() {
+        let layout = PDFLayout(pages: sources([a4, a4]), width: 2000, pixel: 0.5, gap: 20)
+        XCTAssertEqual(layout.pages[1].frame.minY - layout.pages[0].frame.maxY, 40, accuracy: 0.5)
+    }
+
+    func testOutsideThePagesIsEverythingVisibleButThePages() {
+        let layout = PDFLayout(pages: sources([a4, landscape, slide]), width: 1000, pixel: 0.5, equalWidth: false)
+        let visible = CGRect(x: -100, y: 0, width: 1200, height: layout.contentSize.height + 50)
+        let outside = layout.outsidePages(in: visible)
+        for rect in outside {
+            for page in layout.pages { XCTAssertFalse(rect.intersects(page.frame.insetBy(dx: 0.01, dy: 0.01)), "\(rect) covers \(page.frame)") }
+        }
+        let area = outside.reduce(0) { $0 + $1.width * $1.height } + layout.pages.reduce(0) { $0 + $1.frame.width * $1.frame.height }
+        XCTAssertEqual(area, visible.width * visible.height, accuracy: 1, "outside and pages cover the visible area")
+    }
+
+    // MARK: In the editor
+
+    private var root: URL!
+    private var library: NoteLibrary!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("PageLayoutTests-\(UUID().uuidString)")
+        library = NoteLibrary(root: root)
+    }
+
+    override func tearDownWithError() throws {
+        UserDefaults.standard.removeObject(forKey: InkNoteViewController.equalPageWidthKey)
+        NoteDocument.saveQueue.sync {}
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func editor(pages: Int = 2) throws -> (InkNoteViewController, NoteDocument) {
+        let note = try library.open(try library.createBlank(title: "並べ方", pages: pages))
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        editor.settleForTesting()
+        return (editor, note)
+    }
+
+    private func line(_ editor: InkNoteViewController, _ points: [CGPoint]) {
+        editor.handle(.down, [.init(location: points[0], time: 1)])
+        for (i, p) in points.enumerated().dropFirst().dropLast() { editor.handle(.move, [.init(location: p, time: 1 + Double(i) / 240)]) }
+        editor.handle(.up, [.init(location: points[points.count - 1], time: 1 + Double(points.count) / 240)])
+        editor.finishLiftsForTesting()
+    }
+
+    func testFitWidthPagesTouchTheScreenEdges() throws {
+        let (editor, note) = try editor()
+        let frames = editor.pageFramesForTesting
+        XCTAssertEqual(frames[0].minX, 0)
+        XCTAssertEqual(frames[0].width, editor.scrollBoundsForTesting.width, accuracy: 0.5)
+        XCTAssertEqual(editor.zoomScaleNowForTesting, 1)
+        XCTAssertEqual(editor.contentInsetForTesting, .zero, "no sideways room at fit width")
+        library.close(note)
+    }
+
+    func testZoomedOutCentredAndDoubleTapGoesBackToFitWidthKeepingThePlace() throws {
+        let (editor, note) = try editor(pages: 4)
+        editor.setZoomForTesting(0.5)
+        let inset = editor.contentInsetForTesting
+        XCTAssertEqual(inset.left, editor.scrollBoundsForTesting.width / 4, accuracy: 1, "centred: half the screen's width is desk")
+        XCTAssertEqual(inset.left, inset.right)
+        // Tapped at canvas height 900, shown at 900 * 0.5 - offset on the screen.
+        let tap = CGPoint(x: 500, y: 900)
+        let screenY = tap.y * 0.5 - editor.contentOffsetForTesting.y
+        editor.fitWidthForTesting(tapAt: tap)
+        XCTAssertEqual(editor.zoomScaleNowForTesting, 1)
+        XCTAssertEqual(editor.contentInsetForTesting, .zero)
+        XCTAssertEqual(editor.contentOffsetForTesting.x, 0)
+        XCTAssertEqual(tap.y - editor.contentOffsetForTesting.y, screenY, accuracy: 1, "the place tapped stays where it was on the screen")
+        library.close(note)
+    }
+
+    func testThePenDrawsOnlyOnAPage() throws {
+        let (editor, note) = try editor()
+        let frames = editor.pageFramesForTesting
+        let gapY = (frames[0].maxY + frames[1].minY) / 2
+        // Touching down between the pages: nothing.
+        line(editor, (0...40).map { CGPoint(x: 200 + CGFloat($0) * 5, y: gapY) })
+        XCTAssertEqual(editor.sceneStrokeCount, 0)
+        // Down on page 1 and on past its bottom edge: the stroke ends at the edge.
+        let x: CGFloat = 300
+        line(editor, (0...60).map { CGPoint(x: x, y: frames[0].maxY - 30 + CGFloat($0)) })
+        XCTAssertEqual(editor.sceneStrokeCount, 1)
+        let ink = try XCTUnwrap(editor.committedPointsForTesting.last)
+        XCTAssertLessThanOrEqual(ink.map(\.y).max() ?? 0, frames[0].maxY)
+        XCTAssertGreaterThan(ink.map(\.y).max() ?? 0, frames[0].maxY - 2, "up to the edge")
+        library.close(note)
+    }
+
+    func testSwitchingEqualWidthsChangesOnlyHowPagesAreShown() throws {
+        let (editor, note) = try editor()
+        note.insertPage(template: TemplateLibrary.builtInPlain, size: landscape, at: 1)
+        editor.settleForTesting()
+        let frames = editor.pageFramesForTesting
+        XCTAssertEqual(frames[1].width, frames[0].width, accuracy: 0.5, "a landscape page as wide as the others")
+        line(editor, (0...40).map { CGPoint(x: frames[1].minX + 100 + CGFloat($0) * 4, y: frames[1].minY + 120) })
+        editor.syncToNote()
+        let before = note.ink(1)
+        XCTAssertEqual(before.count, 1)
+        // The ink in page units: 1000 = the note's unit width (A4), so this landscape page is wider.
+        let k = frames[1].width / landscape.width * CGFloat(note.toc.unitWidth) / 1000
+        XCTAssertEqual(CGFloat(before[0].p[0]), 100 / k, accuracy: 0.01)
+        UserDefaults.standard.set(false, forKey: InkNoteViewController.equalPageWidthKey)
+        NotificationCenter.default.post(name: .flowNotePageLayoutChanged, object: nil)
+        editor.settleForTesting()
+        let proportional = editor.pageFramesForTesting
+        XCTAssertGreaterThan(proportional[1].width, proportional[0].width + 1, "in proportion: the landscape page is wider")
+        editor.syncToNote()
+        XCTAssertEqual(note.ink(1), before, "the ink is not changed")
+        library.close(note)
+    }
+
+    func testTuningValuesAreRemembered() {
+        let key = TuningSlider.key("testRemembered")
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let slider = TuningSlider(title: "t", range: 0...40, value: 11, identifier: "testRemembered")
+        slider.slider.value = 23
+        slider.slider.sendActions(for: .valueChanged)
+        XCTAssertEqual(TuningSlider(title: "t", range: 0...40, value: 11, identifier: "testRemembered").value, 23)
+    }
+}

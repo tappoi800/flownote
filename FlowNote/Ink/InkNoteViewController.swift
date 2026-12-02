@@ -30,6 +30,13 @@ import UIKit
 final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPencilInteractionDelegate,
     UIGestureRecognizerDelegate, NoteObserver {
     static let maxZoomFactor: CGFloat = 8
+    /// Zoomed out: pages smaller than the screen, centred on the desk.
+    static let minZoomFactor: CGFloat = 0.35
+
+    /// Settings: every page shown at the same width (on by default); off: pages in proportion
+    /// to their PDF sizes, centred. How pages are shown only; the ink is not changed.
+    static let equalPageWidthKey = "FlowNoteEqualPageWidth"
+    static var equalPageWidth: Bool { UserDefaults.standard.object(forKey: equalPageWidthKey) as? Bool ?? true }
     /// Grid cell for scribble detection, in page units.
     static let scribbleCell: CGFloat = 8
     static let maxUndo = 200
@@ -64,6 +71,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         flushObserver = NotificationCenter.default.addObserver(forName: .flowNoteFlushEdits, object: nil, queue: .main) { [weak self] _ in
             self?.flushEdits()
         }
+        layoutObserver = NotificationCenter.default.addObserver(forName: .flowNotePageLayoutChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.relayoutKeepingPlace()
+        }
     }
 
     @available(*, unavailable)
@@ -72,9 +82,28 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     deinit {
         note.removeObserver(self)
         if let flushObserver { NotificationCenter.default.removeObserver(flushObserver) }
+        if let layoutObserver { NotificationCenter.default.removeObserver(layoutObserver) }
     }
 
     private var flushObserver: NSObjectProtocol?
+    private var layoutObserver: NSObjectProtocol?
+
+    /// The gap slider moved: lay out again once it rests a moment (laying out reloads the ink).
+    private var relayoutScheduled = false
+    private func scheduleRelayoutForGap() {
+        guard !relayoutScheduled else { return }
+        relayoutScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.relayoutScheduled = false
+            self?.relayoutKeepingPlace()
+        }
+    }
+
+    /// The page layout settings changed (equal widths, the gap): lay the pages out again.
+    private func relayoutKeepingPlace() {
+        guard layoutWidth > 0, isViewLoaded else { return }
+        relayout(forWidth: layoutWidth)
+    }
     /// Pages whose ink is being read in the background, and pages ready to be put into the scene.
     private var requestedPages = Set<Int>()
     private var readyPages: [Int] = []
@@ -330,6 +359,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var savedIndex: Int?
     private var savedPointCount = 0
     // Hooks: the flick at the end (and start) of a stroke. 0 = off, strokes exactly as before.
+    /// The gap between pages, in page units (1000 = page width); Goodnotes leaves about 11.
+    private let pageGapSlider = TuningSlider(title: "ページの間隔", range: 0...40, value: Float(PDFLayout.defaultGap), format: "%.0f",
+                                             identifier: "pageGap")
     private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
     /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
     private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
@@ -408,6 +440,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Fingers scroll and zoom; the Pencil draws.
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         scrollView.panGestureRecognizer.allowedTouchTypes = fingers
+        // A double tap with a finger goes back to fit width (the Pencil's double tap is separate).
+        doubleTapToFit.numberOfTapsRequired = 2
+        doubleTapToFit.allowedTouchTypes = fingers
+        doubleTapToFit.addTarget(self, action: #selector(doubleTapped(_:)))
+        scrollView.addGestureRecognizer(doubleTapToFit)
         // Viewing only (iPhone): scrolling, zooming and search; nothing that writes.
         guard !viewingOnly else {
             setUpControls()
@@ -664,7 +701,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             searchPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             searchPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
         ])
-        let tuning = makePanel([widthSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        pageGapSlider.onChange = { [weak self] _ in self?.scheduleRelayoutForGap() }
+        let tuning = makePanel([widthSlider, pageGapSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
@@ -794,7 +832,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Adding a page after the last one moves nothing at all.
     private func applyStructureChange() {
         guard let old = layout else { return }
-        let newLayout = PDFLayout(note: note, width: layoutWidth, pixel: pixel)
+        let newLayout = PDFLayout(note: note, width: layoutWidth, pixel: pixel, equalWidth: Self.equalPageWidth, gap: CGFloat(pageGapSlider.value))
         let newIDs = note.toc.pages.map(\.id)
         let newIndex = Dictionary(newIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         var pageMap: [Int: Int] = [:]
@@ -867,13 +905,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
-    /// Canvas units per ink unit (1000 ink units = the note's unit width).
-    private var canvasPerInkUnit: CGFloat {
-        (layout?.scale ?? 1) * CGFloat(note.toc.unitWidth) / 1000
+    /// Canvas units per ink unit on `page` (1000 ink units = the note's unit width). Pages shown
+    /// at the same width have scales of their own; the ink keeps its units.
+    private func canvasPerInkUnit(page: Int) -> CGFloat {
+        guard let layout else { return CGFloat(note.toc.unitWidth) / 1000 }
+        let scale = layout.pages.indices.contains(page) ? layout.pages[page].scale : layout.scale
+        return scale * CGFloat(note.toc.unitWidth) / 1000
     }
 
     private func canvasStroke(_ stroke: PageStroke, page: Int) -> InkStroke {
-        Self.canvasStroke(stroke, origin: layout?.pages[page].frame.origin ?? .zero, k: canvasPerInkUnit)
+        Self.canvasStroke(stroke, origin: layout?.pages[page].frame.origin ?? .zero, k: canvasPerInkUnit(page: page))
     }
 
     private static func canvasStroke(_ stroke: PageStroke, origin: CGPoint, k: CGFloat) -> InkStroke {
@@ -887,7 +928,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private func pageStroke(_ stroke: InkStroke, page: Int) -> PageStroke {
         let origin = layout?.pages[page].frame.origin ?? .zero
-        let k = canvasPerInkUnit
+        let k = canvasPerInkUnit(page: page)
         var flat: [Float] = []
         flat.reserveCapacity(stroke.points.count * 2)
         for point in stroke.points {
@@ -1023,7 +1064,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             return
         }
         let origin = layout.pages[page].frame.origin
-        let k = canvasPerInkUnit
+        let k = canvasPerInkUnit(page: page)
         let generation = layoutGeneration
         Self.convertQueue.async { [weak self] in
             let strokes = ink.map { Self.canvasStroke($0, origin: origin, k: k) }
@@ -1197,7 +1238,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let zoom = scrollView.zoomScale
         let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom)
 
-        let newLayout = OpenTimings.measure("4a show: page layout") { PDFLayout(note: note, width: width, pixel: pixel) }
+        let newLayout = OpenTimings.measure("4a show: page layout") { PDFLayout(note: note, width: width, pixel: pixel, equalWidth: Self.equalPageWidth, gap: CGFloat(pageGapSlider.value)) }
         layout = newLayout
         layoutPageIDs = note.toc.pages.map(\.id)
         layoutWidth = width
@@ -1218,10 +1259,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             for stroke in clipboard { stroke.scale(by: factor) }
         }
 
-        scrollView.minimumZoomScale = 1
+        scrollView.minimumZoomScale = Self.minZoomFactor
         scrollView.maximumZoomScale = Self.maxZoomFactor
         scrollView.pinchGestureRecognizer?.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        scrollView.zoomScale = snappedZoom(min(max(zoom, 1), Self.maxZoomFactor))
+        scrollView.zoomScale = snappedZoom(min(max(zoom, Self.minZoomFactor), Self.maxZoomFactor))
+        centerContent()
         let z = scrollView.zoomScale
         scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
         if let state = pendingViewState {
@@ -1244,6 +1286,61 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContent()
+    }
+
+    /// Zoomed out, the pages are narrower than the screen: centred, with the desk at the sides
+    /// (never off to one side). At fit width and zoomed in there is no inset.
+    private func centerContent() {
+        let side = max(0, (scrollView.bounds.width - scrollView.contentSize.width) / 2)
+        let inset = UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
+        if scrollView.contentInset != inset { scrollView.contentInset = inset }
+    }
+
+    // MARK: - Double tap: back to fit width
+
+    private let doubleTapToFit = UITapGestureRecognizer()
+
+    /// Zoomed in or out, a double tap with a finger goes back to fit width in 0.25 s (easing
+    /// in and out), keeping the place tapped where it was on the screen (as far as it can).
+    @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended, layout != nil, abs(scrollView.zoomScale - 1) > 0.001 else { return }
+        let canvas = tap.location(in: contentView)
+        let onScreen = tap.location(in: scrollView)
+        let screenY = onScreen.y - scrollView.contentOffset.y
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.scrollView.zoomScale = 1
+            self.centerContent()
+            self.scrollView.contentOffset = self.snapped(Self.fitWidthOffset(canvasY: canvas.y, screenY: screenY))
+        } completion: { _ in
+            self.snapContentOffset()
+            self.onViewStateChange?(self.currentViewState())
+        }
+    }
+
+    /// At fit width (zoom 1): the scroll offset that keeps canvas height `canvasY` at `screenY`.
+    static func fitWidthOffset(canvasY: CGFloat, screenY: CGFloat) -> CGPoint {
+        CGPoint(x: 0, y: canvasY - screenY)
+    }
+
+    /// Tests: fit width again, as a double tap does (without the animation).
+    func fitWidthForTesting(tapAt point: CGPoint) {
+        let screenY = point.y * scrollView.zoomScale - scrollView.contentOffset.y
+        scrollView.zoomScale = 1
+        centerContent()
+        scrollView.contentOffset = snapped(Self.fitWidthOffset(canvasY: point.y, screenY: screenY))
+    }
+    var zoomScaleNowForTesting: CGFloat { scrollView.zoomScale }
+    var pageFramesForTesting: [CGRect] { layout?.pages.map(\.frame) ?? [] }
+    var scrollBoundsForTesting: CGRect { scrollView.bounds }
+    var contentInsetForTesting: UIEdgeInsets { scrollView.contentInset }
+    var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
+    func setZoomForTesting(_ zoom: CGFloat) {
+        scrollView.zoomScale = zoom
+        centerContent()
+    }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         let zoom = snappedZoom(scale)
@@ -1326,11 +1423,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func snapped(_ offset: CGPoint) -> CGPoint {
-        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width, 0)
+        let inset = scrollView.contentInset
+        let minX = -inset.left
+        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width + inset.right, minX)
         let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
         let p = pixel
         return CGPoint(
-            x: (min(max(offset.x, 0), maxX) / p).rounded() * p,
+            x: (min(max(offset.x, minX), maxX) / p).rounded() * p,
             y: (min(max(offset.y, 0), maxY) / p).rounded() * p
         )
     }
@@ -1344,8 +1443,31 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // MARK: - Strokes
 
-    /// Canvas units per page unit (1000 page units = width of the widest page).
-    private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit }
+    /// Canvas units per page unit on the page being worked on (where the pen, eraser or lasso
+    /// last came down): pen width, eraser size and shapes are in page units.
+    private var canvasUnitsPerPageUnit: CGFloat { canvasPerInkUnit(page: activePage) }
+    private var activePage = 0
+
+    /// The page of the stroke being written (it is cut at its edges).
+    private var strokeFrame: CGRect?
+
+    /// Where the segment from `inside` to `outside` leaves `frame` (a hair inside it).
+    static func edgePoint(from inside: CGPoint, to outside: CGPoint, in frame: CGRect) -> CGPoint {
+        let inner = frame.insetBy(dx: 0.001, dy: 0.001)
+        var t: CGFloat = 1
+        let dx = outside.x - inside.x, dy = outside.y - inside.y
+        if dx > 0, outside.x > inner.maxX { t = min(t, (inner.maxX - inside.x) / dx) }
+        if dx < 0, outside.x < inner.minX { t = min(t, (inner.minX - inside.x) / dx) }
+        if dy > 0, outside.y > inner.maxY { t = min(t, (inner.maxY - inside.y) / dy) }
+        if dy < 0, outside.y < inner.minY { t = min(t, (inner.minY - inside.y) / dy) }
+        t = max(0, min(1, t))
+        return CGPoint(x: inside.x + dx * t, y: inside.y + dy * t)
+    }
+
+    /// The page containing `point` (canvas units), if any.
+    private func page(containing point: CGPoint) -> Int? {
+        layout?.pages.firstIndex { $0.frame.contains(point) }
+    }
 
     /// Pencil input. Everything one input event changes in the scene reaches the renderer as one
     /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
@@ -1376,6 +1498,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private func handleInput(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         if phase == .down { FrameLog.shared.begin("書く（ペンを置いた）") }
+        if phase == .down, let first = samples.first, inkView.live == nil {
+            activePage = page(containing: first.location) ?? pageIndex(atY: first.location.y)
+        }
         // A selection: the Pencil grabs it (or a handle) when touching it, and puts it down when
         // touching elsewhere.
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
@@ -1410,6 +1535,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         switch phase {
         case .down:
             guard let first = samples.first else { return }
+            // Ink only on a page: touching down outside every page draws nothing (until lifted).
+            guard let start = page(containing: first.location), let pageFrame = layout?.pages[start].frame else { return }
+            strokeFrame = pageFrame
             let zoom = scrollView.zoomScale
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(widthSlider.value) * canvasUnitsPerPageUnit, color: penColor)
@@ -1436,6 +1564,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
             let start = max(stroke.points.count - 1, 0)
             for sample in samples {
+                // Leaving the page: the stroke ends at the page's edge; nothing more until lifted.
+                if let frame = strokeFrame, !frame.contains(sample.location), let inside = liveRaw.last {
+                    let edge = Self.edgePoint(from: inside, to: sample.location, in: frame)
+                    handleInput(.up, [PencilStrokeRecognizer.Sample(location: edge, time: sample.time, force: sample.force)])
+                    return
+                }
                 feed(sample, into: stroke)
                 liveRaw.append(sample.location)
             }
