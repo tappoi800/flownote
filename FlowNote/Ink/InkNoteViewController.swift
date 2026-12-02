@@ -473,10 +473,63 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = Self.mainFrameRateRange(moving: false)
         link.add(to: .main, forMode: .common)
         displayLink = link
+        motion = nil
+        moving = false
     }
+
+    /// The main display link's rate. While the view moves it is held at 120 Hz: this link is
+    /// what reads the scroll / zoom position for each frame (UIKit moves the view on it too), so
+    /// at 60 Hz the screen would move at 60 Hz whatever the render thread does. iPadOS lowers a
+    /// 60-120 link for slow motion (the end of a fling, the bounce back).
+    static func mainFrameRateRange(moving: Bool) -> CAFrameRateRange {
+        moving ? CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+               : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
+
+    /// How the view is moving now (nil: still).
+    enum Motion: String {
+        case drag = "指で動かす", fling = "慣性", bounce = "ゴム", zoom = "拡大縮小", animation = "アニメーション"
+    }
+    private(set) var motion: Motion?
+    /// Moving or stopped less than `settleTime` ago: every frame at 120 Hz.
+    private var moving = false
+    private var lastMoved: CFTimeInterval = 0
+    private static let settleTime: CFTimeInterval = 0.3
+
+    /// The view's motion this frame, from the scroll view's state and whether the position moved.
+    private func currentMotion(moved: Bool) -> Motion? {
+        if scrollView.isZooming || scrollView.isZoomBouncing { return .zoom }
+        let inset = scrollView.adjustedContentInset
+        let offset = scrollView.contentOffset
+        let maxY = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
+        let maxX = max(-inset.left, scrollView.contentSize.width + inset.right - scrollView.bounds.width)
+        let outside = offset.y < -inset.top - 0.5 || offset.y > maxY + 0.5 || offset.x < -inset.left - 0.5 || offset.x > maxX + 0.5
+        if scrollView.isTracking || scrollView.isDragging, !scrollView.isDecelerating { return .drag }
+        if scrollView.isDecelerating { return outside ? .bounce : .fling }
+        if moved { return outside ? .bounce : .animation }
+        return nil
+    }
+
+    /// Holds both display links at 120 Hz from the first frame the view moves until it has been
+    /// still for `settleTime`.
+    private func updateMotion(moved: Bool, at time: CFTimeInterval) {
+        let now = currentMotion(moved: moved)
+        motion = now
+        if now != nil || moved { lastMoved = time }
+        let shouldMove = now != nil || time - lastMoved < Self.settleTime
+        FrameLog.shared.motion(now?.rawValue, newPosition: moved)
+        guard shouldMove != moving else { return }
+        moving = shouldMove
+        displayLink?.preferredFrameRateRange = Self.mainFrameRateRange(moving: shouldMove)
+        renderer.setMoving(shouldMove)
+        FrameLog.shared.mark(shouldMove ? "動き始め：120Hzに固定" : "止まった：固定を解除")
+    }
+
+    /// Tests: the display links' rate now.
+    var isHeldAt120ForTesting: Bool { moving }
 
     /// CI only: when set, every tick appends (whole tick, 0) in milliseconds.
     static var ciFrameLog: [(tick: Double, draw: Double)]?
@@ -498,7 +551,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         updateLoadedPages()
         doPageWork()
-        renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
+        let moved = renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
+        updateMotion(moved: moved, at: link.targetTimestamp)
         // The first frame counts once the visible pages' ink is in it.
         if let done = onFirstFrame, visibleInkPending.isEmpty {
             onFirstFrame = nil
