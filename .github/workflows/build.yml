@@ -436,7 +436,12 @@ jobs:
           # 2a has the demo wave, a line to the right of it and a small dot; 2b is after a wavy
           # scratch-out over the wave (grazing the line's left end), small loops over the dot, a sine
           # curve over an axis and a word circled without touching it.
+          # The boxes below were measured with the old page layout (pages in proportion, 32 pt
+          # margins). Since the pages are laid out as in Goodnotes (edge to edge, gap 11), the demo
+          # page starts 177 pt further left and 25 pt higher: the same ink, moved.
+          DEMO_SHIFT = (-354, -50)
           def dark_in(path, box):
+              box = (box[0] + DEMO_SHIFT[0], box[1] + DEMO_SHIFT[1], box[2] + DEMO_SHIFT[0], box[3] + DEMO_SHIFT[1])
               return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
           def ink_in(path, box):
               return dark_in(path, box) - dark_in("shots/0-baseline.png", box)
