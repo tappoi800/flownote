@@ -38,6 +38,15 @@ final class RootViewController: UIViewController {
     private var current: UIViewController?
     private let tabBar = UIStackView()
     private var tabPanel: UIView!
+    /// iPad: the dark blue band under the status bar and the tab strip (as Goodnotes); the
+    /// library or the open note is shown under them, in `content`. The iPhone keeps its small
+    /// floating tab panel.
+    private let statusBand = UIView()
+    private let tabStrip = TabStripView()
+    private let content = UIView()
+    private var usesTabStrip: Bool { traitCollection.userInterfaceIdiom != .phone }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip ? .lightContent : .default }
     private let isDemo: Bool
     /// The remembered tabs are being read back: nothing is remembered meanwhile.
     private var restoringSession = false
@@ -62,19 +71,51 @@ final class RootViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemGray5
 
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content)
         if UserDefaults.standard.string(forKey: "FlowNoteMode") == "PencilKit" {
+            content.frame = view.bounds
+            content.translatesAutoresizingMaskIntoConstraints = true
+            content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             show(PencilKitNoteViewController())
             return
         }
-
-        tabBar.axis = .horizontal
-        tabBar.spacing = 4
-        tabPanel = makePanel([tabBar], axis: .horizontal)
-        view.addSubview(tabPanel)
+        if usesTabStrip {
+            statusBand.backgroundColor = ChromeStyle.band
+            tabStrip.onHome = { [weak self] in self?.select(nil) }
+            tabStrip.onSelect = { [weak self] i in self?.select(i) }
+            tabStrip.onClose = { [weak self] i in self?.closeTab(i) }
+            for v in [statusBand, tabStrip] as [UIView] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(v)
+            }
+            NSLayoutConstraint.activate([
+                statusBand.topAnchor.constraint(equalTo: view.topAnchor),
+                statusBand.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                statusBand.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                statusBand.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                tabStrip.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                tabStrip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                tabStrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                tabStrip.heightAnchor.constraint(equalToConstant: ChromeStyle.tabStripHeight),
+                content.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
+            ])
+        } else {
+            tabBar.axis = .horizontal
+            tabBar.spacing = 4
+            tabPanel = makePanel([tabBar], axis: .horizontal)
+            view.addSubview(tabPanel)
+            NSLayoutConstraint.activate([
+                tabPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+                tabPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+                tabPanel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.5),
+                content.topAnchor.constraint(equalTo: view.topAnchor),
+            ])
+        }
         NSLayoutConstraint.activate([
-            tabPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            tabPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            tabPanel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.5),
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
         if isDemo {
@@ -384,6 +425,15 @@ final class RootViewController: UIViewController {
     }
 
     private func select(_ index: Int?) {
+        // A stroke being written ends first (it is never lost by switching tabs).
+        if let editor, editor.isWriting {
+            let target = index.map { tabNotes[$0] }
+            editor.whenPenUp { [weak self] in
+                guard let self else { return }
+                self.select(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } })
+            }
+            return
+        }
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
             // Leaving a note: its changes are saved right away.
@@ -440,6 +490,14 @@ final class RootViewController: UIViewController {
 
     private func closeTab(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
+        if selected == index, let editor, editor.isWriting {
+            let closing = tabNotes[index]
+            editor.whenPenUp { [weak self] in
+                guard let self, let i = self.tabNotes.firstIndex(where: { $0 === closing }) else { return }
+                self.closeTab(i)
+            }
+            return
+        }
         // The stroke just written is still being tested for a scratch-out: close the tab once
         // that is done (the main thread does not wait for it).
         if selected == index, let editor, editor.hasPendingLifts {
@@ -466,6 +524,10 @@ final class RootViewController: UIViewController {
 
     /// The tab bar: "ライブラリ", then one button per tab with a close button.
     private func refresh() {
+        if usesTabStrip {
+            tabStrip.setTabs(tabNotes.map(\.title), selected: selected)
+            return
+        }
         guard tabPanel != nil else { return }
         tabBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
         func button(_ title: String, selected: Bool, action: @escaping () -> Void) -> UIButton {
@@ -499,13 +561,10 @@ final class RootViewController: UIViewController {
             current.removeFromParent()
         }
         addChild(child)
-        child.view.frame = view.bounds
+        child.view.frame = content.bounds
         child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        if let tabPanel {
-            view.insertSubview(child.view, belowSubview: tabPanel)
-        } else {
-            view.addSubview(child.view)
-        }
+        content.addSubview(child.view)
+        if let tabPanel { view.bringSubviewToFront(tabPanel) }
         child.didMove(toParent: self)
         current = child
     }

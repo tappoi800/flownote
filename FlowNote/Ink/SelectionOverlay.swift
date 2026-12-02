@@ -1,13 +1,21 @@
 import UIKit
 
 /// Pen colours offered by the prototype UI.
+/// The pen colours, as Goodnotes' seven (measured on its screenshots, 0-255): red (193, 39, 27),
+/// blue (52, 120, 245), black (29, 27, 28), green (142, 195, 79), orange (232, 159, 67),
+/// purple (118, 42, 133), pink (222, 114, 172).
 enum InkColors {
     static let all: [(name: String, rgb: SIMD3<Float>, ui: UIColor)] = [
-        ("黒", SIMD3(0, 0, 0), .black),
-        ("青", SIMD3(0.05, 0.33, 0.85), UIColor(red: 0.05, green: 0.33, blue: 0.85, alpha: 1)),
-        ("赤", SIMD3(0.86, 0.12, 0.12), UIColor(red: 0.86, green: 0.12, blue: 0.12, alpha: 1)),
-        ("緑", SIMD3(0.08, 0.55, 0.25), UIColor(red: 0.08, green: 0.55, blue: 0.25, alpha: 1)),
+        color("赤", 193, 39, 27), color("青", 52, 120, 245), color("黒", 29, 27, 28), color("緑", 142, 195, 79),
+        color("オレンジ", 232, 159, 67), color("紫", 118, 42, 133), color("ピンク", 222, 114, 172),
     ]
+    /// The pen's colour at first: black.
+    static let defaultIndex = 2
+    static let red = 0
+
+    private static func color(_ name: String, _ r: Float, _ g: Float, _ b: Float) -> (name: String, rgb: SIMD3<Float>, ui: UIColor) {
+        (name, SIMD3(r / 255, g / 255, b / 255), UIColor(red: CGFloat(r / 255), green: CGFloat(g / 255), blue: CGFloat(b / 255), alpha: 1))
+    }
 }
 
 /// A view that lets touches through except on its visible controls.
