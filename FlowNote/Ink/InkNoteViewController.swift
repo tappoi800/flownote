@@ -319,6 +319,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var strokeStartTime: TimeInterval = 0
     /// Raw Pencil positions of the stroke being written (scribble detection uses these).
     private var liveRaw: [CGPoint] = []
+    /// The same with time and pressure, and the modeler's scale when the stroke began (cutting
+    /// the hook at the end models the stroke again from these).
+    private var liveSamples: [PenHookTrim.Sample] = []
+    private var liveUnitsPerPoint: CGFloat = 1
+    // Hooks: the flick at the end (and start) of a stroke. 0 = off, strokes exactly as before.
+    private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
+    /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
+    private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
+    /// Longest part cut, points on screen (at strength 0.5).
+    private let hookLengthSlider = TuningSlider(title: "ヒゲの長さ", range: 1...20, value: 6, format: "%.0f", identifier: "hookLength")
+    /// Smallest turn that is a hook (at strength 0.5).
+    private let hookAngleSlider = TuningSlider(title: "ヒゲの角度", range: 10...120, value: 45, format: "%.0f°", identifier: "hookAngle")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
@@ -592,7 +604,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             searchPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             searchPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
         ])
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
@@ -1318,6 +1330,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             strokeStartTime = first.time
             lastSampleTime = first.time
             liveRaw = [first.location]
+            liveSamples = [PenHookTrim.Sample(point: first.location, time: first.time, force: first.force)]
+            liveUnitsPerPoint = 1 / zoom
             inkView.live = stroke
             stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / zoom)
             refreshLive(stroke, from: 0)
@@ -1333,6 +1347,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             for sample in samples {
                 stroke.points += modeler.move(to: sample.location, time: sample.time)
                 liveRaw.append(sample.location)
+                liveSamples.append(PenHookTrim.Sample(point: sample.location, time: sample.time, force: sample.force))
             }
             refreshLive(stroke, from: start)
             // Holding the Pencil still turns the stroke into a shape.
@@ -1381,9 +1396,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 inkView.setNeedsDisplay()
                 return
             }
+            // The hook at the end (and start), cut here, before the stroke becomes ink: the same
+            // hand-over replaces the live stroke with the stroke without it.
+            let replaced = trimHooks(stroke, up: last)
             pushUndo(inkView.strokes)
             inkView.strokes.append(stroke)
-            inkView.invalidate(dirty, width: stroke.width)
+            inkView.invalidate(replaced.isEmpty ? dirty : dirty + replaced + stroke.points, width: stroke.width)
         case .cancel:
             holdTimer?.invalidate()
             shapeEdit = nil
@@ -1396,6 +1414,41 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
         }
     }
+
+    private var hookSettings: PenHookTrim.Settings {
+        PenHookTrim.Settings(strength: CGFloat(hookStrengthSlider.value), forceRatio: CGFloat(hookForceSlider.value),
+                             maxLength: CGFloat(hookLengthSlider.value) * liveUnitsPerPoint,
+                             minAngle: CGFloat(hookAngleSlider.value) * .pi / 180)
+    }
+
+    /// Cuts the hook at the end and start of `stroke` (see `PenHookTrim`): models the stroke
+    /// again from the samples kept, which gives exactly the points it had up to there. Returns
+    /// the points it had (to redraw), or nothing when nothing was cut (the stroke is untouched).
+    private func trimHooks(_ stroke: InkStroke, up last: PencilStrokeRecognizer.Sample) -> [CGPoint] {
+        let settings = hookSettings
+        guard settings.strength > 0 else { return [] }
+        let samples = liveSamples + [PenHookTrim.Sample(point: last.location, time: last.time, force: last.force)]
+        let keep = PenHookTrim.kept(samples, settings)
+        guard keep != samples.indices, keep.count >= 2 else { return [] }
+        let kept = samples[keep]
+        guard let first = kept.first, let end = kept.last else { return [] }
+        var points = modeler.begin(at: first.point, time: first.time, unitsPerPoint: liveUnitsPerPoint)
+        for sample in kept.dropFirst().dropLast() { points += modeler.move(to: sample.point, time: sample.time) }
+        points += modeler.end(at: end.point, time: end.time)
+        if points.isEmpty { points = [end.point] }
+        let old = stroke.points
+        stroke.points = points
+        hookLog.append(["cutStart": keep.lowerBound, "cutEnd": samples.count - keep.upperBound, "samples": samples.count])
+        if hookLog.count > 100 { hookLog.removeFirst() }
+        return old
+    }
+
+    /// Tests: the hook strength, and what was cut.
+    func setHookTrimForTesting(strength: Float) { hookStrengthSlider.slider.value = strength }
+    private(set) var hookLog: [[String: Int]] = []
+    var committedPointsForTesting: [[CGPoint]] { inkView.strokes.map(\.points) }
+    var predictionForTesting: [CGPoint] { inkView.prediction }
+    var zoomScaleForTesting: CGFloat { scrollView.zoomScale }
 
     private func scribbleTargets(_ stroke: InkStroke, raw: [CGPoint], duration: TimeInterval, step: CGFloat) -> [InkStroke]? {
         InkGeometry.scribbleTargets(stroke, raw: raw, others: inkView.strokes,

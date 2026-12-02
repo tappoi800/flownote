@@ -8,6 +8,8 @@ final class PencilStrokeRecognizer: UIGestureRecognizer {
     struct Sample {
         let location: CGPoint
         let time: TimeInterval
+        /// Pressure, 0...1 (1 when unknown). Used only to tell a hook at the end from the stroke.
+        var force: CGFloat = 1
     }
 
     /// Called with the samples of each touch event, in the coordinate space of `coordinateView`.
@@ -24,7 +26,8 @@ final class PencilStrokeRecognizer: UIGestureRecognizer {
     }
 
     private func sample(_ touch: UITouch) -> Sample {
-        Sample(location: touch.preciseLocation(in: coordinateView), time: touch.timestamp)
+        let force = touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 1
+        return Sample(location: touch.preciseLocation(in: coordinateView), time: touch.timestamp, force: force)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
