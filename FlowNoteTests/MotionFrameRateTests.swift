@@ -20,7 +20,7 @@ final class MotionFrameRateTests: XCTestCase {
         while time <= history.last!.time + frame {
             // The render thread keeps the last 8 positions it was handed.
             let known = Array(history.filter { $0.time <= time }.suffix(8))
-            if let t = NoteRenderer.position(known, at: time, frame: frame) { ys.append(t.origin.y) }
+            if let t = RenderCore.position(known, at: time, frame: frame) { ys.append(t.origin.y) }
             time += frame
         }
         return ys
@@ -38,7 +38,7 @@ final class MotionFrameRateTests: XCTestCase {
     }
 
     func testPositionsAt120HzAreOneFrameBehindAsBefore() {
-        XCTAssertEqual(NoteRenderer.delay(samples(every: 1.0 / 120, count: 8).map(\.time), frame: 1.0 / 120), 1.0 / 120, accuracy: 1e-6)
+        XCTAssertEqual(RenderCore.delay(samples(every: 1.0 / 120, count: 8).map(\.time), frame: 1.0 / 120), 1.0 / 120, accuracy: 1e-6)
         let ys = drawn(samples(every: 1.0 / 120, count: 16))
         for (a, b) in zip(ys, ys.dropFirst()) { XCTAssertGreaterThan(b, a) }
     }
@@ -48,8 +48,8 @@ final class MotionFrameRateTests: XCTestCase {
         var history = samples(every: 1.0 / 120, count: 3)
         history.append(TransformSample(time: history.last!.time + 1, transform: CanvasTransform(origin: CGPoint(x: 0, y: 100), scale: 1)))
         history.append(TransformSample(time: history.last!.time + 1.0 / 120, transform: CanvasTransform(origin: CGPoint(x: 0, y: 104), scale: 1)))
-        XCTAssertEqual(NoteRenderer.delay(history.map(\.time), frame: 1.0 / 120), 1.0 / 120, accuracy: 1e-6)
-        XCTAssertLessThanOrEqual(NoteRenderer.delay(samples(every: 1.0 / 20, count: 6).map(\.time), frame: 1.0 / 120), 1.0 / 30)
+        XCTAssertEqual(RenderCore.delay(history.map(\.time), frame: 1.0 / 120), 1.0 / 120, accuracy: 1e-6)
+        XCTAssertLessThanOrEqual(RenderCore.delay(samples(every: 1.0 / 20, count: 6).map(\.time), frame: 1.0 / 120), 1.0 / 30)
     }
 
     func testBothDisplayLinksAreHeldAt120WhileMoving() {
