@@ -26,6 +26,8 @@ extension Notification.Name {
     /// Posted before notes are saved right away (background, switching notes): editors hand
     /// their unfinished changes to their notes.
     static let flowNoteFlushEdits = Notification.Name("FlowNoteFlushEdits")
+    /// How pages are laid out changed (equal widths, the gap between pages): editors lay out again.
+    static let flowNotePageLayoutChanged = Notification.Name("FlowNotePageLayoutChanged")
 }
 
 /// One open note, shared by every tab and window that shows it (`NoteLibrary` hands out a

@@ -810,6 +810,21 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
 
+        // Ink shows only on its page: the desk is drawn again over everything outside the pages
+        // (the gaps between them, the sides of narrower pages).
+        let outside = layout.outsidePages(in: visible.insetBy(dx: -2, dy: -2))
+        if !outside.isEmpty {
+            encoder.setRenderPipelineState(resources.solid)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+            var desk = Self.deskColor
+            encoder.setFragmentBytes(&desk, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            for rect in outside {
+                var vertices = quad(rect)
+                encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+
         encoder.endEncoding()
         if RenderLog.shared.isEnabled {
             commands.addCompletedHandler { buffer in

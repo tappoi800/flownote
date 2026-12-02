@@ -5,7 +5,11 @@ final class TuningSlider: UIStackView {
     let slider = UISlider()
     private let valueLabel = UILabel()
     private let format: String
+    private var identifier = ""
     var onChange: ((Float) -> Void)?
+
+    /// Where a tuning value is kept (UserDefaults).
+    static func key(_ identifier: String) -> String { "FlowNoteTuning." + identifier }
 
     var value: Float { slider.value }
 
@@ -22,6 +26,11 @@ final class TuningSlider: UIStackView {
         slider.minimumValue = range.lowerBound
         slider.maximumValue = range.upperBound
         slider.value = value
+        // Remembered across launches (what the person set last).
+        if let saved = UserDefaults.standard.object(forKey: Self.key(identifier)) as? Float, range.contains(saved) {
+            slider.value = saved
+        }
+        self.identifier = identifier
         slider.widthAnchor.constraint(equalToConstant: 170).isActive = true
         slider.accessibilityIdentifier = identifier
         slider.addTarget(self, action: #selector(changed), for: .valueChanged)
@@ -36,6 +45,7 @@ final class TuningSlider: UIStackView {
 
     @objc private func changed() {
         updateLabel()
+        UserDefaults.standard.set(slider.value, forKey: Self.key(identifier))
         onChange?(slider.value)
     }
 
@@ -55,7 +65,11 @@ final class TuningToggle: UIStackView {
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         titleLabel.widthAnchor.constraint(equalToConstant: 96).isActive = true
-        toggle.isOn = isOn
+        toggle.isOn = UserDefaults.standard.object(forKey: TuningSlider.key(identifier)) as? Bool ?? isOn
+        let key = TuningSlider.key(identifier)
+        toggle.addAction(UIAction { action in
+            UserDefaults.standard.set((action.sender as? UISwitch)?.isOn ?? isOn, forKey: key)
+        }, for: .valueChanged)
         toggle.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
         toggle.accessibilityIdentifier = identifier
         [titleLabel, toggle].forEach(addArrangedSubview)
