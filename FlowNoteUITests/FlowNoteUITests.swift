@@ -28,13 +28,14 @@ final class FlowNoteUITests: XCTestCase {
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
         }
-        point(0.20, 0.55).press(forDuration: 0.2, thenDragTo: point(0.75, 0.60), withVelocity: 400, thenHoldForDuration: 0.2)
+        // High on the page: the tuning panels cover the lower left and right of the screen.
+        point(0.20, 0.36).press(forDuration: 0.2, thenDragTo: point(0.75, 0.41), withVelocity: 400, thenHoldForDuration: 0.2)
         sleep(2)
         screenshot("ink-after")
 
         // Eraser: drag across the middle of the stroke.
         app.segmentedControls["toolSwitch"].buttons["消しゴム"].tap()
-        point(0.47, 0.50).press(forDuration: 0.2, thenDragTo: point(0.49, 0.65), withVelocity: 300, thenHoldForDuration: 0.2)
+        point(0.47, 0.31).press(forDuration: 0.2, thenDragTo: point(0.49, 0.46), withVelocity: 300, thenHoldForDuration: 0.2)
         sleep(2)
         screenshot("ink-erased")
 

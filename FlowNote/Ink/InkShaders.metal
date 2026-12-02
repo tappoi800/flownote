@@ -117,3 +117,13 @@ fragment float4 solid_fragment(QuadOut in [[stage_in]],
                                constant float4 &color [[buffer(0)]]) {
     return color;
 }
+
+// A page's shadow: the blurred square's coverage (PageShadow) as black at `opacity`, blended
+// over what is drawn (source over).
+fragment float4 shadow_fragment(QuadOut in [[stage_in]],
+                                texture2d<float> shadow [[texture(0)]],
+                                sampler smp [[sampler(0)]],
+                                constant float &opacity [[buffer(0)]]) {
+    float a = shadow.sample(smp, in.uv).r * opacity;
+    return float4(0.0, 0.0, 0.0, a);
+}
