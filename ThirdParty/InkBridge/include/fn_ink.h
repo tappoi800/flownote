@@ -43,6 +43,11 @@ int fn_ink_update(FNInkModeler *modeler, FNInkPhase phase, float x, float y, dou
 /// Not final: show it only until the next update. Returns the count, or -1 on error.
 int fn_ink_predict(FNInkModeler *modeler, FNInkPoint *out, int capacity);
 
+/// Saves the modeler's state; `fn_ink_restore` goes back to it, dropping the input fed since
+/// (used to end a stroke before a hook written at its end, without modeling it again).
+void fn_ink_save(FNInkModeler *modeler);
+void fn_ink_restore(FNInkModeler *modeler);
+
 #ifdef __cplusplus
 }
 #endif

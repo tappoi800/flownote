@@ -212,6 +212,7 @@ final class NoteStorageTests: XCTestCase {
             editor.handle(.move, [.init(location: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), time: 1 + Double(i) / 240)])
         }
         editor.handle(.up, [.init(location: b, time: 1.2)])
+        editor.finishLiftsForTesting()  // the scratch-out test of the stroke (off the main thread)
         editor.syncToNote()
     }
 
