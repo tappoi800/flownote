@@ -11,6 +11,8 @@ final class InkStroke {
     var width: CGFloat
     /// Linear RGB 0...1.
     var color: SIMD3<Float>
+    /// While being written: shown only inside this rectangle (its page), canvas units.
+    var clip: CGRect?
     private var cachedBounds: CGRect?
 
     init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
