@@ -430,7 +430,7 @@ jobs:
           def dark(path):
               im = Image.open(path).convert("L")
               w, h = im.size
-              region = im.crop((0, int(h * 0.50), w, int(h * 0.65)))  # where the stroke is drawn
+              region = im.crop((0, int(h * 0.31), w, int(h * 0.46)))  # where the stroke is drawn (above the tuning panels)
               return sum(region.histogram()[:80])
           before, after = dark("shots/ui/ink-before.png"), dark("shots/ui/ink-after.png")
           erased, undone = dark("shots/ui/ink-erased.png"), dark("shots/ui/ink-undone.png")
