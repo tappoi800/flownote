@@ -528,6 +528,22 @@ jobs:
           PY
 
       # iPhone: the same app, viewing only. The library and a note, on an iPhone simulator.
+      - name: "Motion: how often the screen moved (real fling, rubber band, zoom)"
+        if: always()
+        run: |
+          # The UI test moved the note with real finger motions, with the frame log on. The log
+          # counts, for each kind of motion, the gaps between frames where the screen moved
+          # (in 120 Hz frames) and how often a new position reached the render thread.
+          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
+          LOG="$DATA/Library/Application Support/FlowNote-frame-log.txt"
+          mkdir -p shots
+          if [ -f "$LOG" ]; then
+            cp "$LOG" shots/frame-log.txt
+            grep -E "^=== 動き|^動きの間隔|1コマ" "$LOG" | grep -E "^=== 動き|^動きの間隔" | sed 's/^/MOTION /' || true
+          else
+            echo "MOTION: no frame log"
+          fi
+
       - name: "iPhone: viewing only"
         run: |
           set -eu
