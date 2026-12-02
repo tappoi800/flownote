@@ -362,6 +362,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The gap between pages, in page units (1000 = page width); Goodnotes leaves about 11.
     private let pageGapSlider = TuningSlider(title: "ページの間隔", range: 0...40, value: Float(PDFLayout.defaultGap), format: "%.0f",
                                              identifier: "pageGap")
+    /// The pages' shadow (screen points; defaults measured on Goodnotes screenshots).
+    private let shadowOpacitySlider = TuningSlider(title: "影の濃さ", range: 0...0.6, value: Float(PageShadow.Settings.goodnotes.opacity),
+                                                   format: "%.2f", identifier: "shadowOpacity")
+    private let shadowBlurSlider = TuningSlider(title: "影のぼかし", range: 0.5...8, value: Float(PageShadow.Settings.goodnotes.sigma),
+                                                format: "%.1f", identifier: "shadowBlur")
+    private let shadowOffsetSlider = TuningSlider(title: "影のずれ", range: 0...6, value: Float(PageShadow.Settings.goodnotes.offset),
+                                                  format: "%.2f", identifier: "shadowOffset")
+    private var shadowSettings: PageShadow.Settings {
+        PageShadow.Settings(opacity: CGFloat(shadowOpacitySlider.value), sigma: CGFloat(shadowBlurSlider.value),
+                            offset: CGFloat(shadowOffsetSlider.value))
+    }
     private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
     /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
     private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
@@ -428,6 +439,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.alwaysBounceVertical = true
         scrollView.bouncesZoom = true
+        // Zoomed in, the sides stop dead (no rubber band sideways); top and bottom still bounce.
+        if #available(iOS 17.4, *) {
+            scrollView.bouncesHorizontally = false
+        }
         scrollView.backgroundColor = .clear
         view.addSubview(scrollView)
         scrollView.addSubview(contentView)
@@ -702,7 +717,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             searchPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
         ])
         pageGapSlider.onChange = { [weak self] _ in self?.scheduleRelayoutForGap() }
-        let tuning = makePanel([widthSlider, pageGapSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        for slider in [shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider] {
+            slider.onChange = { [weak self] _ in
+                guard let self else { return }
+                self.renderer.setShadow(self.shadowSettings)
+            }
+        }
+        renderer.setShadow(shadowSettings)
+        let tuning = makePanel([widthSlider, pageGapSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
@@ -1352,6 +1374,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // (Before iOS 17.4, no sideways rubber band: held at the side.)
+        if #unavailable(iOS 17.4), !scrollView.isZooming {
+            let minX = -scrollView.contentInset.left
+            let maxX = max(scrollView.contentSize.width - scrollView.bounds.width + scrollView.contentInset.right, minX)
+            let x = min(max(scrollView.contentOffset.x, minX), maxX)
+            if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
+        }
         guard scrollView.isDragging, !viewingOnly else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
         setPullArmed(beyond > CGFloat(pullSlider.value))

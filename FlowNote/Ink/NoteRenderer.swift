@@ -115,6 +115,8 @@ struct RenderState {
     var samples: [TransformSample] = []
     var viewSize = CGSize.zero
     var screenScale: CGFloat = 2
+    /// The pages' shadow (see `PageShadow`).
+    var shadow = PageShadow.Settings.goodnotes
     var commands: [RenderCommand] = []
 }
 
@@ -232,6 +234,13 @@ final class NoteRenderer {
         setNeedsRender()
     }
 
+    /// The pages' shadow changed (tuning panel).
+    func setShadow(_ shadow: PageShadow.Settings) {
+        guard out.shadow != shadow else { return }
+        out.shadow = shadow
+        setNeedsRender()
+    }
+
     func setViewSize(_ size: CGSize, scale: CGFloat) {
         guard out.viewSize != size || out.screenScale != scale else { return }
         out.viewSize = size
@@ -325,6 +334,7 @@ final class NoteRenderer {
         Self.publishedForTesting?(shared.state)
         shared.state.selection = out.selection
         shared.state.viewSize = out.viewSize
+        shared.state.shadow = out.shadow
         shared.state.screenScale = out.screenScale
         shared.state.editedStrokes.formUnion(newEdited)
         shared.state.fullRebuild = shared.state.fullRebuild || newFullRebuild
@@ -453,7 +463,8 @@ final class RenderLog {
 /// Everything that runs on the render thread: takes the hand-over, keeps the strokes in a GPU
 /// buffer and the PDF tiles, and draws one frame per display frame, within its deadline.
 final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
-    static let deskColor = SIMD4<Float>(0.898, 0.898, 0.918, 1)
+    /// The desk around the pages: Goodnotes' light grey (245).
+    static let deskColor = SIMD4<Float>(0.961, 0.961, 0.961, 1)
 
     private let layer: CAMetalLayer
     private let device: MTLDevice
@@ -746,6 +757,29 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             ]
         }
 
+        // The pages' shadows on the desk (pieces of one blurred square; see `PageShadow`).
+        let shadow = state.shadow
+        let unitsPerPoint = 1 / max(transform.scale, 0.0001)
+        func drawShadows(near area: CGRect) {
+            guard shadow.opacity > 0 else { return }
+            let reach = (PageShadow.reach * shadow.sigma + shadow.offset) * unitsPerPoint
+            encoder.setRenderPipelineState(resources.shadow)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+            encoder.setFragmentSamplerState(resources.sampler, index: 0)
+            encoder.setFragmentTexture(resources.shadowTexture, index: 0)
+            var opacity = Float(shadow.opacity)
+            encoder.setFragmentBytes(&opacity, length: MemoryLayout<Float>.stride, index: 0)
+            for page in layout.pages where page.frame.insetBy(dx: -reach, dy: -reach).intersects(area) {
+                for piece in PageShadow.pieces(of: page.frame, settings: shadow, unitsPerPoint: unitsPerPoint)
+                where piece.rect.intersects(area) {
+                    var vertices = quad(piece.rect, uv: piece.uv)
+                    encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
+                    encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                }
+            }
+        }
+        drawShadows(near: visible)
+
         // Pages: white paper, then the PDF tiles.
         encoder.setRenderPipelineState(resources.solid)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
@@ -823,6 +857,20 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
+            // The shadows again, only there (the desk drawn over the ink covered them).
+            let width = texture.width, height = texture.height
+            for rect in outside {
+                let x0 = Int((rect.minX * pixelsPerUnit + transform.origin.x * drawableScale).rounded(.down))
+                let y0 = Int((rect.minY * pixelsPerUnit + transform.origin.y * drawableScale).rounded(.down))
+                let x1 = Int((rect.maxX * pixelsPerUnit + transform.origin.x * drawableScale).rounded(.up))
+                let y1 = Int((rect.maxY * pixelsPerUnit + transform.origin.y * drawableScale).rounded(.up))
+                let cx0 = max(0, min(width, x0)), cy0 = max(0, min(height, y0))
+                let cx1 = max(cx0, min(width, x1)), cy1 = max(cy0, min(height, y1))
+                guard cx1 > cx0, cy1 > cy0 else { continue }
+                encoder.setScissorRect(MTLScissorRect(x: cx0, y: cy0, width: cx1 - cx0, height: cy1 - cy0))
+                drawShadows(near: rect)
+            }
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: height))
         }
 
         encoder.endEncoding()
@@ -848,6 +896,9 @@ final class RendererResources {
     let ink: MTLRenderPipelineState
     let tile: MTLRenderPipelineState
     let solid: MTLRenderPipelineState
+    let shadow: MTLRenderPipelineState
+    /// The blurred square every page's shadow is cut from (made once; see `PageShadow`).
+    let shadowTexture: MTLTexture
     let sampler: MTLSamplerState
 
     private static let lock = NSLock()
@@ -889,7 +940,15 @@ final class RendererResources {
                   c.alphaBlendOperation = .min
               }),
               let tile = pipeline("quad_vertex", "tile_fragment", configure: { _ in }),
-              let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in })
+              let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in }),
+              let shadow = pipeline("quad_vertex", "shadow_fragment", configure: { c in
+                  c.isBlendingEnabled = true
+                  c.sourceRGBBlendFactor = .sourceAlpha
+                  c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                  c.sourceAlphaBlendFactor = .zero
+                  c.destinationAlphaBlendFactor = .one
+              }),
+              let shadowTexture = PageShadow.makeTexture(device)
         else { return nil }
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
@@ -902,6 +961,8 @@ final class RendererResources {
         self.ink = ink
         self.tile = tile
         self.solid = solid
+        self.shadow = shadow
+        self.shadowTexture = shadowTexture
         self.sampler = sampler
     }
 }
