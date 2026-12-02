@@ -204,20 +204,23 @@ extension RootViewController {
                         scroller.start()
                     } else if actions[i] == "write" {
                         // Writing for 1.2 s: short wavy strokes left to right, line by line, two
-                        // pen samples a frame (as the Pencil delivers them).
+                        // pen samples a frame (as the Pencil delivers them), with pressure; each
+                        // ends in a hook (a flick as the pen lifts), cut when the pen lifts.
                         var frame = 0
                         let origin = CGPoint(x: editor.view.bounds.midX - 300, y: editor.view.bounds.midY - 200)
                         let writer = DisplayLinkLoop { done in
                             let stroke = frame / 18, inStroke = frame % 18
                             let base = CGPoint(x: origin.x + CGFloat(stroke % 4) * 150, y: origin.y + CGFloat(stroke / 4) * 60)
-                            func point(_ t: CGFloat) -> PencilStrokeRecognizer.Sample {
+                            func point(_ t: CGFloat, force: CGFloat = 0.5) -> PencilStrokeRecognizer.Sample {
                                 .init(location: CGPoint(x: base.x + t * 6, y: base.y + sin(t * 0.7) * 14),
-                                      time: CACurrentMediaTime())
+                                      time: CACurrentMediaTime(), force: force)
                             }
                             let t = CGFloat(inStroke * 2)
                             if inStroke == 0 { editor.handle(.down, [point(0)]) }
                             if inStroke == 17 {
-                                editor.handle(.up, [point(t)])
+                                let end = point(t).location
+                                editor.handle(.move, [.init(location: CGPoint(x: end.x + 0.5, y: end.y + 1.5), time: CACurrentMediaTime(), force: 0.03)])
+                                editor.handle(.up, [.init(location: CGPoint(x: end.x - 1.5, y: end.y + 3.5), time: CACurrentMediaTime() + 0.001, force: 0)])
                             } else {
                                 editor.handle(.move, [point(t + 1), point(t + 2)])
                             }
