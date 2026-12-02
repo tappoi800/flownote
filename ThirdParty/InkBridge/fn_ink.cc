@@ -72,6 +72,10 @@ int fn_ink_update(FNInkModeler *modeler, FNInkPhase phase, float x, float y, dou
     return Copy(modeler->results, out, capacity);
 }
 
+void fn_ink_save(FNInkModeler *modeler) { modeler->modeler.Save(); }
+
+void fn_ink_restore(FNInkModeler *modeler) { modeler->modeler.Restore(); }
+
 int fn_ink_predict(FNInkModeler *modeler, FNInkPoint *out, int capacity) {
     modeler->results.clear();
     if (!modeler->modeler.Predict(modeler->results).ok()) return -1;
