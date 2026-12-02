@@ -319,6 +319,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var strokeStartTime: TimeInterval = 0
     /// Raw Pencil positions of the stroke being written (scribble detection uses these).
     private var liveRaw: [CGPoint] = []
+    /// The same with time and pressure, and the modeler's scale when the stroke began (cutting
+    /// the hook at the end models the stroke again from these).
+    private var liveUnitsPerPoint: CGFloat = 1
+    /// Hooks of the stroke being written (nil when off): its samples with pressure, how many
+    /// were cut at its start, and the modeler state saved before the last sample with pressure.
+    private var hookTracker: PenHookTrim.Tracker?
+    private var hookStart = 0
+    private var headDecided = true
+    private var savedIndex: Int?
+    private var savedPointCount = 0
+    // Hooks: the flick at the end (and start) of a stroke. 0 = off, strokes exactly as before.
+    private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
+    /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
+    private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
+    /// Longest part cut, points on screen (at strength 0.5).
+    private let hookLengthSlider = TuningSlider(title: "ヒゲの長さ", range: 1...20, value: 6, format: "%.0f", identifier: "hookLength")
+    /// Smallest turn that is a hook (at strength 0.5).
+    private let hookAngleSlider = TuningSlider(title: "ヒゲの角度", range: 10...120, value: 45, format: "%.0f°", identifier: "hookAngle")
     private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
@@ -592,7 +610,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             searchPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             searchPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
         ])
-        let tuning = makePanel([widthSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
@@ -671,6 +689,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             cancelSelection()
             return
         }
+        // A scratch-out test still running for the stroke just written: undo once it is done
+        // (it may erase strokes, in the same undo step as the stroke).
+        guard pendingLifts == 0 else { return whenLiftsDone { [weak self] in self?.undo() } }
         guard inkView.live == nil, eraserSnapshot == nil else { return }
         syncToNote()
         note.undo()
@@ -678,6 +699,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     @objc func redo() {
         if selection != nil { commitSelection() }
+        guard pendingLifts == 0 else { return whenLiftsDone { [weak self] in self?.redo() } }
         guard inkView.live == nil, eraserSnapshot == nil else { return }
         syncToNote()
         note.redo()
@@ -783,8 +805,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard !syncScheduled else { return }
         syncScheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.syncScheduled = false
-            self?.syncToNote()
+            guard let self else { return }
+            self.syncScheduled = false
+            // A stroke still being worked out: it schedules the sync itself when done.
+            guard self.pendingLifts == 0 else { return }
+            self.syncToNote()
         }
     }
 
@@ -1273,7 +1298,26 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         lastPencilInput = CACurrentMediaTime()
-        inkView.batch { handleInput(phase, samples) }
+        let start = CACurrentMediaTime()
+        var handled: CFTimeInterval = 0
+        inkView.batch {
+            handleInput(phase, samples)
+            handled = CACurrentMediaTime()
+        }
+        if phase == .up {
+            let end = CACurrentMediaTime()
+            liftTimings["input"] = (handled - start) * 1000
+            liftTimings["handOver"] = (end - handled) * 1000
+            liftTimings["total"] = (end - start) * 1000
+        }
+    }
+
+    /// Tests: how long lifting the pen took on the main thread, by part (ms).
+    private(set) var liftTimings: [String: Double] = [:]
+    private func markLift(_ name: String, since start: CFTimeInterval) -> CFTimeInterval {
+        let now = CACurrentMediaTime()
+        liftTimings[name] = (now - start) * 1000
+        return now
     }
 
     private func handleInput(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
@@ -1318,6 +1362,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             strokeStartTime = first.time
             lastSampleTime = first.time
             liveRaw = [first.location]
+            liveUnitsPerPoint = 1 / zoom
+            let hooks = hookSettings
+            hookTracker = hooks.strength > 0 ? PenHookTrim.Tracker(hooks) : nil
+            hookTracker?.add(PenHookTrim.Sample(point: first.location, time: first.time, force: first.force))
+            hookStart = 0
+            headDecided = hookTracker == nil
+            savedIndex = nil
             inkView.live = stroke
             stroke.points += modeler.begin(at: first.location, time: first.time, unitsPerPoint: 1 / zoom)
             refreshLive(stroke, from: 0)
@@ -1331,8 +1382,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
             let start = max(stroke.points.count - 1, 0)
             for sample in samples {
-                stroke.points += modeler.move(to: sample.location, time: sample.time)
+                feed(sample, into: stroke)
                 liveRaw.append(sample.location)
+            }
+            // A hook at the start: told once the stroke has gone far enough, then cut at once.
+            if !headDecided, let cut = hookTracker?.headCut(final: false) {
+                headDecided = true
+                if cut > 0, let count = hookTracker?.samples.count { cutHead(cut, upTo: count, stroke) }
             }
             refreshLive(stroke, from: start)
             // Holding the Pencil still turns the stroke into a shape.
@@ -1361,29 +1417,30 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 shapeLog.append(["case": shapeLogCase, "event": "committed"].merging(edit.current.summary) { $1 })
                 return
             }
-            let start = max(stroke.points.count - 1, 0)
-            stroke.points += modeler.end(at: last.location, time: last.time)
+            var mark = CACurrentMediaTime()
+            let previous = stroke.points
+            var from = max(stroke.points.count - 1, 0)
+            // The stroke ends here, without a hook at either end (see `endStroke`).
+            from = min(from, endStroke(stroke, up: last))
+            mark = markLift("modelerEnd", since: mark)
             if stroke.points.isEmpty { stroke.points = [last.location] }
-            let dirty = Array(stroke.points[min(start, stroke.points.count - 1)...]) + inkView.prediction
+            let dirty = Array(previous.isEmpty ? [] : previous[min(from, previous.count - 1)...])
+                + Array(stroke.points[min(from, stroke.points.count - 1)...]) + inkView.prediction
             inkView.prediction = []
             inkView.live = nil
-            let step = 2 * canvasUnitsPerPageUnit
-            // Scribble-erase (pen only): erase the strokes the scratch-out paints over; the
-            // scribble itself is not kept. A scribble that would erase nothing (it only painted a
-            // small part of a long line, say) stays on the page as ordinary ink.
-            if tool == .pen,
-               let targets = scribbleTargets(stroke, raw: liveRaw + [last.location], duration: last.time - strokeStartTime, step: step),
-               !targets.isEmpty {
-                pushUndo(inkView.strokes)
-                let ids = Set(targets.map(ObjectIdentifier.init))
-                inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
-                inkView.retire(stroke)  // the scribble itself is not kept
-                inkView.setNeedsDisplay()
-                return
-            }
-            pushUndo(inkView.strokes)
+            // The stroke becomes ink in this same hand-over. Whether it was a scratch-out (and
+            // what it erases) is worked out off the main thread; the result is applied in one
+            // hand-over (`applyFinishedLifts`), and only then is the note told (one undo step for
+            // the stroke and what it did).
             inkView.strokes.append(stroke)
             inkView.invalidate(dirty, width: stroke.width)
+            mark = markLift("commit", since: mark)
+            if tool == .pen {
+                startLiftJob(stroke, up: last)
+            } else {
+                pushUndo(inkView.strokes)
+            }
+            _ = markLift("handOff", since: mark)
         case .cancel:
             holdTimer?.invalidate()
             shapeEdit = nil
@@ -1396,6 +1453,222 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
         }
     }
+
+    private var hookSettings: PenHookTrim.Settings {
+        PenHookTrim.Settings(strength: CGFloat(hookStrengthSlider.value), forceRatio: CGFloat(hookForceSlider.value),
+                             maxLength: CGFloat(hookLengthSlider.value) * liveUnitsPerPoint,
+                             minAngle: CGFloat(hookAngleSlider.value) * .pi / 180)
+    }
+
+    // MARK: - Hooks (cut on the main thread, at once)
+
+    /// Feeds one sample of the stroke being written. Before a sample with pressure (one a hook
+    /// at the end would be cut after) the modeler's state is saved, so lifting can go back to it.
+    private func feed(_ sample: PencilStrokeRecognizer.Sample, into stroke: InkStroke) {
+        if hookTracker != nil {
+            let index = hookTracker?.samples.count ?? 0
+            let strong = hookTracker?.add(PenHookTrim.Sample(point: sample.location, time: sample.time, force: sample.force)) ?? false
+            if strong, index >= hookStart + 1 { saveModeler(at: index, stroke) }
+        }
+        stroke.points += modeler.move(to: sample.location, time: sample.time)
+    }
+
+    private func saveModeler(at index: Int, _ stroke: InkStroke) {
+        modeler.save()
+        savedIndex = index
+        savedPointCount = stroke.points.count
+    }
+
+    /// The hook at the start: the stroke modeled again from sample `p` (a few dozen samples at
+    /// most: it is told within the stroke's first stretch).
+    private func cutHead(_ p: Int, upTo end: Int, _ stroke: InkStroke) {
+        guard let tracker = hookTracker, p < end else { return }
+        let samples = tracker.samples
+        let old = stroke.points
+        savedIndex = nil
+        stroke.points = modeler.begin(at: samples[p].point, time: samples[p].time, unitsPerPoint: liveUnitsPerPoint)
+        for i in (p + 1)..<end {
+            if tracker.strong[i] { saveModeler(at: i, stroke) }
+            stroke.points += modeler.move(to: samples[i].point, time: samples[i].time)
+        }
+        hookStart = p
+        inkView.invalidate(old + stroke.points, width: stroke.width)
+    }
+
+    /// Ends the stroke at the lifted sample, or, when its end is a hook, at the sample before
+    /// the hook: back to the modeler's state saved just before that sample, which is then fed
+    /// as the end (exactly the points the stroke would have had ending there). Returns the
+    /// first point index that changed.
+    private func endStroke(_ stroke: InkStroke, up last: PencilStrokeRecognizer.Sample) -> Int {
+        let unchanged = max(stroke.points.count - 1, 0)
+        guard hookTracker != nil else {
+            stroke.points += modeler.end(at: last.location, time: last.time)
+            return unchanged
+        }
+        hookTracker?.add(PenHookTrim.Sample(point: last.location, time: last.time, force: last.force))
+        let count = hookTracker?.samples.count ?? 0
+        var changedFrom = unchanged
+        if !headDecided {
+            headDecided = true
+            if let cut = hookTracker?.headCut(final: true), cut > 0 {
+                cutHead(cut, upTo: count - 1, stroke)
+                changedFrom = 0
+            }
+        }
+        let cut = hookTracker?.tailCut(start: hookStart) ?? 0
+        let k = count - 1 - cut
+        if cut > 0, savedIndex == k, modeler.canRestore, let samples = hookTracker?.samples {
+            modeler.restore()
+            stroke.points = Array(stroke.points[..<min(savedPointCount, stroke.points.count)])
+            changedFrom = min(changedFrom, max(stroke.points.count - 1, 0))
+            stroke.points += modeler.end(at: samples[k].point, time: samples[k].time)
+        } else {
+            stroke.points += modeler.end(at: last.location, time: last.time)
+        }
+        if hookStart > 0 || (cut > 0 && savedIndex == k) {
+            hookLog.append(["cutStart": hookStart, "cutEnd": savedIndex == k ? cut : 0, "samples": count])
+            if hookLog.count > 100 { hookLog.removeFirst() }
+        }
+        hookTracker = nil
+        return changedFrom
+    }
+
+    // MARK: - Lifting the pen: the scratch-out test off the main thread
+
+    /// What the background needs to decide about a stroke just written: copies only (nothing
+    /// here is read on the main thread meanwhile), plus the objects to act on when it is back.
+    private struct LiftJob {
+        let stroke: InkStroke                   // main thread only
+        let points: [CGPoint]
+        let width: CGFloat
+        let color: SIMD3<Float>
+        let raw: [CGPoint]
+        let duration: TimeInterval
+        let step: CGFloat
+        let scribble: ScribbleTuning
+        let others: [InkStroke]                 // copies of the strokes it could erase
+        let originals: [InkStroke]              // the same, the real ones (main thread only)
+    }
+
+    private struct ScribbleTuning {
+        let minSwings: Int, minInkPasses: Int, minCoverage: CGFloat
+        let minSwingsPerSecond: CGFloat, maxSpacing: CGFloat, byTurns: Bool
+    }
+
+    private enum LiftResult {
+        case keep
+        case scribble(erase: [Int])             // indexes into `others` / `originals`
+    }
+
+    private let liftQueue = DispatchQueue(label: "FlowNote.lift", qos: .userInteractive)
+    private var pendingLifts = 0
+    /// What waits for the scratch-out tests still running (undo, closing): run when they are done.
+    private var afterLifts: [() -> Void] = []
+    /// Results handed from `liftQueue` to the main thread.
+    private final class LiftInbox {
+        private let lock = NSLock()
+        private var items: [(LiftJob, LiftResult)] = []
+        func put(_ item: (LiftJob, LiftResult)) { lock.lock(); items.append(item); lock.unlock() }
+        func take() -> [(LiftJob, LiftResult)] {
+            lock.lock()
+            defer { items.removeAll(); lock.unlock() }
+            return items
+        }
+    }
+    private let liftInbox = LiftInbox()
+
+    private func startLiftJob(_ stroke: InkStroke, up last: PencilStrokeRecognizer.Sample) {
+        let step = 2 * canvasUnitsPerPageUnit
+        let raw = liveRaw + [last.location]
+        var others: [InkStroke] = [], originals: [InkStroke] = []
+        let scribble = ScribbleTuning(minSwings: Int(swingsSlider.value.rounded()), minInkPasses: Int(inkCrossSlider.value.rounded()),
+                                      minCoverage: CGFloat(scribbleAreaSlider.value), minSwingsPerSecond: CGFloat(speedSlider.value),
+                                      maxSpacing: CGFloat(densitySlider.value), byTurns: turnsToggle.isOn)
+        // Only strokes the scratch-out can reach (its raw outline, grown by the most it paints
+        // beyond its path and a step) are looked at; copied, so the background reads nothing the
+        // main thread may change.
+        var box = CGRect.null
+        for p in raw { box = box.union(CGRect(origin: p, size: .zero)) }
+        box = box.insetBy(dx: -5 * step - 1, dy: -5 * step - 1)
+        for other in inkView.strokes where other !== stroke
+            && other.bounds.insetBy(dx: -other.width, dy: -other.width).intersects(box) {
+            let copy = InkStroke(width: other.width, color: other.color)
+            copy.points = other.points
+            others.append(copy)
+            originals.append(other)
+        }
+        let job = LiftJob(stroke: stroke, points: stroke.points, width: stroke.width, color: stroke.color, raw: raw,
+                          duration: last.time - strokeStartTime, step: step, scribble: scribble,
+                          others: others, originals: originals)
+        pendingLifts += 1
+        let inbox = liftInbox
+        liftQueue.async { [weak self] in
+            inbox.put((job, Self.decide(job)))
+            DispatchQueue.main.async { self?.applyFinishedLifts() }
+        }
+    }
+
+    /// On `liftQueue`: a scratch-out (and what it erases), or not.
+    private static func decide(_ job: LiftJob) -> LiftResult {
+        let tuning = job.scribble
+        let scribble = InkStroke(width: job.width, color: job.color)
+        scribble.points = job.points
+        // Scribble-erase (pen only): erase the strokes the scratch-out paints over; the scribble
+        // itself is not kept. A scribble that would erase nothing (it only painted a small part
+        // of a long line, say) stays on the page as ordinary ink.
+        guard let targets = InkGeometry.scribbleTargets(scribble, raw: job.raw, others: job.others,
+                                                        minSwings: tuning.minSwings, minInkPasses: tuning.minInkPasses,
+                                                        minCoverage: tuning.minCoverage, step: job.step,
+                                                        duration: job.duration, minSwingsPerSecond: tuning.minSwingsPerSecond,
+                                                        maxSpacing: tuning.maxSpacing, scribbleByTurns: tuning.byTurns),
+              !targets.isEmpty else { return .keep }
+        let ids = Set(targets.map(ObjectIdentifier.init))
+        return .scribble(erase: job.others.indices.filter { ids.contains(ObjectIdentifier(job.others[$0])) })
+    }
+
+    /// On the main thread: what the background decided, in one hand-over. A stroke changed or
+    /// gone meanwhile (moved with the lasso, erased, undone) is left as it is.
+    private func applyFinishedLifts() {
+        let finished = liftInbox.take()
+        guard !finished.isEmpty else { return }
+        pendingLifts -= finished.count
+        inkView.batch {
+            for (job, result) in finished {
+                guard case .scribble(let erase) = result,
+                      inkView.strokes.contains(where: { $0 === job.stroke }), job.stroke.points == job.points else { continue }
+                let ids = Set(erase.map { ObjectIdentifier(job.originals[$0]) } + [ObjectIdentifier(job.stroke)])
+                inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
+                inkView.setNeedsDisplay()
+            }
+        }
+        pushUndo(inkView.strokes)
+        if pendingLifts == 0, !afterLifts.isEmpty {
+            let actions = afterLifts
+            afterLifts.removeAll()
+            actions.forEach { $0() }
+        }
+    }
+
+    /// Runs `action` now, or, while a scratch-out test is still running, once it is done (the
+    /// main thread never waits for it).
+    func whenLiftsDone(_ action: @escaping () -> Void) {
+        if pendingLifts == 0 { action() } else { afterLifts.append(action) }
+    }
+
+    var hasPendingLifts: Bool { pendingLifts > 0 }
+
+    /// Tests: wait for the scratch-out tests and apply them.
+    func finishLiftsForTesting() {
+        liftQueue.sync {}
+        applyFinishedLifts()
+    }
+
+    /// Tests: the hook strength, and what was cut.
+    func setHookTrimForTesting(strength: Float) { hookStrengthSlider.slider.value = strength }
+    private(set) var hookLog: [[String: Int]] = []
+    var committedPointsForTesting: [[CGPoint]] { inkView.strokes.map(\.points) }
+    var predictionForTesting: [CGPoint] { inkView.prediction }
+    var zoomScaleForTesting: CGFloat { scrollView.zoomScale }
 
     private func scribbleTargets(_ stroke: InkStroke, raw: [CGPoint], duration: TimeInterval, step: CGFloat) -> [InkStroke]? {
         InkGeometry.scribbleTargets(stroke, raw: raw, others: inkView.strokes,

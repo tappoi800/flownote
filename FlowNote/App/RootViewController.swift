@@ -440,6 +440,16 @@ final class RootViewController: UIViewController {
 
     private func closeTab(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
+        // The stroke just written is still being tested for a scratch-out: close the tab once
+        // that is done (the main thread does not wait for it).
+        if selected == index, let editor, editor.hasPendingLifts {
+            let closing = tabNotes[index]
+            editor.whenLiftsDone { [weak self] in
+                guard let self, let i = self.tabNotes.firstIndex(where: { $0 === closing }) else { return }
+                self.closeTab(i)
+            }
+            return
+        }
         if let s = selected, let editor, s < tabs.count { tabs[s].state = editor.currentViewState() }
         if selected == index { editor?.syncToNote() }
         let note = tabNotes.remove(at: index)
