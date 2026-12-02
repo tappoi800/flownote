@@ -1285,7 +1285,26 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         lastPencilInput = CACurrentMediaTime()
-        inkView.batch { handleInput(phase, samples) }
+        let start = CACurrentMediaTime()
+        var handled: CFTimeInterval = 0
+        inkView.batch {
+            handleInput(phase, samples)
+            handled = CACurrentMediaTime()
+        }
+        if phase == .up {
+            let end = CACurrentMediaTime()
+            liftTimings["input"] = (handled - start) * 1000
+            liftTimings["handOver"] = (end - handled) * 1000
+            liftTimings["total"] = (end - start) * 1000
+        }
+    }
+
+    /// Tests: how long lifting the pen took on the main thread, by part (ms).
+    private(set) var liftTimings: [String: Double] = [:]
+    private func markLift(_ name: String, since start: CFTimeInterval) -> CFTimeInterval {
+        let now = CACurrentMediaTime()
+        liftTimings[name] = (now - start) * 1000
+        return now
     }
 
     private func handleInput(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
@@ -1376,8 +1395,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 shapeLog.append(["case": shapeLogCase, "event": "committed"].merging(edit.current.summary) { $1 })
                 return
             }
+            var mark = CACurrentMediaTime()
             let start = max(stroke.points.count - 1, 0)
             stroke.points += modeler.end(at: last.location, time: last.time)
+            mark = markLift("modelerEnd", since: mark)
             if stroke.points.isEmpty { stroke.points = [last.location] }
             let dirty = Array(stroke.points[min(start, stroke.points.count - 1)...]) + inkView.prediction
             inkView.prediction = []
@@ -1386,9 +1407,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // Scribble-erase (pen only): erase the strokes the scratch-out paints over; the
             // scribble itself is not kept. A scribble that would erase nothing (it only painted a
             // small part of a long line, say) stays on the page as ordinary ink.
-            if tool == .pen,
-               let targets = scribbleTargets(stroke, raw: liveRaw + [last.location], duration: last.time - strokeStartTime, step: step),
-               !targets.isEmpty {
+            let scribble = tool == .pen
+                ? scribbleTargets(stroke, raw: liveRaw + [last.location], duration: last.time - strokeStartTime, step: step) : nil
+            mark = markLift("scribbleCheck", since: mark)
+            if let targets = scribble, !targets.isEmpty {
                 pushUndo(inkView.strokes)
                 let ids = Set(targets.map(ObjectIdentifier.init))
                 inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
@@ -1399,9 +1421,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // The hook at the end (and start), cut here, before the stroke becomes ink: the same
             // hand-over replaces the live stroke with the stroke without it.
             let replaced = trimHooks(stroke, up: last)
+            mark = markLift("hookTrim", since: mark)
             pushUndo(inkView.strokes)
             inkView.strokes.append(stroke)
             inkView.invalidate(replaced.isEmpty ? dirty : dirty + replaced + stroke.points, width: stroke.width)
+            _ = markLift("commit", since: mark)
         case .cancel:
             holdTimer?.invalidate()
             shapeEdit = nil

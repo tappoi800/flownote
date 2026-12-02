@@ -255,6 +255,8 @@ final class PenHookTests: XCTestCase {
                 let start = CACurrentMediaTime()
                 editor.handle(.up, [sample(stroke[stroke.count - 1])])
                 best = min(best, CACurrentMediaTime() - start)
+                print("PENHOOK lift parts (strength \(strength)): " + editor.liftTimings.sorted { $0.key < $1.key }
+                    .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", "))
             }
             if strength > 0 { XCTAssertEqual(editor.hookLog.last?["cutEnd"], 3) }
             return best
