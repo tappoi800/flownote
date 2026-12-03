@@ -361,6 +361,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         readingMode = on
         input.isEnabled = !on
         selectionPan.isEnabled = !on
+        // The Pencil then does what a finger does: scrolls, and goes back to fit width with a
+        // double tap.
+        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        let touchTypes = on ? fingers + [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : fingers
+        scrollView.panGestureRecognizer.allowedTouchTypes = touchTypes
+        doubleTapToFit.allowedTouchTypes = touchTypes
+        if UserDefaults.standard.bool(forKey: "FlowNoteFingerDraws") {
+            // CI: two fingers scroll while one draws; when nothing draws, one scrolls.
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = on ? 1 : 2
+        }
         if on { setPullArmed(false) }
         toolBarView.readOnly = on
         updateHistoryButtons()
@@ -847,6 +857,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let subBar = SubBarView(undo: undoButton, redo: redoButton)
             subBarView = subBar
             toolBarView.onTap = { [weak self] item, _ in self?.chromeTapped(item) }
+            // CI screenshot: search selected (look only).
+            if UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") == "search" { toolBarView.sideTool = .search }
             if let add = toolBarView.buttons[.addPage] {
                 add.menu = makePageMenu()
                 add.showsMenuAsPrimaryAction = true
