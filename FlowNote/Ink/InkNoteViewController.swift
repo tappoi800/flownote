@@ -895,8 +895,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                 try? image.pngData()?.write(to: documents.appendingPathComponent("closing-\(k).png"))
                                 let shown = window.rootViewController?.presentedViewController != nil
                                 report += "after \(delay)s: search selected \(self.toolBarView.sideTool == .search), "
-                                    + "screen still there \(shown)
-"
+                                    + "screen still there \(shown)" + "\n"
                                 try? report.write(to: documents.appendingPathComponent("closing.txt"), atomically: true, encoding: .utf8)
                             }
                         }
