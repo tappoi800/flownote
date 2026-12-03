@@ -182,12 +182,15 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         homeButton.frame = CGRect(x: x0 + ChromeStyle.homeCentre - 22, y: tabTop, width: 44, height: ChromeStyle.tabHeight)
         startLine.frame = CGRect(x: x0 + ChromeStyle.tabsStart - 0.5, y: h - ChromeStyle.tabSeparatorHeight,
                                  width: 0.5, height: ChromeStyle.tabSeparatorHeight)
-        scroll.frame = CGRect(x: x0 + ChromeStyle.tabsStart, y: 0, width: max(bounds.width - x0 - ChromeStyle.tabsStart, 0), height: h)
+        // The scroll view reaches a flare's width further on both sides, so the open tab's flares
+        // are not cut off at the ends.
+        let f = ChromeStyle.tabFlare
+        scroll.frame = CGRect(x: x0 + ChromeStyle.tabsStart - f, y: 0, width: max(bounds.width - x0 - ChromeStyle.tabsStart + f, 0), height: h)
         for (i, tab) in tabs.enumerated() {
             tab.transform = .identity
-            tab.frame = CGRect(x: CGFloat(i) * ChromeStyle.tabWidth, y: tabTop, width: ChromeStyle.tabWidth, height: ChromeStyle.tabHeight)
+            tab.frame = CGRect(x: f + CGFloat(i) * ChromeStyle.tabWidth, y: tabTop, width: ChromeStyle.tabWidth, height: ChromeStyle.tabHeight)
         }
-        scroll.contentSize = CGSize(width: CGFloat(tabs.count) * ChromeStyle.tabWidth, height: h)
+        scroll.contentSize = CGSize(width: CGFloat(tabs.count) * ChromeStyle.tabWidth + 2 * f, height: h)
         pinOpenTab()
     }
 
@@ -198,8 +201,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private func pinOpenTab() {
         guard let i = openIndex, tabs.indices.contains(i) else { return }
         let tab = tabs[i]
-        let natural = CGFloat(i) * ChromeStyle.tabWidth
-        let lo = scroll.contentOffset.x, hi = scroll.contentOffset.x + scroll.bounds.width - ChromeStyle.tabWidth
+        let f = ChromeStyle.tabFlare
+        let natural = f + CGFloat(i) * ChromeStyle.tabWidth
+        let lo = scroll.contentOffset.x + f, hi = scroll.contentOffset.x + scroll.bounds.width - f - ChromeStyle.tabWidth
         let x = hi < lo ? lo : min(max(natural, lo), hi)
         tab.transform = CGAffineTransform(translationX: x - natural, y: 0)
         scroll.bringSubviewToFront(tab)
@@ -219,7 +223,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         setNeedsLayout()
         layoutIfNeeded()
         if let selected, tabs.indices.contains(selected) {
-            let r = CGRect(x: CGFloat(selected) * ChromeStyle.tabWidth, y: 0, width: ChromeStyle.tabWidth, height: 1)
+            let r = CGRect(x: CGFloat(selected) * ChromeStyle.tabWidth, y: 0, width: ChromeStyle.tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
             scroll.scrollRectToVisible(r, animated: false)
             pinOpenTab()
         }
