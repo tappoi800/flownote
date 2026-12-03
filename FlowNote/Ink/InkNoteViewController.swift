@@ -460,10 +460,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
             layer.render(in: context.cgContext)
         }
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        try? image.pngData()?.write(to: documents.appendingPathComponent("\(name).png"))
-        try? String(format: "%.3f s", elapsed).write(to: documents.appendingPathComponent("\(name).txt"),
-                                                     atomically: true, encoding: .utf8)
+        // Encoded and written off the main thread: the next frame (0.1 s later) is not delayed.
+        DispatchQueue.global(qos: .utility).async {
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? image.pngData()?.write(to: documents.appendingPathComponent("\(name).png"))
+            try? String(format: "%.3f s", elapsed).write(to: documents.appendingPathComponent("\(name).txt"),
+                                                         atomically: true, encoding: .utf8)
+        }
     }
 
     /// A left / right tool's menu or screen was closed (any way): it is no longer selected.
