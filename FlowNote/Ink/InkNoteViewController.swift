@@ -879,13 +879,27 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     self?.chromeTapped(.search)
                     guard demo != "search-open" else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                        guard let window = self?.view.window else { return }
-                        if demo == "search-closing" {
-                            window.layer.speed = 0.04
-                            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                            try? Data().write(to: documents.appendingPathComponent("demo-closing"))
-                        }
+                        guard let self, let window = self.view.window else { return }
                         window.rootViewController?.presentedViewController?.dismiss(animated: true)
+                        guard demo == "search-closing" else { return }
+                        // While it closes: the screen as shown, and whether search is still
+                        // selected (it should not be) and the screen still there (it should).
+                        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        var report = ""
+                        for (k, delay) in [0.04, 0.1].enumerated() {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                                guard let self else { return }
+                                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                                }
+                                try? image.pngData()?.write(to: documents.appendingPathComponent("closing-\(k).png"))
+                                let shown = window.rootViewController?.presentedViewController != nil
+                                report += "after \(delay)s: search selected \(self.toolBarView.sideTool == .search), "
+                                    + "screen still there \(shown)
+"
+                                try? report.write(to: documents.appendingPathComponent("closing.txt"), atomically: true, encoding: .utf8)
+                            }
+                        }
                     }
                 }
             }
