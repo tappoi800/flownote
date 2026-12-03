@@ -190,6 +190,24 @@ jobs:
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done
+          # Each writing tool selected (its coloured icon), and search being closed: the closing is
+          # slowed down by the app, which says when it starts; the dark square is already gone.
+          for tool in lasso pen eraser textBox image laser; do
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "tool-$tool"
+            sleep 9
+            assert_running "tool $tool"
+            xcrun simctl io "$UDID" screenshot "shots/8-tool-$tool.png"
+          done
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
+          rm -f "$DOCS/demo-closing"
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs search-closing
+          for k in $(seq 1 40); do [ -f "$DOCS/demo-closing" ] && break; sleep 0.5; done
+          [ -f "$DOCS/demo-closing" ] || echo "::warning::search was not closed in time"
+          sleep 2
+          assert_running "search closing"
+          xcrun simctl io "$UDID" screenshot shots/8-search-closing.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteMode PencilKit -FlowNoteDemoInk YES
