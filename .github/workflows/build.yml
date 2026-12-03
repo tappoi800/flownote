@@ -455,8 +455,9 @@ jobs:
           # margins). Since the pages are laid out as in Goodnotes (edge to edge, gap 11), the demo
           # page starts 177 pt further left and 25 pt higher: the same ink, moved. The tab strip,
           # tool bar and sub bar (iPad) then moved it 332 px down (measured on the screenshots; 331
-          # with the 43.5 pt tool bar, 1 px more since it is 44 as Goodnotes).
-          DEMO_SHIFT = (-354, -50 + 332)
+          # with the 43.5 pt tool bar, 1 px more since it is 44 as Goodnotes; 16 px less since the
+          # tab strip is 8 pt lower, as Goodnotes).
+          DEMO_SHIFT = (-354, -50 + 316)
           def dark_in(path, box):
               box = (box[0] + DEMO_SHIFT[0], box[1] + DEMO_SHIFT[1], box[2] + DEMO_SHIFT[0], box[3] + DEMO_SHIFT[1])
               return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
