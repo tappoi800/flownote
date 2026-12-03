@@ -182,11 +182,11 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/0-baseline.png
 
           # The tab strip with many tabs: the open one held at the left / right, the first one
-          # open, and search selected in the tool bar (look only).
-          for mode in left right first search; do
+          # open, search opened and closed again, and a narrow strip (narrower tabs).
+          for mode in left right first search-open search-closed narrow; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
-            sleep 8
+            sleep 11
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done

@@ -58,6 +58,17 @@ enum ChromeStyle {
     static let tabFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let tabTitleInset: CGFloat = 14
     static let tabCloseCentre: CGFloat = 20
+    /// The close mark: a cross 6 x 6 (end to end), lines 0.94 with round ends (measured on
+    /// Goodnotes: 12 px and 1.88 px). Its button stays 32 x 32.
+    static let tabCloseSpan: CGFloat = 6
+    static let tabCloseLine: CGFloat = 0.94
+    /// When the tabs' part of the strip is narrower than two tabs, the tabs are this much of
+    /// their width (the tuning panel's slider; 0.6 at first).
+    static let narrowTabKey = TuningSlider.key("narrowTabWidth")
+    static var narrowTabRatio: CGFloat {
+        (UserDefaults.standard.object(forKey: narrowTabKey) as? Float).map { CGFloat($0) } ?? 0.6
+    }
+    static let tabWidthChanged = Notification.Name("FlowNoteTabWidthChanged")
     /// The home mark's centre 33.75 from the strip's left, the tabs from 60 (a line there).
     /// With the iPad's window controls (•••) there, the home mark's centre is 38 right of them
     /// (as Goodnotes in a window: 31.5 between them and the mark), the line 26.25 after it.
@@ -99,6 +110,24 @@ enum ChromeStyle {
     static func icon(_ name: String) -> UIImage? {
         UIImage(named: "chrome-\(name)")?.withRenderingMode(.alwaysTemplate)
     }
+
+    /// The tab's close mark (a template: any colour).
+    static let tabCloseImage: UIImage = {
+        let side = tabCloseSpan + 2 * tabCloseLine
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            let a = tabCloseLine, b = side - tabCloseLine
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: a, y: a))
+            path.addLine(to: CGPoint(x: b, y: b))
+            path.move(to: CGPoint(x: b, y: a))
+            path.addLine(to: CGPoint(x: a, y: b))
+            path.lineWidth = tabCloseLine
+            path.lineCapStyle = .round
+            UIColor.black.setStroke()
+            path.stroke()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }()
 }
 
 // MARK: - Tab strip
@@ -157,6 +186,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private let closedMask = CALayer()
     private var tabs: [UIView] = []
     private var openIndex: Int?
+    /// The tabs' width now: narrower when two do not fit (`narrowTabRatio`).
+    private var tabWidth = ChromeStyle.tabWidth
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -176,6 +207,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         closedTabs.layer.mask = closedMask
         scroll.addSubview(closedTabs)
         [startLine, homeButton, scroll].forEach(addSubview)
+        NotificationCenter.default.addObserver(forName: ChromeStyle.tabWidthChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.setNeedsLayout()
+        }
     }
 
     @available(*, unavailable)
@@ -204,11 +238,16 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         // are not cut off at the ends (the closed tabs are cut at the line: `closedMask`).
         let f = ChromeStyle.tabFlare
         scroll.frame = CGRect(x: line - f, y: 0, width: max(bounds.width - line + f, 0), height: h)
+        // Narrower than two tabs: the tabs narrower (their titles cut with "…").
+        let room = bounds.width - line
+        tabWidth = room < 2 * ChromeStyle.tabWidth ? ChromeStyle.tabWidth * ChromeStyle.narrowTabRatio : ChromeStyle.tabWidth
         for (i, tab) in tabs.enumerated() {
             tab.transform = .identity
-            tab.frame = CGRect(x: f + CGFloat(i) * ChromeStyle.tabWidth, y: tabTop, width: ChromeStyle.tabWidth, height: ChromeStyle.tabHeight)
+            tab.frame = CGRect(x: f + CGFloat(i) * tabWidth, y: tabTop, width: tabWidth, height: ChromeStyle.tabHeight)
         }
-        scroll.contentSize = CGSize(width: CGFloat(tabs.count) * ChromeStyle.tabWidth + 2 * f, height: h)
+        scroll.contentSize = CGSize(width: CGFloat(tabs.count) * tabWidth + 2 * f, height: h)
+        let maxOffset = max(scroll.contentSize.width - scroll.bounds.width, 0)
+        if scroll.contentOffset.x > maxOffset { scroll.contentOffset.x = maxOffset }
         closedTabs.frame = CGRect(origin: .zero, size: scroll.contentSize)
         pinOpenTab()
     }
@@ -223,7 +262,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     /// between it and the strip's end, nor around its flares). Next to the open tab, the line
     /// after home is not drawn (as Goodnotes: no line beside the open tab).
     private func pinOpenTab() {
-        let f = ChromeStyle.tabFlare, W = ChromeStyle.tabWidth
+        let f = ChromeStyle.tabFlare, W = tabWidth
         let offset = scroll.contentOffset.x
         var from = offset + f, to = offset + scroll.bounds.width  // content x, the line at `from`
         var lineShown = true
@@ -268,7 +307,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         setNeedsLayout()
         layoutIfNeeded()
         if let selected, tabs.indices.contains(selected) {
-            let r = CGRect(x: CGFloat(selected) * ChromeStyle.tabWidth, y: 0, width: ChromeStyle.tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
+            let r = CGRect(x: CGFloat(selected) * tabWidth, y: 0, width: tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
             scroll.scrollRectToVisible(r, animated: false)
             pinOpenTab()
         }
@@ -289,8 +328,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         label.textColor = open ? .white : ChromeStyle.tabTitle
         label.lineBreakMode = .byTruncatingTail
         let close = UIButton(type: .system)
-        close.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)),
-                       for: .normal)
+        close.setImage(ChromeStyle.tabCloseImage, for: .normal)
         close.tintColor = open ? ChromeStyle.openTabClose : ChromeStyle.tabClose
         close.accessibilityLabel = "タブを閉じる"
         close.addAction(UIAction { [weak self] _ in self?.onClose?(index) }, for: .touchUpInside)
@@ -332,6 +370,18 @@ private final class CutView: UIView {
 }
 
 // MARK: - Tool bar
+
+/// A tool bar button that says when its menu (add page's) has closed, whatever closed it.
+final class MenuToolButton: UIButton {
+    var onMenuEnd: (() -> Void)?
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         willEndFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenuEnd?()
+    }
+}
 
 /// The tools of the tool bar, in one list (add one here to add a button).
 enum ChromeTool: String, CaseIterable {
@@ -430,7 +480,7 @@ final class ToolBarView: UIView {
             back.layer.cornerCurve = side ? .circular : .continuous
             back.isHidden = true
             back.isUserInteractionEnabled = false
-            let button = UIButton(type: .system)
+            let button = MenuToolButton(type: .system)
             button.setImage(ChromeStyle.icon(tool.icon), for: .normal)
             button.tintColor = .white
             button.accessibilityLabel = tool.label

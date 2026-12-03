@@ -96,7 +96,10 @@ final class RootViewController: UIViewController {
                 statusBand.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
                 tabStrip.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
                 tabStrip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                tabStrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                // CI (`-FlowNoteDemoTabs narrow`): the strip as narrow as in a small window.
+                UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") == "narrow"
+                    ? tabStrip.widthAnchor.constraint(equalToConstant: 440)
+                    : tabStrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 tabStrip.heightAnchor.constraint(equalToConstant: ChromeStyle.tabStripHeight),
                 content.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
             ])
@@ -338,7 +341,8 @@ final class RootViewController: UIViewController {
     // MARK: - Export
 
     private func export(_ editor: InkNoteViewController) {
-        let sheet = UIAlertController(title: "書き出し", message: nil, preferredStyle: .actionSheet)
+        let sheet = ClosingAlertController(title: "書き出し", message: nil, preferredStyle: .actionSheet)
+        sheet.onClose = { [weak editor] in editor?.sideMenuClosed(.export) }
         sheet.addAction(UIAlertAction(title: "PDF（ノート全体）", style: .default) { [weak self] _ in
             self?.chooseWidth(editor, pages: nil)
         })
@@ -452,7 +456,9 @@ final class RootViewController: UIViewController {
             editor.onShowPageList = { [weak self, weak editor] in
                 guard let self, let editor else { return }
                 let list = PageListViewController(note: editor.note) { [weak editor] page in editor?.showPage(page) }
-                self.present(UINavigationController(rootViewController: list), animated: true)
+                let nav = ClosingNavigationController(rootViewController: list)
+                nav.onClose = { [weak editor] in editor?.sideMenuClosed(.pageList) }
+                self.present(nav, animated: true)
             }
             editor.onInsertPDF = { [weak self, weak editor] index in
                 guard let self, let editor else { return }
@@ -466,7 +472,9 @@ final class RootViewController: UIViewController {
                 guard let self, let editor else { return }
                 let search = SearchViewController(scope: .note(editor.note))
                 search.onSelectHit = { [weak editor] hits, index in editor?.showSearchHits(hits, current: index) }
-                self.present(UINavigationController(rootViewController: search), animated: true)
+                let nav = ClosingNavigationController(rootViewController: search)
+                nav.onClose = { [weak editor] in editor?.sideMenuClosed(.search) }
+                self.present(nav, animated: true)
             }
             note.onDeletedOutside = { [weak self, weak note] in
                 guard let self, let note else { return }
@@ -672,6 +680,7 @@ final class RootViewController: UIViewController {
         switch mode {
         case "left": return (with(2), 2, 2 * W + 300)   // scrolled past it: held at the left
         case "right": return (with(11), 11, 100)        // far right of the view: held at the right
+        case "narrow": return (with(5), 5, 0)           // a narrow strip: narrower tabs, held at the right
         default: return (with(0), 0, 0)                // the first one open
         }
     }
@@ -691,6 +700,32 @@ final class RootViewController: UIViewController {
             library.use(root: library.root, trash: library.trash, policy: policy)
         }
         openNote(at: url)
+    }
+}
+
+/// A screen that calls `onClose` once it has gone away, however it was closed (its close button,
+/// a tap outside, a swipe down, or a choice that closes it).
+final class ClosingNavigationController: UINavigationController {
+    var onClose: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        onClose?()
+        onClose = nil
+    }
+}
+
+/// A menu (action sheet) that calls `onClose` once it has gone away (cancelled, a tap outside, or
+/// an item chosen).
+final class ClosingAlertController: UIAlertController {
+    var onClose: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        onClose?()
+        onClose = nil
     }
 }
 
