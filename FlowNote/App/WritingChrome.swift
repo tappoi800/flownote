@@ -9,6 +9,8 @@ import UIKit
 /// see the comments for the pixel values.
 enum ChromeStyle {
     // Colours (measured on a Goodnotes PNG screenshot).
+    // All colours are sRGB (UIColor(red:green:blue:) is sRGB). iPad screenshots are Display P3:
+    // their raw numbers differ (#2C5288 reads #355184 there).
     /// Status bar and tab strip: #294C7F.
     static let band = UIColor(red: 41 / 255, green: 76 / 255, blue: 127 / 255, alpha: 1)
     /// Tool bar and the open tab: #3462A2.
@@ -21,6 +23,8 @@ enum ChromeStyle {
     static let tabClose = tabTitle
     static let openTabClose = UIColor(red: 174 / 255, green: 192 / 255, blue: 218 / 255, alpha: 1)
     static let home = tabTitle
+    /// A selected left / right tool's square (search, export...): #2C5288, the mark white.
+    static let sideSelected = UIColor(red: 44 / 255, green: 82 / 255, blue: 136 / 255, alpha: 1)
     /// The tool bar's dividing line: #6084B6.
     static let toolSeparator = UIColor(red: 96 / 255, green: 132 / 255, blue: 182 / 255, alpha: 1)
     /// Sub bar (245) and the line under it (210).
@@ -55,16 +59,20 @@ enum ChromeStyle {
     static let tabTitleInset: CGFloat = 14
     static let tabCloseCentre: CGFloat = 20
     /// The home mark's centre 33.75 from the strip's left, the tabs from 60 (a line there).
-    /// Everything is moved right by `stripShift`, clear of the iPad's window controls (•••).
+    /// With the iPad's window controls (•••) there, the home mark's centre is 38 right of them
+    /// (as Goodnotes in a window: 31.5 between them and the mark), the line 26.25 after it.
     static let homeCentre: CGFloat = 33.75
     static let tabsStart: CGFloat = 60
-    static let stripShift: CGFloat = 44
+    static let homeAfterControls: CGFloat = 38
     /// Tool bar: 44 high; the icons are 30 x 30 (drawn at Goodnotes' size inside); the selected
     /// one on a white square 36 with corners 7.
     static let toolBarHeight: CGFloat = 44
     static let toolIcon: CGFloat = 30
     static let selectedTool: CGFloat = 36
     static let selectedToolCorner: CGFloat = 7
+    /// A selected left / right tool's square: also 36, but rounder: circular corners of 12
+    /// (measured on Goodnotes with search selected: 72 px, corners following a 24 px circle).
+    static let sideSelectedCorner: CGFloat = 12
     /// Left and right groups: icons 44 apart, the outer ones 22 from the edge. Middle group:
     /// 50 apart; the dividing line (0.5 x 24) 27 from the icons next to it.
     static let sidePitch: CGFloat = 44
@@ -143,6 +151,10 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private let homeButton = UIButton(type: .system)
     private let startLine = UIView()
     private let scroll = UIScrollView()
+    /// The closed tabs, cut to where they may show: right of the line after home, and never
+    /// around the open tab when it is held at an edge (they pass under it).
+    private let closedTabs = CutView()
+    private let closedMask = CALayer()
     private var tabs: [UIView] = []
     private var openIndex: Int?
 
@@ -160,37 +172,44 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         scroll.alwaysBounceHorizontal = false
         scroll.scrollsToTop = false
         scroll.delegate = self
+        closedMask.backgroundColor = UIColor.black.cgColor
+        closedTabs.layer.mask = closedMask
+        scroll.addSubview(closedTabs)
         [startLine, homeButton, scroll].forEach(addSubview)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Where the contents start: right of the window controls (•••) of the iPad.
-    private var contentStart: CGFloat {
-        var start = safeAreaInsets.left
+    /// The home mark's centre: right of the iPad's window controls (•••) when they are there.
+    private var homeX: CGFloat {
+        let safe = safeAreaInsets.left
         if #available(iOS 26.0, *) {
-            start = max(start, layoutGuide(for: .margins(cornerAdaptation: .horizontal)).layoutFrame.minX)
+            // The corner-adapted margin ends at the window controls (the margins are zero).
+            let controls = layoutGuide(for: .margins(cornerAdaptation: .horizontal)).layoutFrame.minX
+            if controls > safe + 1 { return controls + ChromeStyle.homeAfterControls }
         }
-        return start + ChromeStyle.stripShift
+        return safe + ChromeStyle.homeCentre
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let x0 = contentStart, h = bounds.height
+        let home = homeX, h = bounds.height
+        let line = home + ChromeStyle.tabsStart - ChromeStyle.homeCentre
         let tabTop = h - ChromeStyle.tabHeight
-        homeButton.frame = CGRect(x: x0 + ChromeStyle.homeCentre - 22, y: tabTop, width: 44, height: ChromeStyle.tabHeight)
-        startLine.frame = CGRect(x: x0 + ChromeStyle.tabsStart - 0.5, y: h - ChromeStyle.tabSeparatorHeight,
+        homeButton.frame = CGRect(x: home - 22, y: tabTop, width: 44, height: ChromeStyle.tabHeight)
+        startLine.frame = CGRect(x: line - 0.5, y: h - ChromeStyle.tabSeparatorHeight,
                                  width: 0.5, height: ChromeStyle.tabSeparatorHeight)
         // The scroll view reaches a flare's width further on both sides, so the open tab's flares
-        // are not cut off at the ends.
+        // are not cut off at the ends (the closed tabs are cut at the line: `closedMask`).
         let f = ChromeStyle.tabFlare
-        scroll.frame = CGRect(x: x0 + ChromeStyle.tabsStart - f, y: 0, width: max(bounds.width - x0 - ChromeStyle.tabsStart + f, 0), height: h)
+        scroll.frame = CGRect(x: line - f, y: 0, width: max(bounds.width - line + f, 0), height: h)
         for (i, tab) in tabs.enumerated() {
             tab.transform = .identity
             tab.frame = CGRect(x: f + CGFloat(i) * ChromeStyle.tabWidth, y: tabTop, width: ChromeStyle.tabWidth, height: ChromeStyle.tabHeight)
         }
         scroll.contentSize = CGSize(width: CGFloat(tabs.count) * ChromeStyle.tabWidth + 2 * f, height: h)
+        closedTabs.frame = CGRect(origin: .zero, size: scroll.contentSize)
         pinOpenTab()
     }
 
@@ -198,15 +217,39 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     /// The open tab stays inside the visible part: at the left or right edge when it would
     /// scroll out (the others scroll under it).
+    ///
+    /// The closed tabs show only between the line after home and the strip's right end; when the
+    /// open tab is held at an edge, only on its inner side (cut at its edge: none in the gap
+    /// between it and the strip's end, nor around its flares). Next to the open tab, the line
+    /// after home is not drawn (as Goodnotes: no line beside the open tab).
     private func pinOpenTab() {
-        guard let i = openIndex, tabs.indices.contains(i) else { return }
-        let tab = tabs[i]
-        let f = ChromeStyle.tabFlare
-        let natural = f + CGFloat(i) * ChromeStyle.tabWidth
-        let lo = scroll.contentOffset.x + f, hi = scroll.contentOffset.x + scroll.bounds.width - f - ChromeStyle.tabWidth
-        let x = hi < lo ? lo : min(max(natural, lo), hi)
-        tab.transform = CGAffineTransform(translationX: x - natural, y: 0)
-        scroll.bringSubviewToFront(tab)
+        let f = ChromeStyle.tabFlare, W = ChromeStyle.tabWidth
+        let offset = scroll.contentOffset.x
+        var from = offset + f, to = offset + scroll.bounds.width  // content x, the line at `from`
+        var lineShown = true
+        if let i = openIndex, tabs.indices.contains(i) {
+            let tab = tabs[i]
+            let natural = f + CGFloat(i) * W
+            let lo = offset + f, hi = offset + scroll.bounds.width - f - W
+            let x = hi < lo ? lo : min(max(natural, lo), hi)
+            tab.transform = CGAffineTransform(translationX: x - natural, y: 0)
+            scroll.bringSubviewToFront(tab)
+            if x > natural + 0.5 { from = max(from, x + W) }  // held at the left
+            if x < natural - 0.5 { to = min(to, x) }          // held at the right
+            lineShown = x > lo + 0.5
+        }
+        startLine.isHidden = !lineShown
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        closedMask.frame = CGRect(x: from, y: 0, width: max(to - from, 0), height: bounds.height)
+        CATransaction.commit()
+    }
+
+    /// CI: scroll the tabs to `x` (the screenshots of a held tab).
+    func scrollTabs(to x: CGFloat) {
+        layoutIfNeeded()
+        scroll.contentOffset = CGPoint(x: min(max(x, 0), max(scroll.contentSize.width - scroll.bounds.width, 0)), y: 0)
+        pinOpenTab()
     }
 
     /// The tabs (titles), the open one (nil: the library is shown).
@@ -218,7 +261,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             let separated = i > 0 && !isOpen && i - 1 != selected
             return tab(title, index: i, open: isOpen, separated: separated)
         }
-        tabs.forEach(scroll.addSubview)
+        for (i, tab) in tabs.enumerated() {
+            (i == selected ? scroll : closedTabs).addSubview(tab)
+        }
         openIndex = selected
         setNeedsLayout()
         layoutIfNeeded()
@@ -274,6 +319,15 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             line.heightAnchor.constraint(equalToConstant: ChromeStyle.tabSeparatorHeight),
         ])
         return view
+    }
+}
+
+/// A view whose layer is cut by its mask; touches outside the mask pass through (a hidden tab
+/// cannot be tapped).
+private final class CutView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let mask = layer.mask else { return super.point(inside: point, with: event) }
+        return mask.frame.contains(point)
     }
 }
 
@@ -370,9 +424,10 @@ final class ToolBarView: UIView {
         middle.addSubview(divider)
         for tool in ChromeTool.allCases {
             let back = UIView()
-            back.backgroundColor = .white
-            back.layer.cornerRadius = ChromeStyle.selectedToolCorner
-            back.layer.cornerCurve = .continuous
+            let side = tool.group != .middle
+            back.backgroundColor = side ? ChromeStyle.sideSelected : .white
+            back.layer.cornerRadius = side ? ChromeStyle.sideSelectedCorner : ChromeStyle.selectedToolCorner
+            back.layer.cornerCurve = side ? .circular : .continuous
             back.isHidden = true
             back.isUserInteractionEnabled = false
             let button = UIButton(type: .system)
@@ -408,8 +463,10 @@ final class ToolBarView: UIView {
         for tool in ChromeTool.allCases {
             let on = isSelected(tool)
             backgrounds[tool]?.isHidden = !on
-            // Selected: the mark in the tool bar's blue on white (its colour may change later).
-            buttons[tool]?.tintColor = on ? ChromeStyle.toolBar : .white
+            // Selected: a middle tool's mark in the tool bar's blue on white (its colour may
+            // change later); a left / right tool's mark stays white, on a dark blue square.
+            let side = tool.group != .middle
+            buttons[tool]?.tintColor = on && !side ? ChromeStyle.toolBar : .white
         }
     }
 
