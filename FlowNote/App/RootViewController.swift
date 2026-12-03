@@ -525,6 +525,11 @@ final class RootViewController: UIViewController {
     /// The tab bar: "ライブラリ", then one button per tab with a close button.
     private func refresh() {
         if usesTabStrip {
+            if let demo = Self.demoTabs(tabNotes.map(\.title)) {
+                tabStrip.setTabs(demo.titles, selected: demo.open)
+                tabStrip.scrollTabs(to: demo.offset)
+                return
+            }
             tabStrip.setTabs(tabNotes.map(\.title), selected: selected)
             return
         }
@@ -650,6 +655,26 @@ final class RootViewController: UIViewController {
     }
 
     // MARK: - CI
+
+    /// `-FlowNoteDemoTabs left|right|first|search` (CI screenshots, look only): many tabs, the
+    /// open one held at the left or the right while they scroll, or the first one open. The
+    /// tabs other than the real note cannot be used.
+    static func demoTabs(_ real: [String]) -> (titles: [String], open: Int, offset: CGFloat)? {
+        guard let mode = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs"), let note = real.first else { return nil }
+        let names = ["電気鉄道_第7回", "4.鉄道電力1", "あいうえお", "フーリエ変換", "フーリエ級数展開", "一般機械工学6",
+                     "制御工学", "電磁気学 演習", "回路理論2", "線形代数", "確率統計", "材料力学", "熱力学", "英語"]
+        let W = ChromeStyle.tabWidth
+        func with(_ open: Int) -> [String] {
+            var titles = names
+            titles[open] = note
+            return titles
+        }
+        switch mode {
+        case "left": return (with(2), 2, 2 * W + 300)   // scrolled past it: held at the left
+        case "right": return (with(11), 11, 100)        // far right of the view: held at the right
+        default: return (with(0), 0, 0)                // the first one open
+        }
+    }
 
     /// A fresh "CIデモ" note made from the bundled test PDF, shown in a single tab.
     private func openDemoNote() {
