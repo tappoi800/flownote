@@ -8,18 +8,21 @@ import UIKit
 /// Every size and colour below was measured on Goodnotes screenshots (iPad, 2 pixels a point):
 /// see the comments for the pixel values.
 enum ChromeStyle {
-    // Colours.
-    /// Status bar and tab strip: (49, 76, 123).
-    static let band = UIColor(red: 49 / 255, green: 76 / 255, blue: 123 / 255, alpha: 1)
-    /// Tool bar and the open tab: (63, 97, 158).
-    static let toolBar = UIColor(red: 63 / 255, green: 97 / 255, blue: 158 / 255, alpha: 1)
-    /// Line between closed tabs: (35, 59, 105).
-    static let tabSeparator = UIColor(red: 35 / 255, green: 59 / 255, blue: 105 / 255, alpha: 1)
-    /// A closed tab's title (173, 190, 220); the open tab's is white.
-    static let tabTitle = UIColor(red: 173 / 255, green: 190 / 255, blue: 220 / 255, alpha: 1)
-    /// The tabs' close mark (167, 191, 227) and the home mark (168, 188, 221).
-    static let tabClose = UIColor(red: 167 / 255, green: 191 / 255, blue: 227 / 255, alpha: 1)
-    static let home = UIColor(red: 168 / 255, green: 188 / 255, blue: 221 / 255, alpha: 1)
+    // Colours (measured on a Goodnotes PNG screenshot).
+    /// Status bar and tab strip: #294C7F.
+    static let band = UIColor(red: 41 / 255, green: 76 / 255, blue: 127 / 255, alpha: 1)
+    /// Tool bar and the open tab: #3462A2.
+    static let toolBar = UIColor(red: 52 / 255, green: 98 / 255, blue: 162 / 255, alpha: 1)
+    /// Line between closed tabs: #203B63.
+    static let tabSeparator = UIColor(red: 32 / 255, green: 59 / 255, blue: 99 / 255, alpha: 1)
+    /// A closed tab's title and close mark, and the home mark: #A9B7CC. The open tab's title is
+    /// white, its close mark #AEC0DA.
+    static let tabTitle = UIColor(red: 169 / 255, green: 183 / 255, blue: 204 / 255, alpha: 1)
+    static let tabClose = tabTitle
+    static let openTabClose = UIColor(red: 174 / 255, green: 192 / 255, blue: 218 / 255, alpha: 1)
+    static let home = tabTitle
+    /// The tool bar's dividing line: #6084B6.
+    static let toolSeparator = UIColor(red: 96 / 255, green: 132 / 255, blue: 182 / 255, alpha: 1)
     /// Sub bar (245) and the line under it (210).
     static let subBar = UIColor(white: 245 / 255, alpha: 1)
     static let subBarLine = UIColor(white: 210 / 255, alpha: 1)
@@ -37,29 +40,42 @@ enum ChromeStyle {
     static let eraserSelected = UIColor(red: 48 / 255, green: 112 / 255, blue: 199 / 255, alpha: 1)
     static let eraserRing = UIColor(white: 175 / 255, alpha: 1)
 
-    // Sizes (points).
-    /// Tab strip under the status bar: 46 (the strip and the status bar together are 140 px);
-    /// a tab is 36 high (72 px) and 196 wide (392 px apart), its top corners 8 (16 px).
+    // Sizes (points; the screenshot has 2 pixels a point).
+    /// Tab strip under the status bar: 46. A tab is 36 high and 196 wide; its top corners 8, and
+    /// its bottom flares out into the tool bar with a curve of 8 on each side.
     static let tabStripHeight: CGFloat = 46
     static let tabHeight: CGFloat = 36
     static let tabWidth: CGFloat = 196
     static let tabCorner: CGFloat = 8
-    /// The title 15 (27 px high glyphs), 14 in from the tab's left; the close mark 6.5 (13 px),
-    /// its centre 19 from the tab's right.
+    static let tabFlare: CGFloat = 8
+    /// Lines between closed tabs: 0.5 wide, 33 high, down to the strip's bottom.
+    static let tabSeparatorHeight: CGFloat = 33
+    /// The title 15, 14 in from the tab's left; the close mark's centre 20 from the right.
     static let tabFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let tabTitleInset: CGFloat = 14
-    static let tabCloseCentre: CGFloat = 19
-    /// Tool bar: 43.5 high (87 px); its marks about 20 (38-44 px); the selected tool on a white
-    /// square 36 (72 px) with corners 7 (14 px).
-    static let toolBarHeight: CGFloat = 43.5
-    static let toolSymbol: CGFloat = 19
+    static let tabCloseCentre: CGFloat = 20
+    /// The home mark's centre 33.75 from the strip's left, the tabs from 60 (a line there).
+    /// Everything is moved right by `stripShift`, clear of the iPad's window controls (•••).
+    static let homeCentre: CGFloat = 33.75
+    static let tabsStart: CGFloat = 60
+    static let stripShift: CGFloat = 44
+    /// Tool bar: 44 high; the icons are 30 x 30 (drawn at Goodnotes' size inside); the selected
+    /// one on a white square 36 with corners 7.
+    static let toolBarHeight: CGFloat = 44
+    static let toolIcon: CGFloat = 30
     static let selectedTool: CGFloat = 36
     static let selectedToolCorner: CGFloat = 7
-    /// Sub bar: 43 high (86 px) and a 1 point line under it.
+    /// Left and right groups: icons 44 apart, the outer ones 22 from the edge. Middle group:
+    /// 50 apart; the dividing line (0.5 x 24) 27 from the icons next to it.
+    static let sidePitch: CGFloat = 44
+    static let sideEdge: CGFloat = 22
+    static let middlePitch: CGFloat = 50
+    static let middleDividerGap: CGFloat = 27
+    static let toolDividerHeight: CGFloat = 24
+    /// Sub bar: 43 high and a 1 point line under it.
     static let subBarHeight: CGFloat = 43
-    /// Its controls: 36 high (72 px); colour dots 18 (36 px), 44 apart (88 px); the selected
-    /// colour 20 inside a 30 ring (40 / 60 px); width marks 16 long (32 px), 1, 2, 3 thick, 44
-    /// apart, the selected one on a 37 box (74 px).
+    /// Its controls: 36 high; colour dots 18, 44 apart; the selected colour 20 inside a 30 ring;
+    /// width marks 16 long, 1, 2, 3 thick, 44 apart, the selected one on a 37 box.
     static let controlHeight: CGFloat = 36
     static let pitch: CGFloat = 44
     static let dot: CGFloat = 18
@@ -70,84 +86,152 @@ enum ChromeStyle {
 
     /// Total height of the tool bar and the sub bar (the pages start under them).
     static var barsHeight: CGFloat { toolBarHeight + subBarHeight + 1 }
+
+    /// One of the drawn icons (Assets: ChromeIcons, 30 x 30 vector templates: any size, any colour).
+    static func icon(_ name: String) -> UIImage? {
+        UIImage(named: "chrome-\(name)")?.withRenderingMode(.alwaysTemplate)
+    }
 }
 
 // MARK: - Tab strip
 
-/// The home mark and the open notes' tabs (scrolling sideways when they do not fit). The open
-/// tab has the tool bar's colour, so it joins the tool bar under it.
-final class TabStripView: UIView {
-    var onHome: (() -> Void)?
-    var onSelect: ((Int) -> Void)?
-    var onClose: ((Int) -> Void)?
-
-    private let homeButton = UIButton(type: .system)
-    private let scroll = UIScrollView()
-    private let row = UIStackView()
+/// The open tab's shape: top corners rounded, the bottom flaring out on both sides into the tool
+/// bar under it (as Goodnotes). The flares reach `tabFlare` beyond the tab's bounds.
+final class TabShapeView: UIView {
+    private let shape = CAShapeLayer()
+    var fill: UIColor? { didSet { shape.fillColor = fill?.cgColor } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = ChromeStyle.band
-        homeButton.setImage(UIImage(systemName: "house", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
-                            for: .normal)
-        homeButton.tintColor = ChromeStyle.home
-        homeButton.accessibilityLabel = "ライブラリ"
-        homeButton.accessibilityIdentifier = "tab-library"
-        homeButton.addAction(UIAction { [weak self] _ in self?.onHome?() }, for: .touchUpInside)
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.alwaysBounceHorizontal = false
-        row.axis = .horizontal
-        row.alignment = .bottom
-        row.spacing = 0
-        [homeButton, scroll].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            addSubview($0)
-        }
-        row.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(row)
-        NSLayoutConstraint.activate([
-            homeButton.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            homeButton.widthAnchor.constraint(equalToConstant: 44),
-            homeButton.heightAnchor.constraint(equalToConstant: ChromeStyle.tabHeight),
-            homeButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: homeButton.trailingAnchor, constant: 8),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: ChromeStyle.tabHeight),
-            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
+        clipsToBounds = false
+        layer.insertSublayer(shape, at: 0)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        shape.frame = bounds
+        shape.path = Self.path(width: bounds.width, height: bounds.height).cgPath
+    }
+
+    static func path(width w: CGFloat, height h: CGFloat, corner r: CGFloat = ChromeStyle.tabCorner,
+                     flare f: CGFloat = ChromeStyle.tabFlare) -> UIBezierPath {
+        let p = UIBezierPath()
+        p.move(to: CGPoint(x: -f, y: h))
+        p.addArc(withCenter: CGPoint(x: -f, y: h - f), radius: f, startAngle: .pi / 2, endAngle: 0, clockwise: false)
+        p.addLine(to: CGPoint(x: 0, y: r))
+        p.addArc(withCenter: CGPoint(x: r, y: r), radius: r, startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: true)
+        p.addLine(to: CGPoint(x: w - r, y: 0))
+        p.addArc(withCenter: CGPoint(x: w - r, y: r), radius: r, startAngle: 3 * .pi / 2, endAngle: 0, clockwise: true)
+        p.addLine(to: CGPoint(x: w, y: h - f))
+        p.addArc(withCenter: CGPoint(x: w + f, y: h - f), radius: f, startAngle: .pi, endAngle: .pi / 2, clockwise: false)
+        p.close()
+        return p
+    }
+}
+
+/// The home mark and the open notes' tabs (scrolling sideways when they do not fit). The open
+/// tab has the tool bar's colour, so it joins the tool bar under it; while the tabs scroll, it
+/// stops at the strip's edge and the others pass under it.
+final class TabStripView: UIView, UIScrollViewDelegate {
+    var onHome: (() -> Void)?
+    var onSelect: ((Int) -> Void)?
+    var onClose: ((Int) -> Void)?
+
+    private let homeButton = UIButton(type: .system)
+    private let startLine = UIView()
+    private let scroll = UIScrollView()
+    private var tabs: [UIView] = []
+    private var openIndex: Int?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = ChromeStyle.band
+        directionalLayoutMargins = .zero  // the window controls' guide below then adds only them
+        homeButton.setImage(ChromeStyle.icon("home"), for: .normal)
+        homeButton.tintColor = ChromeStyle.home
+        homeButton.accessibilityLabel = "ライブラリ"
+        homeButton.accessibilityIdentifier = "tab-library"
+        homeButton.addAction(UIAction { [weak self] _ in self?.onHome?() }, for: .touchUpInside)
+        startLine.backgroundColor = ChromeStyle.tabSeparator
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.alwaysBounceHorizontal = false
+        scroll.scrollsToTop = false
+        scroll.delegate = self
+        [startLine, homeButton, scroll].forEach(addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Where the contents start: right of the window controls (•••) of the iPad.
+    private var contentStart: CGFloat {
+        var start = safeAreaInsets.left
+        if #available(iOS 26.0, *) {
+            start = max(start, layoutGuide(for: .margins(cornerAdaptation: .horizontal)).layoutFrame.minX)
+        }
+        return start + ChromeStyle.stripShift
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let x0 = contentStart, h = bounds.height
+        let tabTop = h - ChromeStyle.tabHeight
+        homeButton.frame = CGRect(x: x0 + ChromeStyle.homeCentre - 22, y: tabTop, width: 44, height: ChromeStyle.tabHeight)
+        startLine.frame = CGRect(x: x0 + ChromeStyle.tabsStart - 0.5, y: h - ChromeStyle.tabSeparatorHeight,
+                                 width: 0.5, height: ChromeStyle.tabSeparatorHeight)
+        // The scroll view reaches a flare's width further on both sides, so the open tab's flares
+        // are not cut off at the ends.
+        let f = ChromeStyle.tabFlare
+        scroll.frame = CGRect(x: x0 + ChromeStyle.tabsStart - f, y: 0, width: max(bounds.width - x0 - ChromeStyle.tabsStart + f, 0), height: h)
+        for (i, tab) in tabs.enumerated() {
+            tab.transform = .identity
+            tab.frame = CGRect(x: f + CGFloat(i) * ChromeStyle.tabWidth, y: tabTop, width: ChromeStyle.tabWidth, height: ChromeStyle.tabHeight)
+        }
+        scroll.contentSize = CGSize(width: CGFloat(tabs.count) * ChromeStyle.tabWidth + 2 * f, height: h)
+        pinOpenTab()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { pinOpenTab() }
+
+    /// The open tab stays inside the visible part: at the left or right edge when it would
+    /// scroll out (the others scroll under it).
+    private func pinOpenTab() {
+        guard let i = openIndex, tabs.indices.contains(i) else { return }
+        let tab = tabs[i]
+        let f = ChromeStyle.tabFlare
+        let natural = f + CGFloat(i) * ChromeStyle.tabWidth
+        let lo = scroll.contentOffset.x + f, hi = scroll.contentOffset.x + scroll.bounds.width - f - ChromeStyle.tabWidth
+        let x = hi < lo ? lo : min(max(natural, lo), hi)
+        tab.transform = CGAffineTransform(translationX: x - natural, y: 0)
+        scroll.bringSubviewToFront(tab)
+    }
+
     /// The tabs (titles), the open one (nil: the library is shown).
     func setTabs(_ titles: [String], selected: Int?) {
-        row.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (i, title) in titles.enumerated() {
+        tabs.forEach { $0.removeFromSuperview() }
+        tabs = titles.enumerated().map { i, title in
             let isOpen = i == selected
-            // A thin line between two closed tabs (none next to the open one).
+            // A thin line before a closed tab (none next to the open one).
             let separated = i > 0 && !isOpen && i - 1 != selected
-            row.addArrangedSubview(tab(title, index: i, open: isOpen, separated: separated))
+            return tab(title, index: i, open: isOpen, separated: separated)
         }
-        if let selected, row.arrangedSubviews.indices.contains(selected) {
-            layoutIfNeeded()
-            scroll.scrollRectToVisible(row.arrangedSubviews[selected].frame, animated: false)
+        tabs.forEach(scroll.addSubview)
+        openIndex = selected
+        setNeedsLayout()
+        layoutIfNeeded()
+        if let selected, tabs.indices.contains(selected) {
+            let r = CGRect(x: CGFloat(selected) * ChromeStyle.tabWidth, y: 0, width: ChromeStyle.tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
+            scroll.scrollRectToVisible(r, animated: false)
+            pinOpenTab()
         }
     }
 
     private func tab(_ title: String, index: Int, open: Bool, separated: Bool) -> UIView {
-        let view = UIView()
-        view.backgroundColor = open ? ChromeStyle.toolBar : .clear
-        view.layer.cornerRadius = open ? ChromeStyle.tabCorner : 0
-        view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.widthAnchor.constraint(equalToConstant: ChromeStyle.tabWidth).isActive = true
-        view.heightAnchor.constraint(equalToConstant: ChromeStyle.tabHeight).isActive = true
+        let view = TabShapeView()
+        view.fill = open ? ChromeStyle.toolBar : nil
         view.accessibilityIdentifier = "tab-\(index)"
 
         let select = UIButton(type: .custom)
@@ -162,7 +246,7 @@ final class TabStripView: UIView {
         let close = UIButton(type: .system)
         close.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)),
                        for: .normal)
-        close.tintColor = open ? .white.withAlphaComponent(0.8) : ChromeStyle.tabClose
+        close.tintColor = open ? ChromeStyle.openTabClose : ChromeStyle.tabClose
         close.accessibilityLabel = "タブを閉じる"
         close.addAction(UIAction { [weak self] _ in self?.onClose?(index) }, for: .touchUpInside)
         let line = UIView()
@@ -184,10 +268,10 @@ final class TabStripView: UIView {
             close.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 32),
             close.heightAnchor.constraint(equalToConstant: 32),
-            line.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            line.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: -0.5),
             line.widthAnchor.constraint(equalToConstant: 0.5),
-            line.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            line.heightAnchor.constraint(equalToConstant: 20),
+            line.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            line.heightAnchor.constraint(equalToConstant: ChromeStyle.tabSeparatorHeight),
         ])
         return view
     }
@@ -197,42 +281,94 @@ final class TabStripView: UIView {
 
 /// The tools of the tool bar, in one list (add one here to add a button).
 enum ChromeTool: String, CaseIterable {
-    case search, lasso, pen, eraser, addPage
-}
+    case pageList, search, readOnly
+    case lasso, pen, eraser, textBox, image, laser, sticker, ruler
+    case addPage, export, more
 
-struct ToolBarItem {
-    enum Place {
-        /// Centre this far from the bar's left (or right) edge, as in Goodnotes.
-        case left(CGFloat), right(CGFloat)
+    enum Group { case left, middle, right }
+
+    var group: Group {
+        switch self {
+        case .pageList, .search, .readOnly: return .left
+        case .addPage, .export, .more: return .right
+        default: return .middle
+        }
     }
-    let tool: ChromeTool
-    let symbol: String
-    let label: String
-    let place: Place
-    /// Selecting it keeps it selected (a writing tool); otherwise it acts once.
-    let keepsSelection: Bool
-
-    /// Measured on the Goodnotes screenshot (825 point window): search 66, lasso 199, pen 253,
-    /// eraser 303 from the left; add page 110 from the right.
-    static let all: [ToolBarItem] = [
-        ToolBarItem(tool: .search, symbol: "magnifyingglass", label: "検索", place: .left(66), keepsSelection: false),
-        ToolBarItem(tool: .lasso, symbol: "lasso", label: "投げ縄", place: .left(199), keepsSelection: true),
-        ToolBarItem(tool: .pen, symbol: "pencil.tip", label: "ペン", place: .left(253), keepsSelection: true),
-        ToolBarItem(tool: .eraser, symbol: "eraser", label: "消しゴム", place: .left(303), keepsSelection: true),
-        ToolBarItem(tool: .addPage, symbol: "doc.badge.plus", label: "ページを追加", place: .right(110), keepsSelection: false),
-    ]
+    /// The drawn icon's name (Assets: ChromeIcons).
+    var icon: String {
+        switch self {
+        case .pageList: return "pagelist"
+        case .readOnly: return "readonly"
+        case .textBox: return "textbox"
+        case .addPage: return "addpage"
+        default: return rawValue
+        }
+    }
+    var label: String {
+        switch self {
+        case .pageList: return "ページ一覧"
+        case .search: return "検索"
+        case .readOnly: return "読む専用モード"
+        case .lasso: return "投げ縄"
+        case .pen: return "ペン"
+        case .eraser: return "消しゴム"
+        case .textBox: return "テキストボックス"
+        case .image: return "画像"
+        case .laser: return "レーザーポインター"
+        case .sticker: return "シール"
+        case .ruler: return "定規"
+        case .addPage: return "ページを追加"
+        case .export: return "書き出し"
+        case .more: return "その他"
+        }
+    }
+    /// One of these is always selected (the middle group, except the ruler).
+    var isWritingTool: Bool { group == .middle && self != .ruler }
 }
 
+/// The tool bar, as Goodnotes: three groups. Left (page list, search, read only) and right (add
+/// page, export, more) at the edges; the writing tools in the middle, centred, with a line after
+/// the lasso.
+///
+/// Selection: one writing tool (lasso ... sticker) is always selected; separately, one of the
+/// left / right tools can be (each opens its menu; selecting it keeps the writing tool). The
+/// ruler is shown or not, on its own. Read only hides the middle group (no writing) and turns off
+/// add page; it is undone by tapping it again.
+///
+/// Narrow: add page goes first; then the middle group is cut from its right and scrolls sideways.
 final class ToolBarView: UIView {
     var onTap: ((ChromeTool, UIButton) -> Void)?
     private(set) var buttons: [ChromeTool: UIButton] = [:]
     private var backgrounds: [ChromeTool: UIView] = [:]
+    private let middle = UIScrollView()
+    private let divider = UIView()
 
-    init(items: [ToolBarItem] = ToolBarItem.all) {
+    var writingTool: ChromeTool = .pen { didSet { updateSelection() } }
+    var sideTool: ChromeTool? { didSet { updateSelection() } }
+    var rulerShown = false { didSet { updateSelection() } }
+    var readOnly = false {
+        didSet {
+            middle.isHidden = readOnly
+            buttons[.addPage]?.isEnabled = !readOnly
+            buttons[.addPage]?.alpha = readOnly ? 0.35 : 1
+            updateSelection()
+        }
+    }
+
+    static let left: [ChromeTool] = [.pageList, .search, .readOnly]
+    static let right: [ChromeTool] = [.addPage, .export, .more]
+    static let middleTools: [ChromeTool] = [.lasso, .pen, .eraser, .textBox, .image, .laser, .sticker, .ruler]
+
+    init() {
         super.init(frame: .zero)
         backgroundColor = ChromeStyle.toolBar
-        let symbol = UIImage.SymbolConfiguration(pointSize: ChromeStyle.toolSymbol, weight: .regular)
-        for item in items {
+        middle.showsHorizontalScrollIndicator = false
+        middle.scrollsToTop = false
+        middle.clipsToBounds = true
+        addSubview(middle)
+        divider.backgroundColor = ChromeStyle.toolSeparator
+        middle.addSubview(divider)
+        for tool in ChromeTool.allCases {
             let back = UIView()
             back.backgroundColor = .white
             back.layer.cornerRadius = ChromeStyle.selectedToolCorner
@@ -240,49 +376,104 @@ final class ToolBarView: UIView {
             back.isHidden = true
             back.isUserInteractionEnabled = false
             let button = UIButton(type: .system)
-            button.setImage(UIImage(systemName: item.symbol, withConfiguration: symbol), for: .normal)
-            // White; the selected one in the tool bar's blue (white on white would not show;
-            // colouring it by the pen's colour comes later).
+            button.setImage(ChromeStyle.icon(tool.icon), for: .normal)
             button.tintColor = .white
-            button.accessibilityLabel = item.label
-            button.accessibilityIdentifier = "tool-\(item.tool.rawValue)"
+            button.accessibilityLabel = tool.label
+            button.accessibilityIdentifier = "tool-\(tool.rawValue)"
             button.addAction(UIAction { [weak self, weak button] _ in
                 guard let button else { return }
-                self?.onTap?(item.tool, button)
+                self?.onTap?(tool, button)
             }, for: .touchUpInside)
-            for v in [back, button] {
-                v.translatesAutoresizingMaskIntoConstraints = false
-                addSubview(v)
-            }
-            let x: NSLayoutConstraint
-            switch item.place {
-            case .left(let c): x = button.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: c)
-            case .right(let c): x = button.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -c)
-            }
-            NSLayoutConstraint.activate([
-                x,
-                button.centerYAnchor.constraint(equalTo: centerYAnchor),
-                button.widthAnchor.constraint(equalToConstant: ChromeStyle.selectedTool),
-                button.heightAnchor.constraint(equalToConstant: ChromeStyle.selectedTool),
-                back.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                back.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                back.widthAnchor.constraint(equalToConstant: ChromeStyle.selectedTool),
-                back.heightAnchor.constraint(equalToConstant: ChromeStyle.selectedTool),
-            ])
-            buttons[item.tool] = button
-            backgrounds[item.tool] = back
+            let parent: UIView = tool.group == .middle ? middle : self
+            parent.addSubview(back)
+            parent.addSubview(button)
+            buttons[tool] = button
+            backgrounds[tool] = back
         }
+        updateSelection()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The selected tool: on a white rounded square, its mark in the tool bar's blue.
-    var selected: ChromeTool? {
-        didSet {
-            for (tool, back) in backgrounds { back.isHidden = tool != selected }
-            for (tool, button) in buttons { button.tintColor = tool == selected ? ChromeStyle.toolBar : .white }
+    private func isSelected(_ tool: ChromeTool) -> Bool {
+        switch tool {
+        case .ruler: return rulerShown
+        case .readOnly: return readOnly
+        default: return tool.isWritingTool ? tool == writingTool : tool == sideTool
         }
+    }
+
+    private func updateSelection() {
+        for tool in ChromeTool.allCases {
+            let on = isSelected(tool)
+            backgrounds[tool]?.isHidden = !on
+            // Selected: the mark in the tool bar's blue on white (its colour may change later).
+            buttons[tool]?.tintColor = on ? ChromeStyle.toolBar : .white
+        }
+    }
+
+    /// The middle group's x positions (centres), from its first icon at 0, and the line's.
+    static func middleLayout() -> (centres: [ChromeTool: CGFloat], divider: CGFloat, width: CGFloat) {
+        var centres: [ChromeTool: CGFloat] = [:]
+        var x: CGFloat = 0
+        centres[.lasso] = 0
+        let line = ChromeStyle.middleDividerGap
+        x = 2 * ChromeStyle.middleDividerGap
+        for tool in middleTools.dropFirst() {
+            centres[tool] = x
+            x += ChromeStyle.middlePitch
+        }
+        let last = x - ChromeStyle.middlePitch
+        return (centres, line, last + ChromeStyle.sidePitch)  // half a slot (22) each side
+    }
+
+    /// Where everything goes for a bar `width` wide (safe area `insets`): add page shown or not,
+    /// the middle group's frame and its content width.
+    static func layout(width: CGFloat, left inset: CGFloat, right insetR: CGFloat)
+        -> (showsAddPage: Bool, middleFrame: (x: CGFloat, width: CGFloat), contentWidth: CGFloat) {
+        let m = middleLayout()
+        let leftEnd = inset + ChromeStyle.sideEdge + CGFloat(left.count - 1) * ChromeStyle.sidePitch + ChromeStyle.sideEdge
+        func rightStart(_ count: Int) -> CGFloat {
+            width - insetR - (ChromeStyle.sideEdge + CGFloat(count - 1) * ChromeStyle.sidePitch + ChromeStyle.sideEdge)
+        }
+        let centred = (width - m.width) / 2
+        for (count, shows) in [(right.count, true), (right.count - 1, false)] {
+            let end = rightStart(count)
+            if end - leftEnd >= m.width {
+                let x = min(max(centred, leftEnd), end - m.width)
+                return (shows, (x, m.width), m.width)
+            }
+        }
+        let end = rightStart(right.count - 1)
+        return (false, (leftEnd, max(end - leftEnd, 0)), m.width)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, cy = bounds.height / 2
+        let insetL = safeAreaInsets.left, insetR = safeAreaInsets.right
+        let plan = Self.layout(width: w, left: insetL, right: insetR)
+        func place(_ tool: ChromeTool, x: CGFloat) {
+            let s = ChromeStyle.selectedTool
+            buttons[tool]?.frame = CGRect(x: x - 22, y: cy - 22, width: 44, height: 44)
+            backgrounds[tool]?.frame = CGRect(x: x - s / 2, y: cy - s / 2, width: s, height: s)
+        }
+        for (i, tool) in Self.left.enumerated() {
+            place(tool, x: insetL + ChromeStyle.sideEdge + CGFloat(i) * ChromeStyle.sidePitch)
+        }
+        for (i, tool) in Self.right.reversed().enumerated() {
+            place(tool, x: w - insetR - ChromeStyle.sideEdge - CGFloat(i) * ChromeStyle.sidePitch)
+        }
+        buttons[.addPage]?.isHidden = !plan.showsAddPage
+        backgrounds[.addPage]?.isHidden = !plan.showsAddPage || !isSelected(.addPage)
+        middle.frame = CGRect(x: plan.middleFrame.x, y: 0, width: plan.middleFrame.width, height: bounds.height)
+        middle.contentSize = CGSize(width: plan.contentWidth, height: bounds.height)
+        let m = Self.middleLayout()
+        let start = ChromeStyle.sidePitch / 2
+        for (tool, x) in m.centres { place(tool, x: start + x) }
+        divider.frame = CGRect(x: start + m.divider - 0.25, y: cy - ChromeStyle.toolDividerHeight / 2,
+                               width: 0.5, height: ChromeStyle.toolDividerHeight)
     }
 }
 
@@ -315,6 +506,7 @@ final class SubBarView: UIView {
         history.addArrangedSubview(undo)
         history.addArrangedSubview(redo)
         scroll.showsHorizontalScrollIndicator = false
+        scroll.scrollsToTop = false
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 0
