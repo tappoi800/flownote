@@ -104,6 +104,20 @@ enum ChromeStyle {
     static let widthMarkLength: CGFloat = 16
     static let widthBox: CGFloat = 37
 
+    /// Switching tools (as Goodnotes, measured on a screen recording): about 0.32 s, fast at
+    /// first and slowing to a stop. The white square and the icons cross-fade; the sub bar's
+    /// contents go up and fade out while the new ones come down from above and fade in.
+    static let switchDuration: TimeInterval = 0.32
+    static let subBarSwitchShift: CGFloat = 18
+    static func animateSwitch(_ changes: @escaping () -> Void, completion: (() -> Void)? = nil) {
+        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.1, y: 0.7), controlPoint2: CGPoint(x: 0.25, y: 1))
+        let animator = UIViewPropertyAnimator(duration: switchDuration, timingParameters: timing)
+        animator.isUserInteractionEnabled = true
+        animator.addAnimations(changes)
+        if let completion { animator.addCompletion { _ in completion() } }
+        animator.startAnimation()
+    }
+
     /// Total height of the tool bar and the sub bar (the pages start under them).
     static var barsHeight: CGFloat { toolBarHeight + subBarHeight + 1 }
 
@@ -451,10 +465,46 @@ final class ToolBarView: UIView {
     var onTap: ((ChromeTool, UIButton) -> Void)?
     private(set) var buttons: [ChromeTool: UIButton] = [:]
     private var backgrounds: [ChromeTool: UIView] = [:]
+    /// The coloured icons (lasso ... laser), over the white line ones: shown when selected.
+    private var colouredIcons: [ChromeTool: UIImageView] = [:]
     private let middle = UIScrollView()
     private let divider = UIView()
 
     var writingTool: ChromeTool = .pen { didSet { updateSelection() } }
+
+    /// A writing tool selected with the switching animation (cross-fades), or at once.
+    func setWritingTool(_ tool: ChromeTool, animated: Bool) {
+        guard animated, tool != writingTool, window != nil else {
+            writingTool = tool
+            return
+        }
+        let old = writingTool
+        // Tools whose mark changes colour (no coloured icon): their mark cross-dissolves.
+        for t in [old, tool] where colouredIcons[t] == nil {
+            if let button = buttons[t] {
+                UIView.transition(with: button, duration: ChromeStyle.switchDuration,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState], animations: {})
+            }
+        }
+        // The squares and the coloured icons go from what is shown now (halfway through an
+        // earlier switch, say) to their new alpha.
+        let views = ChromeTool.allCases.flatMap { [backgrounds[$0], colouredIcons[$0]] }.compactMap { $0 }
+        let shown = views.map { CGFloat(($0.layer.presentation() ?? $0.layer).opacity) }
+        writingTool = tool  // selection and the marks' colours now (under the dissolve)
+        for (view, alpha) in zip(views, shown) {
+            view.layer.removeAllAnimations()
+            view.alpha = alpha
+        }
+        ChromeStyle.animateSwitch { [weak self] in
+            guard let self else { return }
+            for t in ChromeTool.allCases where t.group == .middle {
+                let on = t == self.writingTool || (t == .ruler && self.rulerShown)
+                self.backgrounds[t]?.alpha = on ? 1 : 0
+                self.colouredIcons[t]?.alpha = on ? 1 : 0
+            }
+        }
+    }
+
     var sideTool: ChromeTool? { didSet { updateSelection() } }
     var rulerShown = false { didSet { updateSelection() } }
     var readOnly = false {
@@ -485,7 +535,7 @@ final class ToolBarView: UIView {
             back.backgroundColor = side ? ChromeStyle.sideSelected : .white
             back.layer.cornerRadius = side ? ChromeStyle.sideSelectedCorner : ChromeStyle.selectedToolCorner
             back.layer.cornerCurve = side ? .circular : .continuous
-            back.isHidden = true
+            back.alpha = 0
             back.isUserInteractionEnabled = false
             let button = MenuToolButton(type: .system)
             button.setImage(ChromeStyle.icon(tool.icon), for: .normal)
@@ -501,6 +551,13 @@ final class ToolBarView: UIView {
             parent.addSubview(button)
             buttons[tool] = button
             backgrounds[tool] = back
+            if tool.group == .middle, let image = ChromeStyle.selectedIcon(tool.icon) {
+                let coloured = UIImageView(image: image)
+                coloured.alpha = 0
+                coloured.isUserInteractionEnabled = false
+                parent.addSubview(coloured)
+                colouredIcons[tool] = coloured
+            }
         }
         updateSelection()
     }
@@ -519,14 +576,16 @@ final class ToolBarView: UIView {
     private func updateSelection() {
         for tool in ChromeTool.allCases {
             let on = isSelected(tool)
-            backgrounds[tool]?.isHidden = !on
+            backgrounds[tool]?.layer.removeAllAnimations()
+            backgrounds[tool]?.alpha = on ? 1 : 0
             // Selected: a middle tool's mark in the tool bar's blue on white (its colour may
             // change later); a left / right tool's mark stays white, on a dark blue square.
+            // Lasso ... laser: their coloured icon over the white one (white on white: unseen).
             let side = tool.group != .middle
-            buttons[tool]?.tintColor = on && !side ? ChromeStyle.toolBar : .white
-            // Lasso ... laser: in colour when selected (the white line icon otherwise).
-            let coloured = on && !side ? ChromeStyle.selectedIcon(tool.icon) : nil
-            buttons[tool]?.setImage(coloured ?? ChromeStyle.icon(tool.icon), for: .normal)
+            let coloured = colouredIcons[tool]
+            coloured?.layer.removeAllAnimations()
+            coloured?.alpha = on ? 1 : 0
+            buttons[tool]?.tintColor = on && !side && coloured == nil ? ChromeStyle.toolBar : .white
         }
     }
 
@@ -574,6 +633,8 @@ final class ToolBarView: UIView {
         func place(_ tool: ChromeTool, x: CGFloat) {
             let s = ChromeStyle.selectedTool
             buttons[tool]?.frame = CGRect(x: x - 22, y: cy - 22, width: 44, height: 44)
+            let i = ChromeStyle.toolIcon
+            colouredIcons[tool]?.frame = CGRect(x: x - i / 2, y: cy - i / 2, width: i, height: i)
             backgrounds[tool]?.frame = CGRect(x: x - s / 2, y: cy - s / 2, width: s, height: s)
         }
         for (i, tool) in Self.left.enumerated() {
@@ -583,7 +644,7 @@ final class ToolBarView: UIView {
             place(tool, x: w - insetR - ChromeStyle.sideEdge - CGFloat(i) * ChromeStyle.sidePitch)
         }
         buttons[.addPage]?.isHidden = !plan.showsAddPage
-        backgrounds[.addPage]?.isHidden = !plan.showsAddPage || !isSelected(.addPage)
+        backgrounds[.addPage]?.isHidden = !plan.showsAddPage
         middle.frame = CGRect(x: plan.middleFrame.x, y: 0, width: plan.middleFrame.width, height: bounds.height)
         middle.contentSize = CGSize(width: plan.contentWidth, height: bounds.height)
         let m = Self.middleLayout()
@@ -602,7 +663,9 @@ final class ToolBarView: UIView {
 final class SubBarView: UIView {
     private let history = UIStackView()
     private let scroll = UIScrollView()
-    private let row = UIStackView()
+    /// The options shown (a new row each time the tool changes; the old one leaves).
+    private var row = UIStackView()
+    private var rowTrailing: NSLayoutConstraint?
 
     init(undo: UIButton, redo: UIButton) {
         super.init(frame: .zero)
@@ -624,15 +687,10 @@ final class SubBarView: UIView {
         history.addArrangedSubview(redo)
         scroll.showsHorizontalScrollIndicator = false
         scroll.scrollsToTop = false
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 0
         for v in [line, box, history, scroll] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
-        row.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(row)
         NSLayoutConstraint.activate([
             line.leadingAnchor.constraint(equalTo: leadingAnchor),
             line.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -650,22 +708,68 @@ final class SubBarView: UIView {
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: line.topAnchor),
-            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -12),
-            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
+        makeRow()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The selected tool's options, left to right.
-    func setItems(_ items: [UIView]) {
-        row.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        items.forEach(row.addArrangedSubview)
+    /// The selected tool's options, left to right; with `animated`, the tool-switch animation.
+    func setItems(_ items: [UIView], animated: Bool = false) {
+        guard animated, window != nil else {
+            row.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            items.forEach(row.addArrangedSubview)
+            scroll.contentOffset = .zero
+            return
+        }
+        // The old row goes up and fades out; the new one comes down from above and fades in
+        // (cut at the band's top: the scroll view clips). Undo and redo stay where they are.
+        let old = row
+        let shownOld = (old.layer.presentation() ?? old.layer)
+        let oldAlpha = CGFloat(shownOld.opacity), oldTransform = shownOld.affineTransform()
+        old.layer.removeAllAnimations()
+        old.alpha = oldAlpha
+        old.transform = oldTransform
+        old.isUserInteractionEnabled = false
+        rowTrailing?.isActive = false  // the new row sets the scrolling width
+        let new = makeRow()
+        items.forEach(new.addArrangedSubview)
+        scroll.layoutIfNeeded()
         scroll.contentOffset = .zero
+        let shift = ChromeStyle.subBarSwitchShift
+        new.alpha = 0
+        new.transform = CGAffineTransform(translationX: 0, y: -shift)
+        ChromeStyle.animateSwitch({
+            old.alpha = 0
+            old.transform = CGAffineTransform(translationX: 0, y: -shift)
+            new.alpha = 1
+            new.transform = .identity
+        }, completion: { [weak self] in
+            if self?.row !== old { old.removeFromSuperview() }
+        })
+    }
+
+    /// A row of options in the scroll view, setting its scrolling width.
+    @discardableResult
+    private func makeRow() -> UIStackView {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 0
+        row.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(row)
+        let trailing = row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -12)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            trailing,
+            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+        self.row = row
+        rowTrailing = trailing
+        return row
     }
 }
 

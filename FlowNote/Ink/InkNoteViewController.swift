@@ -383,13 +383,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The tool bar's selection and the sub bar's contents for the current tool.
     private func updateChrome() {
         guard usesChrome, let subBarView else { return }
-        toolBarView.writingTool = chromeWritingTool
+        // A different writing tool: the switch is animated (as Goodnotes); the tool itself is
+        // in use at once (the Pencil writes with it during the animation).
+        let animated = toolBarView.writingTool != chromeWritingTool
+        toolBarView.setWritingTool(chromeWritingTool, animated: animated)
         if readingMode {
-            subBarView.setItems(SubBarItems.note("読む専用モード（書けません）"))
+            subBarView.setItems(SubBarItems.note("読む専用モード（書けません）"), animated: animated)
             return
         }
         guard chromeWritingTool == Self.chromeTool(for: tool) else {
-            subBarView.setItems(SubBarItems.note("\(chromeWritingTool.label)（準備中）"))
+            subBarView.setItems(SubBarItems.note("\(chromeWritingTool.label)（準備中）"), animated: animated)
             return
         }
         switch tool {
@@ -403,7 +406,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                                     self?.widthSlider.slider.value = Self.penWidths[i]
                                                     self?.updateChrome()
                                                 },
-                                                onColor: { [weak self] i in self?.selectPenColor(i) }))
+                                                onColor: { [weak self] i in self?.selectPenColor(i) }), animated: animated)
         case .eraser:
             let sizes = Self.eraserSizes
             let size = eraserSizeSlider.value
@@ -411,9 +414,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             subBarView.setItems(SubBarItems.eraser(sizes: sizes.count, selected: selected, onSize: { [weak self] i in
                 self?.eraserSizeSlider.slider.value = Self.eraserSizes[i]
                 self?.updateChrome()
-            }))
+            }), animated: animated)
         case .lasso:
-            subBarView.setItems(SubBarItems.note("投げ縄：囲んで選ぶ"))
+            subBarView.setItems(SubBarItems.note("投げ縄：囲んで選ぶ"), animated: animated)
         }
     }
 
@@ -446,6 +449,21 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             default: break  // add page: its menu opens on the tap
             }
         }
+    }
+
+    /// CI: the window as shown on screen now, animations included (their presentation
+    /// state), saved to Documents as `<name>.png`, with the time since `start` in `<name>.txt`.
+    private func saveShownScreen(_ name: String, since start: CFTimeInterval) {
+        guard let window = view.window else { return }
+        let elapsed = CACurrentMediaTime() - start
+        let layer = window.layer.presentation() ?? window.layer
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
+            layer.render(in: context.cgContext)
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? image.pngData()?.write(to: documents.appendingPathComponent("\(name).png"))
+        try? String(format: "%.3f s", elapsed).write(to: documents.appendingPathComponent("\(name).txt"),
+                                                     atomically: true, encoding: .utf8)
     }
 
     /// A left / right tool's menu or screen was closed (any way): it is no longer selected.
@@ -873,6 +891,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     if demo.hasPrefix("tool-"), let tool = ChromeTool(rawValue: String(demo.dropFirst(5))) {
                         self?.chromeTapped(tool)
+                        return
+                    }
+                    if demo == "switch-eraser" {
+                        // Pen to eraser: the screen as shown 0.1 s and 0.2 s in, and after.
+                        self?.chromeTapped(.eraser)
+                        let start = CACurrentMediaTime()
+                        for (name, delay) in [("0.1", 0.1), ("0.2", 0.2), ("end", 0.8)] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                                self?.saveShownScreen("switch-\(name)", since: start)
+                            }
+                        }
                         return
                     }
                     guard demo.hasPrefix("search") else { return }
