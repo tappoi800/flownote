@@ -313,7 +313,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Switching tools puts any lasso selection down.
         didSet {
             if tool != oldValue, selection != nil { commitSelection() }
-            if tool != oldValue { updateChrome() }
+            if tool != oldValue {
+                chromeWritingTool = Self.chromeTool(for: tool)
+                updateChrome()
+            }
         }
     }
 
@@ -329,19 +332,52 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// A pen-up waits: what waits for the stroke being written to end (a tab switch).
     private var afterPenUp: [() -> Void] = []
 
+    /// The writing tool selected in the tool bar (pen, eraser, lasso, or one that does nothing
+    /// yet: text box, image, laser, sticker).
+    private var chromeWritingTool: ChromeTool = .pen
+    /// Read only (the tool bar's 読む専用モード): nothing is written; the writing tools are hidden.
+    private(set) var readingMode = false
+
+    static func chromeTool(for tool: Tool) -> ChromeTool {
+        switch tool {
+        case .pen: return .pen
+        case .eraser: return .eraser
+        case .lasso: return .lasso
+        }
+    }
+
     private func setTool(_ newTool: Tool) {
         tool = newTool
+        chromeWritingTool = Self.chromeTool(for: newTool)
         toolSwitch.selectedSegmentIndex = [Tool.pen, .eraser, .lasso].firstIndex(of: newTool) ?? 0
+        updateChrome()
+    }
+
+    /// Read only on or off (after the stroke being written, if any).
+    private func setReadingMode(_ on: Bool) {
+        guard on != readingMode else { return }
+        if isWriting { return whenPenUp { [weak self] in self?.setReadingMode(on) } }
+        if on, selection != nil { commitSelection() }
+        readingMode = on
+        input.isEnabled = !on
+        selectionPan.isEnabled = !on
+        if on { setPullArmed(false) }
+        toolBarView.readOnly = on
+        updateHistoryButtons()
         updateChrome()
     }
 
     /// The tool bar's selection and the sub bar's contents for the current tool.
     private func updateChrome() {
         guard usesChrome, let subBarView else { return }
-        switch tool {
-        case .pen: toolBarView.selected = .pen
-        case .eraser: toolBarView.selected = .eraser
-        case .lasso: toolBarView.selected = .lasso
+        toolBarView.writingTool = chromeWritingTool
+        if readingMode {
+            subBarView.setItems(SubBarItems.note("読む専用モード（書けません）"))
+            return
+        }
+        guard chromeWritingTool == Self.chromeTool(for: tool) else {
+            subBarView.setItems(SubBarItems.note("\(chromeWritingTool.label)（準備中）"))
+            return
         }
         switch tool {
         case .pen:
@@ -373,11 +409,27 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .pen: setTool(.pen)
         case .eraser: setTool(.eraser)
         case .lasso: setTool(.lasso)
-        case .search:
-            toolBarView.selected = .search
-            subBarView?.setItems(SubBarItems.note("ノート内を検索", action: { [weak self] in self?.onSearch?() }))
-            onSearch?()
-        case .addPage: break  // its menu (the page menu) opens on the tap
+        case .textBox, .image, .laser, .sticker:
+            // Not working yet: only selected.
+            chromeWritingTool = item
+            updateChrome()
+        case .ruler:
+            toolBarView.rulerShown.toggle()  // shown or not (look only for now)
+        case .readOnly:
+            setReadingMode(!readingMode)
+        case .pageList, .search, .export, .more, .addPage:
+            // One of the left / right tools is selected (the writing tool stays); each opens its
+            // menu: the existing screens for now.
+            toolBarView.sideTool = toolBarView.sideTool == item ? nil : item
+            guard toolBarView.sideTool == item else { return }
+            switch item {
+            case .pageList: onShowPageList?()
+            case .search: onSearch?()
+            case .export:
+                flushEdits()
+                onExport?()
+            default: break  // add page: its menu opens on the tap; more: nothing yet
+            }
         }
     }
 
@@ -526,6 +578,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.frame = view.bounds
         scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrollView.delegate = self
+        // A tap on the status bar does not jump to the first page.
+        scrollView.scrollsToTop = false
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.alwaysBounceVertical = true
         scrollView.bouncesZoom = true
@@ -796,6 +850,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if let add = toolBarView.buttons[.addPage] {
                 add.menu = makePageMenu()
                 add.showsMenuAsPrimaryAction = true
+                add.addAction(UIAction { [weak self] _ in self?.toolBarView.sideTool = .addPage }, for: .menuActionTriggered)
             }
             for bar in [toolBarView, subBar] as [UIView] {
                 bar.translatesAutoresizingMaskIntoConstraints = false
@@ -962,8 +1017,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func updateHistoryButtons() {
-        undoButton.isEnabled = note.canUndo
-        redoButton.isEnabled = note.canRedo
+        undoButton.isEnabled = note.canUndo && !readingMode
+        redoButton.isEnabled = note.canRedo && !readingMode
     }
 
     // MARK: - Note (pages in the scene, sync, changes from elsewhere)
@@ -1559,7 +1614,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let x = min(max(scrollView.contentOffset.x, minX), maxX)
             if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
         }
-        guard scrollView.isDragging, !viewingOnly else { return }
+        guard scrollView.isDragging, !viewingOnly, !readingMode else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
         setPullArmed(beyond > CGFloat(pullSlider.value))
     }
