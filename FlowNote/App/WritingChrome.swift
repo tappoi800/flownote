@@ -70,6 +70,9 @@ enum ChromeStyle {
     static let toolIcon: CGFloat = 30
     static let selectedTool: CGFloat = 36
     static let selectedToolCorner: CGFloat = 7
+    /// A selected left / right tool's square: also 36, but rounder: circular corners of 12
+    /// (measured on Goodnotes with search selected: 72 px, corners following a 24 px circle).
+    static let sideSelectedCorner: CGFloat = 12
     /// Left and right groups: icons 44 apart, the outer ones 22 from the edge. Middle group:
     /// 50 apart; the dividing line (0.5 x 24) 27 from the icons next to it.
     static let sidePitch: CGFloat = 44
@@ -421,9 +424,10 @@ final class ToolBarView: UIView {
         middle.addSubview(divider)
         for tool in ChromeTool.allCases {
             let back = UIView()
-            back.backgroundColor = .white
-            back.layer.cornerRadius = ChromeStyle.selectedToolCorner
-            back.layer.cornerCurve = .continuous
+            let side = tool.group != .middle
+            back.backgroundColor = side ? ChromeStyle.sideSelected : .white
+            back.layer.cornerRadius = side ? ChromeStyle.sideSelectedCorner : ChromeStyle.selectedToolCorner
+            back.layer.cornerCurve = side ? .circular : .continuous
             back.isHidden = true
             back.isUserInteractionEnabled = false
             let button = UIButton(type: .system)
@@ -462,7 +466,6 @@ final class ToolBarView: UIView {
             // Selected: a middle tool's mark in the tool bar's blue on white (its colour may
             // change later); a left / right tool's mark stays white, on a dark blue square.
             let side = tool.group != .middle
-            backgrounds[tool]?.backgroundColor = side ? ChromeStyle.sideSelected : .white
             buttons[tool]?.tintColor = on && !side ? ChromeStyle.toolBar : .white
         }
     }
