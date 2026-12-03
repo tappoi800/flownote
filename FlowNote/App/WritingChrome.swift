@@ -45,9 +45,10 @@ enum ChromeStyle {
     static let eraserRing = UIColor(white: 175 / 255, alpha: 1)
 
     // Sizes (points; the screenshot has 2 pixels a point).
-    /// Tab strip under the status bar: 46. A tab is 36 high and 196 wide; its top corners 8, and
+    /// Tab strip under the status bar: 38 (the open tab's top 2 under it; as Goodnotes: on the
+    /// same iPad its top is at 68 px, the tool bar from 140 to 228 px). A tab is 36 high and 196 wide; its top corners 8, and
     /// its bottom flares out into the tool bar with a curve of 8 on each side.
-    static let tabStripHeight: CGFloat = 46
+    static let tabStripHeight: CGFloat = 38
     static let tabHeight: CGFloat = 36
     static let tabWidth: CGFloat = 196
     static let tabCorner: CGFloat = 8
