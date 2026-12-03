@@ -112,6 +112,12 @@ enum ChromeStyle {
         UIImage(named: "chrome-\(name)")?.withRenderingMode(.alwaysTemplate)
     }
 
+    /// A selected middle tool's coloured icon (Assets: ChromeIcons, `chrome-<name>-selected`,
+    /// 30 x 30 vectors in their own colours), for the tools that have one.
+    static func selectedIcon(_ name: String) -> UIImage? {
+        UIImage(named: "chrome-\(name)-selected")?.withRenderingMode(.alwaysOriginal)
+    }
+
     /// The tab's close mark (a template: any colour).
     static let tabCloseImage: UIImage = {
         let side = tabCloseSpan + 2 * tabCloseLine
@@ -518,6 +524,9 @@ final class ToolBarView: UIView {
             // change later); a left / right tool's mark stays white, on a dark blue square.
             let side = tool.group != .middle
             buttons[tool]?.tintColor = on && !side ? ChromeStyle.toolBar : .white
+            // Lasso ... laser: in colour when selected (the white line icon otherwise).
+            let coloured = on && !side ? ChromeStyle.selectedIcon(tool.icon) : nil
+            buttons[tool]?.setImage(coloured ?? ChromeStyle.icon(tool.icon), for: .normal)
         }
     }
 
