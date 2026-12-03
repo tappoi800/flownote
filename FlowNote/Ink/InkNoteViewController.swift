@@ -206,6 +206,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // Pull past the last page to add a page.
     private let pullSlider = TuningSlider(title: "追加の引っ張り", range: 30...240, value: 90, format: "%.0f", identifier: "pullToAdd")
+    /// The tabs' width when two do not fit (part of their usual width).
+    private let narrowTabSlider = TuningSlider(title: "狭い時のタブ幅", range: 0.3...1, value: 0.6, format: "%.2f",
+                                               identifier: "narrowTabWidth")
     private let pullLabel = UILabel()
     private var pullArmed = false
 
@@ -427,20 +430,27 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             toolBarView.rulerShown.toggle()  // shown or not (look only for now)
         case .readOnly:
             setReadingMode(!readingMode)
-        case .pageList, .search, .export, .more, .addPage:
-            // One of the left / right tools is selected (the writing tool stays); each opens its
-            // menu: the existing screens for now.
+        case .more:
+            // No menu yet: selected until it is tapped again.
             toolBarView.sideTool = toolBarView.sideTool == item ? nil : item
-            guard toolBarView.sideTool == item else { return }
+        case .pageList, .search, .export, .addPage:
+            // One of the left / right tools is selected (the writing tool stays) while its menu
+            // or screen is open (the existing screens for now): `sideMenuClosed` takes it off.
+            toolBarView.sideTool = item
             switch item {
             case .pageList: onShowPageList?()
             case .search: onSearch?()
             case .export:
                 flushEdits()
                 onExport?()
-            default: break  // add page: its menu opens on the tap; more: nothing yet
+            default: break  // add page: its menu opens on the tap
             }
         }
+    }
+
+    /// A left / right tool's menu or screen was closed (any way): it is no longer selected.
+    func sideMenuClosed(_ tool: ChromeTool) {
+        if toolBarView.sideTool == tool { toolBarView.sideTool = nil }
     }
 
     /// A stroke is being written (the Pencil is down).
@@ -857,12 +867,21 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let subBar = SubBarView(undo: undoButton, redo: redoButton)
             subBarView = subBar
             toolBarView.onTap = { [weak self] item, _ in self?.chromeTapped(item) }
-            // CI screenshot: search selected (look only).
-            if UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") == "search" { toolBarView.sideTool = .search }
-            if let add = toolBarView.buttons[.addPage] {
+            // CI screenshots: search opened (and closed again).
+            if let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs"), demo.hasPrefix("search") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    self?.chromeTapped(.search)
+                    guard demo == "search-closed" else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        self?.view.window?.rootViewController?.presentedViewController?.dismiss(animated: true)
+                    }
+                }
+            }
+            if let add = toolBarView.buttons[.addPage] as? MenuToolButton {
                 add.menu = makePageMenu()
                 add.showsMenuAsPrimaryAction = true
                 add.addAction(UIAction { [weak self] _ in self?.toolBarView.sideTool = .addPage }, for: .menuActionTriggered)
+                add.onMenuEnd = { [weak self] in self?.sideMenuClosed(.addPage) }
             }
             for bar in [toolBarView, subBar] as [UIView] {
                 bar.translatesAutoresizingMaskIntoConstraints = false
@@ -913,7 +932,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
-        let tuning = makePanel([widthSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider], axis: .vertical)
+        let tuning = makePanel([widthSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider], axis: .vertical)
+        narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white

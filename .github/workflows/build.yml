@@ -182,11 +182,11 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/0-baseline.png
 
           # The tab strip with many tabs: the open one held at the left / right, the first one
-          # open, and search selected in the tool bar (look only).
-          for mode in left right first search; do
+          # open, search opened and closed again, and a narrow strip (narrower tabs).
+          for mode in left right first search-open search-closed narrow; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
-            sleep 8
+            sleep 11
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done
@@ -455,8 +455,9 @@ jobs:
           # margins). Since the pages are laid out as in Goodnotes (edge to edge, gap 11), the demo
           # page starts 177 pt further left and 25 pt higher: the same ink, moved. The tab strip,
           # tool bar and sub bar (iPad) then moved it 332 px down (measured on the screenshots; 331
-          # with the 43.5 pt tool bar, 1 px more since it is 44 as Goodnotes).
-          DEMO_SHIFT = (-354, -50 + 332)
+          # with the 43.5 pt tool bar, 1 px more since it is 44 as Goodnotes; 16 px less since the
+          # tab strip is 8 pt lower, as Goodnotes).
+          DEMO_SHIFT = (-354, -50 + 316)
           def dark_in(path, box):
               box = (box[0] + DEMO_SHIFT[0], box[1] + DEMO_SHIFT[1], box[2] + DEMO_SHIFT[0], box[3] + DEMO_SHIFT[1])
               return sum(Image.open(path).convert("L").crop(box).histogram()[:80])
