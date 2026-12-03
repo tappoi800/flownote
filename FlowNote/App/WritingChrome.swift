@@ -474,7 +474,10 @@ final class ToolBarView: UIView {
 
     /// A writing tool selected with the switching animation (cross-fades), or at once.
     func setWritingTool(_ tool: ChromeTool, animated: Bool) {
-        guard animated, tool != writingTool, window != nil else {
+        // The same tool again (the chrome is updated twice in one switch): a switch under way
+        // goes on.
+        guard tool != writingTool else { return }
+        guard animated, window != nil else {
             writingTool = tool
             return
         }
@@ -576,15 +579,17 @@ final class ToolBarView: UIView {
     private func updateSelection() {
         for tool in ChromeTool.allCases {
             let on = isSelected(tool)
-            backgrounds[tool]?.layer.removeAllAnimations()
-            backgrounds[tool]?.alpha = on ? 1 : 0
+            // Only what changes is set (at once): a switch's cross-fade, already headed to the
+            // same alpha, goes on when another part (side tool, ruler) changes meanwhile.
+            for view in [backgrounds[tool], colouredIcons[tool]].compactMap({ $0 }) where view.alpha != (on ? 1 : 0) {
+                view.layer.removeAllAnimations()
+                view.alpha = on ? 1 : 0
+            }
             // Selected: a middle tool's mark in the tool bar's blue on white (its colour may
             // change later); a left / right tool's mark stays white, on a dark blue square.
             // Lasso ... laser: their coloured icon over the white one (white on white: unseen).
             let side = tool.group != .middle
             let coloured = colouredIcons[tool]
-            coloured?.layer.removeAllAnimations()
-            coloured?.alpha = on ? 1 : 0
             buttons[tool]?.tintColor = on && !side && coloured == nil ? ChromeStyle.toolBar : .white
         }
     }
