@@ -200,14 +200,13 @@ jobs:
             xcrun simctl io "$UDID" screenshot "shots/8-tool-$tool.png"
           done
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
-          rm -f "$DOCS/demo-closing"
+          # The app saves the screen itself while search closes (0.04 s and 0.1 s after the close).
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs search-closing
-          for k in $(seq 1 40); do [ -f "$DOCS/demo-closing" ] && break; sleep 0.5; done
-          [ -f "$DOCS/demo-closing" ] || echo "::warning::search was not closed in time"
-          sleep 2
+          sleep 10
           assert_running "search closing"
-          xcrun simctl io "$UDID" screenshot shots/8-search-closing.png
+          DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
+          for k in 0 1; do cp "$DOCS/closing-$k.png" "shots/8-search-closing-$k.png" || echo "::warning::closing-$k.png was not saved"; done
+          cat "$DOCS/closing.txt" || echo "::warning::closing.txt was not saved"
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteMode PencilKit -FlowNoteDemoInk YES
