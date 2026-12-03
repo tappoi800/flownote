@@ -867,13 +867,25 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let subBar = SubBarView(undo: undoButton, redo: redoButton)
             subBarView = subBar
             toolBarView.onTap = { [weak self] item, _ in self?.chromeTapped(item) }
-            // CI screenshots: search opened (and closed again).
-            if let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs"), demo.hasPrefix("search") {
+            // CI screenshots: search opened (and closed again, or being closed: the closing then
+            // slowed down so a screenshot catches it halfway), or a writing tool selected.
+            if let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    if demo.hasPrefix("tool-"), let tool = ChromeTool(rawValue: String(demo.dropFirst(5))) {
+                        self?.chromeTapped(tool)
+                        return
+                    }
+                    guard demo.hasPrefix("search") else { return }
                     self?.chromeTapped(.search)
-                    guard demo == "search-closed" else { return }
+                    guard demo != "search-open" else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                        self?.view.window?.rootViewController?.presentedViewController?.dismiss(animated: true)
+                        guard let window = self?.view.window else { return }
+                        if demo == "search-closing" {
+                            window.layer.speed = 0.04
+                            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                            try? Data().write(to: documents.appendingPathComponent("demo-closing"))
+                        }
+                        window.rootViewController?.presentedViewController?.dismiss(animated: true)
                     }
                 }
             }

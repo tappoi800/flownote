@@ -703,30 +703,75 @@ final class RootViewController: UIViewController {
     }
 }
 
-/// A screen that calls `onClose` once it has gone away, however it was closed (its close button,
-/// a tap outside, a swipe down, or a choice that closes it).
+/// A screen that calls `onClose` the moment it starts to close, however it is closed (its close
+/// button, a tap outside, a swipe down, or a choice that closes it), without waiting for the
+/// closing animation. A swipe down counts once the finger lets go and it does close.
 final class ClosingNavigationController: UINavigationController {
     var onClose: (() -> Void)?
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        closing(self)
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        guard isBeingDismissed || presentingViewController == nil else { return }
-        onClose?()
-        onClose = nil
+        closed(self)
+    }
+
+    fileprivate var callback: (() -> Void)? {
+        get { onClose }
+        set { onClose = newValue }
     }
 }
 
-/// A menu (action sheet) that calls `onClose` once it has gone away (cancelled, a tap outside, or
-/// an item chosen).
+/// A menu (action sheet) that calls `onClose` the moment it starts to close (cancelled, a tap
+/// outside, or an item chosen).
 final class ClosingAlertController: UIAlertController {
     var onClose: (() -> Void)?
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        closing(self)
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        guard isBeingDismissed || presentingViewController == nil else { return }
-        onClose?()
-        onClose = nil
+        closed(self)
     }
+
+    fileprivate var callback: (() -> Void)? {
+        get { onClose }
+        set { onClose = newValue }
+    }
+}
+
+private protocol Closing: UIViewController {
+    var callback: (() -> Void)? { get set }
+}
+extension ClosingNavigationController: Closing {}
+extension ClosingAlertController: Closing {}
+
+/// Being dismissed: the callback now, or (a swipe) once the finger lets go and it does close.
+private func closing(_ controller: some Closing) {
+    guard controller.isBeingDismissed else { return }
+    if let coordinator = controller.transitionCoordinator, coordinator.isInteractive {
+        coordinator.notifyWhenInteractionChanges { [weak controller] context in
+            guard let controller, !context.isCancelled else { return }
+            controller.callback?()
+            controller.callback = nil
+        }
+    } else {
+        controller.callback?()
+        controller.callback = nil
+    }
+}
+
+/// Gone without a dismissal seen before (as before: then, at the latest).
+private func closed(_ controller: some Closing) {
+    guard controller.isBeingDismissed || controller.presentingViewController == nil else { return }
+    controller.callback?()
+    controller.callback = nil
 }
 
 extension RootViewController: UIDocumentPickerDelegate {
