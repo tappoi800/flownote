@@ -463,6 +463,68 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
+    /// CI: the window made as narrow as half the screen (Split View) or its width changing, as
+    /// the system does it (the window's frame).
+    /// - `tuning-wide`, `tuning-narrow-top`, `tuning-narrow-bottom`: the tuning panels open,
+    ///   their rows scrolled to the top or the end.
+    /// - `resize`: the width going back and forth between the screen's and half of it (as a
+    ///   Split View divider dragged), then kept changing a little around 700 (the divider held
+    ///   but moving: still resizing, never settled) for screenshots taken meanwhile; 25 s in
+    ///   all. The frames drawn meanwhile without any PDF tile are counted (`resize.txt`).
+    private func runWindowDemo(_ demo: String) {
+        guard let window = view.window else { return }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let screen = window.bounds.size
+        // The tuning panels: in a window as high as an 11-inch iPad's in landscape (820), whole
+        // width or half of it (Split View); the simulator's screen is higher.
+        let full = demo.hasPrefix("tuning-") ? CGSize(width: screen.width, height: min(screen.height, 820)) : screen
+        let half = CGSize(width: (full.width * 0.49).rounded(), height: full.height)
+        if demo.hasPrefix("tuning-") {
+            window.frame = CGRect(origin: .zero, size: demo.contains("narrow") ? half : full)
+            tuningPanels.forEach { $0.isHidden = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let panels = self?.tuningPanelViews else { return }
+                let end = demo.hasSuffix("bottom")
+                panels.left.scroll(toEnd: end)
+                panels.right.scroll(toEnd: end)
+                let text = "tuning \(demo): left \(panels.left.frame) scrolls \(panels.left.scrolls), right \(panels.right.frame) scrolls \(panels.right.scrolls)"
+                try? text.write(to: documents.appendingPathComponent("\(demo).txt"), atomically: true, encoding: .utf8)
+            }
+            return
+        }
+        let start = CACurrentMediaTime()
+        TileWatch.shared.start()
+        var log = ""
+        var lastLog = -1.0
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            let t = CACurrentMediaTime() - start
+            guard t < 25 else {
+                window.frame = CGRect(origin: .zero, size: full)
+                return timer.invalidate()
+            }
+            // Back and forth every 3 s, slowing at the ends (as a finger), twice; then around 700.
+            let width: CGFloat
+            if t < 6 {
+                let k = (1 - cos(t / 3 * 2 * .pi)) / 2
+                width = (full.width - (full.width - half.width) * k).rounded()
+            } else if t < 7 {
+                width = (full.width + (700 - full.width) * CGFloat(t - 6)).rounded()
+            } else {
+                width = (700 + 12 * sin((t - 7) * 2 * .pi * 2)).rounded()
+            }
+            window.frame = CGRect(origin: .zero, size: CGSize(width: width, height: full.height))
+            window.layoutIfNeeded()
+            if t - lastLog >= 0.25 {
+                lastLog = t
+                let counts = TileWatch.shared.counts
+                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f, frames %d, without PDF %d\n", t, width,
+                              window.bounds.width, self?.metalView.bounds.width ?? -1, counts.frames, counts.white)
+                try? log.write(to: documents.appendingPathComponent("resize.txt"), atomically: true, encoding: .utf8)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     /// CI: `pen-narrow-<width>[-dropdown]`: the sub bar's width.
     private static var demoSubBarWidth: CGFloat? {
         guard let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs"), demo.hasPrefix("pen-narrow-"),
@@ -621,6 +683,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var toolbarPanel: UIView?
     private let tuningButton = UIButton(type: .system)
     private var tuningPanels: [UIView] = []
+    /// The two tuning panels (left, right), for CI.
+    private var tuningPanelViews: (left: ScrollingPanel, right: ScrollingPanel)?
     private let hookStrengthSlider = TuningSlider(title: "ヒゲ取り", range: 0...1, value: 0.5, format: "%.2f", identifier: "hookStrength")
     /// "Nearly no pressure": fraction of the stroke's typical pressure (at strength 0.5).
     private let hookForceSlider = TuningSlider(title: "ヒゲの筆圧", range: 0.02...0.5, value: 0.15, format: "%.2f", identifier: "hookForce")
@@ -976,6 +1040,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                         }
                         return
                     }
+                    if demo.hasPrefix("tuning-") || demo == "resize" {
+                        self?.runWindowDemo(demo)
+                        return
+                    }
                     guard demo.hasPrefix("search") else { return }
                     self?.chromeTapped(.search)
                     guard demo != "search-open" else { return }
@@ -1068,7 +1136,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
         penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
-        let tuning = makePanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider], axis: .vertical)
+        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider])
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -1086,9 +1154,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             pullLabel.widthAnchor.constraint(equalToConstant: 200),
             pullLabel.heightAnchor.constraint(equalToConstant: 36),
         ])
-        let shapeTuningPanel = makePanel([holdTimeSlider, holdRadiusSlider, lineTolSlider, cornerTolSlider, closeTolSlider,
-                                          circleRatioSlider, shapeTolSlider, angleSnapSlider, squareSnapSlider,
-                                          triangleSnapSlider, hapticsToggle], axis: .vertical)
+        let shapeTuningPanel = ScrollingPanel([holdTimeSlider, holdRadiusSlider, lineTolSlider, cornerTolSlider, closeTolSlider,
+                                               circleRatioSlider, shapeTolSlider, angleSnapSlider, squareSnapSlider,
+                                               triangleSnapSlider, hapticsToggle])
         view.addSubview(toolbar)
         view.addSubview(tuning)
         view.addSubview(shapeTuningPanel)
@@ -1121,6 +1189,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             tuning.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             tuning.bottomAnchor.constraint(equalTo: tuningButton.topAnchor, constant: -8),
         ])
+        // Only over the pages: under the tool bar and the sub bar (never over or behind them),
+        // scrolling when the rows do not fit; side by side, each at most half the width.
+        let pagesTop = usesChrome ? ChromeStyle.barsHeight : 0
+        for panel in [tuning, shapeTuningPanel] {
+            NSLayoutConstraint.activate([
+                panel.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: pagesTop + 8),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+                panel.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, multiplier: 0.5, constant: -18),
+            ])
+        }
+        tuningPanelViews = (tuning, shapeTuningPanel)
     }
 
     /// The note is only viewed here (iPhone): no writing, erasing, lasso, pages or undo.
@@ -1661,6 +1740,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let zoom = scrollView.zoomScale
         let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom)
 
+        let hadLayout = layout != nil
+        let oldPageIDs = layoutPageIDs
         let newLayout = OpenTimings.measure("4a show: page layout") { PDFLayout(note: note, width: width, pixel: pixel, equalWidth: Self.equalPageWidth, gap: CGFloat(pageGapSlider.value)) }
         layout = newLayout
         layoutPageIDs = note.toc.pages.map(\.id)
@@ -1672,7 +1753,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         contentView.frame = CGRect(origin: .zero, size: newLayout.contentSize)
         scrollView.contentSize = newLayout.contentSize
 
-        renderer.setLayout(newLayout, pageMap: nil)
+        // Pages that were shown keep their old picture (stretched) until the new one is drawn.
+        if hadLayout {
+            let newIndex = Dictionary(layoutPageIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            var pageMap: [Int: Int] = [:]
+            for (old, id) in oldPageIDs.enumerated() { if let i = newIndex[id] { pageMap[old] = i } }
+            renderer.setLayout(newLayout, stretchingFrom: pageMap)
+        } else {
+            renderer.setLayout(newLayout, pageMap: nil)
+        }
 
         // The ink is reloaded from the note at the new size (the note keeps it in page units).
         loadedPages = []

@@ -99,6 +99,9 @@ enum RenderCommand {
     /// A new page layout; `pageMap` (old index -> new index) keeps tiles of pages that stay,
     /// nil drops every tile (new width).
     case layout(PDFLayout, pageMap: [Int: Int]?)
+    /// The pages' sizes changed (the width): the tiles on screen are shown stretched until new
+    /// ones are drawn, once the width has settled (`pageMap`: old index -> new index).
+    case stretch(PDFLayout, pageMap: [Int: Int])
     /// Draw these tiles before any other; `done` runs on the main thread once they are ready.
     case prepare(region: CGRect, level: Int, done: () -> Void)
     /// `done` runs on the main thread after the next frame with everything handed over so far.
@@ -220,6 +223,13 @@ final class NoteRenderer {
 
     /// A new page layout (pages inserted, moved or removed: `pageMap` keeps their tiles; nil:
     /// new width, every tile drawn again).
+    /// See `RenderCommand.stretch`.
+    func setLayout(_ layout: PDFLayout, stretchingFrom pageMap: [Int: Int]) {
+        self.layout = layout
+        newCommands.append(.stretch(layout, pageMap: pageMap))
+        setNeedsRender()
+    }
+
     func setLayout(_ layout: PDFLayout, pageMap: [Int: Int]?) {
         self.layout = layout
         newCommands.append(.layout(layout, pageMap: pageMap))
@@ -421,6 +431,45 @@ struct RenderFrameRecord {
     var moved = false
 }
 
+/// CI: frames drawn while the window's width changes, and those among them that showed pages
+/// needing a PDF background without any PDF tile (white pages).
+final class TileWatch {
+    static let shared = TileWatch()
+    private let lock = UnfairLock()
+    private var on = false
+    private var frames = 0
+    private var white = 0
+
+    var isOn: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return on
+    }
+
+    func start() {
+        lock.lock()
+        on = true
+        frames = 0
+        white = 0
+        lock.unlock()
+    }
+
+    func record(tiles: Int, pagesNeedTiles: Bool) {
+        lock.lock()
+        if on {
+            frames += 1
+            if pagesNeedTiles && tiles == 0 { white += 1 }
+        }
+        lock.unlock()
+    }
+
+    var counts: (frames: Int, white: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (frames, white)
+    }
+}
+
 /// The render thread's frame records, read by the frame log on the main thread (with `tryLock`
 /// only: the main thread never waits for them).
 final class RenderLog {
@@ -571,6 +620,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             case .layout(let layout, let pageMap):
                 self.layout = layout
                 if let pageMap { tiles.update(layout: layout, pageMap: pageMap) } else { tiles.reset(layout: layout) }
+            case .stretch(let layout, let pageMap):
+                self.layout = layout
+                tiles.stretch(layout: layout, pageMap: pageMap)
             case .prepare(let region, let level, let done):
                 tiles.prepare(region: region, level: level) { DispatchQueue.main.async(execute: done) }
             case .afterFrame(let done):
@@ -807,6 +859,12 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
 
         let level = PDFTileCache.level(forPixelsPerUnit: pixelsPerUnit)
         let drawList = tiles.tilesToDraw(visible: visible, prefetch: prefetch, level: level)
+        // The width changing: frames keep coming until it has settled, then the sharp tiles.
+        if tiles.isSettling { needsDraw = true }
+        if TileWatch.shared.isOn {
+            TileWatch.shared.record(tiles: drawList.count,
+                                    pagesNeedTiles: layout.pages.contains { $0.needsTiles && $0.frame.intersects(visible) })
+        }
         encoder.setRenderPipelineState(resources.tile)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
         encoder.setFragmentSamplerState(resources.sampler, index: 0)

@@ -31,7 +31,11 @@ final class TuningSlider: UIStackView {
             slider.value = saved
         }
         self.identifier = identifier
-        slider.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        // 170 wide; narrower when the panel is (a narrow window), down to 70.
+        let width = slider.widthAnchor.constraint(equalToConstant: 170)
+        width.priority = .defaultHigh
+        width.isActive = true
+        slider.widthAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
         slider.accessibilityIdentifier = identifier
         slider.addTarget(self, action: #selector(changed), for: .valueChanged)
         [titleLabel, slider, valueLabel].forEach(addArrangedSubview)
@@ -100,4 +104,67 @@ func makePanel(_ views: [UIView], axis: NSLayoutConstraint.Axis) -> UIView {
     ])
     panel.translatesAutoresizingMaskIntoConstraints = false
     return panel
+}
+
+/// A tall panel of rows (the tuning panels): as tall as its rows when there is room, else as
+/// tall as it may be (`maxHeight`, set by whoever places it) with the rows scrolling; as wide
+/// as its rows, or narrower (the sliders get shorter) when `maxWidth` says so.
+final class ScrollingPanel: UIVisualEffectView {
+    let scroll = PanelScrollView()
+    let stack: UIStackView
+
+    init(_ views: [UIView]) {
+        stack = UIStackView(arrangedSubviews: views)
+        super.init(effect: UIBlurEffect(style: .systemThinMaterial))
+        layer.cornerRadius = 12
+        clipsToBounds = true
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.alignment = .fill
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.delaysContentTouches = false
+        scroll.alwaysBounceVertical = false
+        scroll.showsHorizontalScrollIndicator = false
+        contentView.addSubview(scroll)
+        scroll.addSubview(stack)
+        let natural = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        // As large as the rows, unless the place given is smaller.
+        let fullHeight = scroll.heightAnchor.constraint(equalTo: scroll.contentLayoutGuide.heightAnchor)
+        fullHeight.priority = UILayoutPriority(700)
+        let fullWidth = widthAnchor.constraint(equalToConstant: natural.width + 24)
+        fullWidth.priority = UILayoutPriority(700)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: contentView.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -6),
+            // Scrolls up and down only.
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -24),
+            fullHeight, fullWidth,
+        ])
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Whether the rows scroll (not all shown).
+    var scrolls: Bool { scroll.contentSize.height > scroll.bounds.height + 0.5 }
+
+    /// CI: scrolled to the top or the end.
+    func scroll(toEnd: Bool) {
+        layoutIfNeeded()
+        let y = toEnd ? max(0, scroll.contentSize.height - scroll.bounds.height) : 0
+        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+    }
+}
+
+/// Scrolls when dragged from a row's title, or from a switch; a slider keeps its drag.
+final class PanelScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { !(view is UISlider) }
 }
