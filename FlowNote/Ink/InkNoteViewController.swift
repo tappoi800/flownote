@@ -506,8 +506,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             window.layoutIfNeeded()
             if t - lastLog >= 0.25 {
                 lastLog = t
-                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f
-", t, width, window.bounds.width,
+                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f\n", t, width, window.bounds.width,
                               self?.metalView.bounds.width ?? -1)
                 try? log.write(to: documents.appendingPathComponent("resize.txt"), atomically: true, encoding: .utf8)
             }
