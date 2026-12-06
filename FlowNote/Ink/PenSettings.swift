@@ -33,9 +33,10 @@ struct PenSlot: Codable, Equatable {
 
 /// The pen's settings, the same in every window: the three widths (each with its line style),
 /// the colours (the seven first ones, then the ones the person added) and which are selected.
-/// Every change is announced (`changed`) so each window's sub bar follows.
+/// Every change is announced (`changed`) so each window's sub bar follows, and kept on the
+/// device (with the eraser's size and the tool last used), so the app opens as it was left.
 final class PenSettings {
-    static let shared = PenSettings()
+    static let shared = PenSettings(defaults: .standard, remembers: !RootViewController.isDemoLaunch)
     static let changed = Notification.Name("FlowNotePenSettingsChanged")
 
     /// Page units: the page's width is 1000; shown as millimetres of an A4 page (210 mm wide).
@@ -52,6 +53,23 @@ final class PenSettings {
     private(set) var selectedSlot = 0
     private(set) var colors: [SIMD3<Float>] = PenSettings.builtInColors
     private(set) var selectedColor = InkColors.defaultIndex
+    /// The eraser's size (page units) and the tool last selected (0 pen, 1 eraser, 2 lasso).
+    private(set) var eraserSize: Float = 16
+    private(set) var tool = 0
+
+    /// Where the settings are kept (UserDefaults, as JSON).
+    static let key = "FlowNote.penSettings"
+    private let defaults: UserDefaults
+    /// CI launches neither read nor keep them (each step starts the same).
+    private let remembers: Bool
+
+    init(defaults: UserDefaults, remembers: Bool) {
+        self.defaults = defaults
+        self.remembers = remembers
+        // The eraser's size from before (the tuning panel's slider kept it) until it is kept here.
+        if let size = defaults.object(forKey: "FlowNoteTuning.eraserSize") as? Float, (4...80).contains(size) { eraserSize = size }
+        if remembers { load() }
+    }
 
     /// The selected width (page units), line style and colour.
     var width: Float { slots[selectedSlot].width }
@@ -77,6 +95,18 @@ final class PenSettings {
         guard slots[selectedSlot].width != width else { return }
         slots[selectedSlot].width = width
         announce()
+    }
+
+    func setEraserSize(_ size: Float) {
+        guard size != eraserSize, size > 0 else { return }
+        eraserSize = size
+        announce()
+    }
+
+    func setTool(_ tool: Int) {
+        guard tool != self.tool else { return }
+        self.tool = tool
+        save()  // nothing on screen follows it (each window keeps its own tool)
     }
 
     func selectColor(_ index: Int) {
@@ -137,7 +167,51 @@ final class PenSettings {
     }
 
     private func announce() {
+        save()
         NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    /// What is kept. Line styles are kept as numbers: a style a later version adds reads back
+    /// as solid here.
+    private struct Stored: Codable {
+        var widths: [Float]
+        var styles: [Int]
+        var selectedSlot: Int
+        var colors: [[Float]]
+        var selectedColor: Int
+        var eraserSize: Float?
+        var tool: Int?
+    }
+
+    private func save() {
+        guard remembers else { return }
+        let stored = Stored(widths: slots.map(\.width), styles: slots.map(\.style.rawValue), selectedSlot: selectedSlot,
+                            colors: colors.map { [$0.x, $0.y, $0.z] }, selectedColor: selectedColor,
+                            eraserSize: eraserSize, tool: tool)
+        if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.key) }
+    }
+
+    /// Reads the kept settings; anything missing or out of range stays as at first.
+    private func load() {
+        guard let data = defaults.data(forKey: Self.key), let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        let range = Self.width(millimetres: Self.millimetreRange.lowerBound)...Self.width(millimetres: Self.millimetreRange.upperBound)
+        if stored.widths.count == slots.count {
+            for i in slots.indices {
+                let width = stored.widths[i]
+                if width.isFinite { slots[i].width = Swift.min(Swift.max(width, range.lowerBound), range.upperBound) }
+                if i < stored.styles.count { slots[i].style = LineStyle(rawValue: stored.styles[i]) ?? .solid }
+            }
+        }
+        if slots.indices.contains(stored.selectedSlot) { selectedSlot = stored.selectedSlot }
+        let read = stored.colors.compactMap { c -> SIMD3<Float>? in
+            guard c.count == 3, c.allSatisfy({ $0.isFinite }) else { return nil }
+            return SIMD3(c[0], c[1], c[2]).clamped(lowerBound: SIMD3(repeating: 0), upperBound: SIMD3(repeating: 1))
+        }
+        // The seven first colours are always there (as kept, if they were changed).
+        if read.count >= Self.builtInColors.count { colors = read }
+        if colors.indices.contains(stored.selectedColor) { selectedColor = stored.selectedColor }
+        if let size = stored.eraserSize, size.isFinite, size > 0 { eraserSize = size }
+        if let tool = stored.tool, (0...2).contains(tool) { self.tool = tool }
     }
 }
 

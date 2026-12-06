@@ -54,14 +54,21 @@ final class RootViewController: UIViewController {
 
     init(sessionID: String) {
         sessionKey = "FlowNote.session.\(sessionID)"
+        isDemo = Self.isDemoLaunch
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    /// CI: launched with a `-FlowNoteDemo…` (or timing, zoom, finger) argument. Such launches
+    /// remember nothing (tabs, pen settings), so each CI step starts the same.
+    static var isDemoLaunch: Bool {
         let defaults = UserDefaults.standard
         let demoKeys = ["FlowNoteDemoInk", "FlowNoteDemoLasso", "FlowNoteDemoScribble", "FlowNoteDemoScribbleSetup",
                         "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo"]
-        isDemo = demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
+        return demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
             || defaults.bool(forKey: "FlowNoteAddPageTiming") || defaults.bool(forKey: "FlowNoteSearchTiming")
             || defaults.bool(forKey: "FlowNoteSyncTiming") || defaults.bool(forKey: "FlowNoteGoodnotesTiming")
-        super.init(nibName: nil, bundle: nil)
+            || defaults.string(forKey: "FlowNoteDemoTabs") != nil
     }
 
     @available(*, unavailable)
