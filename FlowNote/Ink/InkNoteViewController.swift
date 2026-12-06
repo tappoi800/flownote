@@ -317,6 +317,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         didSet {
             if tool != oldValue, selection != nil { commitSelection() }
             if tool != oldValue {
+                // Kept: the app opens with the tool last used.
+                PenSettings.shared.setTool([Tool.pen, .eraser, .lasso].firstIndex(of: tool) ?? 0)
                 chromeWritingTool = Self.chromeTool(for: tool)
                 updateChrome()
             }
@@ -404,9 +406,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let sizes = Self.eraserSizes
             let size = eraserSizeSlider.value
             let selected = sizes.indices.min { abs(sizes[$0] - size) < abs(sizes[$1] - size) } ?? 0
-            subBarView.setItems(SubBarItems.eraser(sizes: sizes.count, selected: selected, onSize: { [weak self] i in
-                self?.eraserSizeSlider.slider.value = Self.eraserSizes[i]
-                self?.updateChrome()
+            subBarView.setItems(SubBarItems.eraser(sizes: sizes.count, selected: selected, onSize: { i in
+                PenSettings.shared.setEraserSize(Self.eraserSizes[i])
             }), animated: animated)
         case .lasso:
             subBarView.setItems(SubBarItems.note("投げ縄：囲んで選ぶ"), animated: animated)
@@ -999,7 +1000,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 subBar.heightAnchor.constraint(equalToConstant: ChromeStyle.subBarHeight + 1),
             ])
             updateChrome()
+            // The tool last used (kept on the device).
+            let saved = PenSettings.shared.tool
+            if saved != 0 { setTool([Tool.pen, .eraser, .lasso][saved]) }
         }
+        // The eraser's size: kept with the pen's settings (the same in every window).
+        eraserSizeSlider.slider.value = PenSettings.shared.eraserSize
+        eraserSizeSlider.onChange = { PenSettings.shared.setEraserSize($0) }
+        NotificationCenter.default.addObserver(self, selector: #selector(penSettingsChanged), name: PenSettings.changed, object: nil)
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
         searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
         searchHighlight.strokeColor = UIColor.systemOrange.cgColor
@@ -1091,6 +1099,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// The note is only viewed here (iPhone): no writing, erasing, lasso, pages or undo.
     private var viewingOnly: Bool { note.policy.readOnly }
+
+    /// The eraser's size changed (here or in another window): the sub bar shows it.
+    @objc private func penSettingsChanged() {
+        let size = PenSettings.shared.eraserSize
+        guard eraserSizeSlider.value != size else { return }
+        eraserSizeSlider.slider.value = size
+        if tool == .eraser, chromeWritingTool == .eraser, !readingMode {
+            updateChrome()  // the eraser's bar is made again: the selected size moves
+        }
+    }
 
     @objc private func toolSwitched() {
         tool = [Tool.pen, .eraser, .lasso][toolSwitch.selectedSegmentIndex]
