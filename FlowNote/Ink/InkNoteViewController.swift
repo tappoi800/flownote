@@ -1588,15 +1588,33 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func currentViewState() -> NoteViewState {
         let width = max(scrollView.contentSize.width, 1)
-        return NoteViewState(zoom: Double(scrollView.zoomScale),
-                             x: Double(scrollView.contentOffset.x / width),
-                             y: Double(scrollView.contentOffset.y / width))
+        var state = NoteViewState(zoom: Double(scrollView.zoomScale),
+                                  x: Double(scrollView.contentOffset.x / width),
+                                  y: Double(scrollView.contentOffset.y / width))
+        // The page at the screen's top (or the first one below it, in the gap between pages).
+        if let layout, layout.pages.count == layoutPageIDs.count, scrollView.zoomScale > 0 {
+            let top = scrollView.contentOffset.y / scrollView.zoomScale
+            if let i = layout.pages.firstIndex(where: { $0.frame.maxY > top }) ?? layout.pages.indices.last {
+                let frame = layout.pages[i].frame
+                state.page = layoutPageIDs[i]
+                state.pageY = Double((top - frame.minY) / max(frame.height, 1))
+            }
+        }
+        return state
     }
 
     private func apply(_ state: NoteViewState) {
         scrollView.zoomScale = snappedZoom(min(max(CGFloat(state.zoom), 1), Self.maxZoomFactor))
         let width = scrollView.contentSize.width
-        scrollView.contentOffset = snapped(CGPoint(x: CGFloat(state.x) * width, y: CGFloat(state.y) * width))
+        var y = CGFloat(state.y) * width
+        // Back to the page it was on, wherever that page is now.
+        if let page = state.page, let pageY = state.pageY, pageY.isFinite, let layout,
+           layout.pages.count == layoutPageIDs.count, let i = layoutPageIDs.firstIndex(of: page) {
+            let frame = layout.pages[i].frame
+            y = (frame.minY + CGFloat(pageY) * frame.height) * scrollView.zoomScale
+        }
+        let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+        scrollView.contentOffset = snapped(CGPoint(x: CGFloat(state.x) * width, y: min(max(y, 0), maxY)))
         renderer.setNeedsRender()
     }
 

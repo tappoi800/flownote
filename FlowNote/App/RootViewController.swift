@@ -53,10 +53,13 @@ final class RootViewController: UIViewController {
     private var libraryObserver: NSObjectProtocol?
 
     init(sessionID: String) {
-        sessionKey = "FlowNote.session.\(sessionID)"
+        sessionKey = Self.sessionKey(sessionID)
         isDemo = Self.isDemoLaunch
         super.init(nibName: nil, bundle: nil)
     }
+
+    /// Where a window's tabs are remembered (UserDefaults), per scene session.
+    static func sessionKey(_ sessionID: String) -> String { "FlowNote.session.\(sessionID)" }
 
     /// CI: launched with a `-FlowNoteDemo…` (or timing, zoom, finger) argument. Such launches
     /// remember nothing (tabs, pen settings), so each CI step starts the same.
