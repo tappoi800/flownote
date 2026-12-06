@@ -153,6 +153,6 @@ extension SIMD3 where Scalar == Float {
         } else {
             color.getRed(&r, green: &g, blue: &b, alpha: &a)
         }
-        self.init(Float(min(max(r, 0), 1)), Float(min(max(g, 0), 1)), Float(min(max(b, 0), 1)))
+        self.init(Float(Swift.min(Swift.max(r, 0), 1)), Float(Swift.min(Swift.max(g, 0), 1)), Float(Swift.min(Swift.max(b, 0), 1)))
     }
 }
