@@ -431,6 +431,45 @@ struct RenderFrameRecord {
     var moved = false
 }
 
+/// CI: frames drawn while the window's width changes, and those among them that showed pages
+/// needing a PDF background without any PDF tile (white pages).
+final class TileWatch {
+    static let shared = TileWatch()
+    private let lock = UnfairLock()
+    private var on = false
+    private var frames = 0
+    private var white = 0
+
+    var isOn: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return on
+    }
+
+    func start() {
+        lock.lock()
+        on = true
+        frames = 0
+        white = 0
+        lock.unlock()
+    }
+
+    func record(tiles: Int, pagesNeedTiles: Bool) {
+        lock.lock()
+        if on {
+            frames += 1
+            if pagesNeedTiles && tiles == 0 { white += 1 }
+        }
+        lock.unlock()
+    }
+
+    var counts: (frames: Int, white: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (frames, white)
+    }
+}
+
 /// The render thread's frame records, read by the frame log on the main thread (with `tryLock`
 /// only: the main thread never waits for them).
 final class RenderLog {
@@ -822,6 +861,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         let drawList = tiles.tilesToDraw(visible: visible, prefetch: prefetch, level: level)
         // The width changing: frames keep coming until it has settled, then the sharp tiles.
         if tiles.isSettling { needsDraw = true }
+        if TileWatch.shared.isOn {
+            TileWatch.shared.record(tiles: drawList.count,
+                                    pagesNeedTiles: layout.pages.contains { $0.needsTiles && $0.frame.intersects(visible) })
+        }
         encoder.setRenderPipelineState(resources.tile)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
         encoder.setFragmentSamplerState(resources.sampler, index: 0)

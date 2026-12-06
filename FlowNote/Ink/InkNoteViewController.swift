@@ -467,8 +467,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// the system does it (the window's frame).
     /// - `tuning-wide`, `tuning-narrow-top`, `tuning-narrow-bottom`: the tuning panels open,
     ///   their rows scrolled to the top or the end.
-    /// - `resize`: the width going back and forth between the screen's and half of it for 20 s
-    ///   (as a Split View divider dragged), for screenshots taken meanwhile.
+    /// - `resize`: the width going back and forth between the screen's and half of it (as a
+    ///   Split View divider dragged), then kept changing a little around 700 (the divider held
+    ///   but moving: still resizing, never settled) for screenshots taken meanwhile; 25 s in
+    ///   all. The frames drawn meanwhile without any PDF tile are counted (`resize.txt`).
     private func runWindowDemo(_ demo: String) {
         guard let window = view.window else { return }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -491,23 +493,32 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             return
         }
         let start = CACurrentMediaTime()
+        TileWatch.shared.start()
         var log = ""
         var lastLog = -1.0
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             let t = CACurrentMediaTime() - start
-            guard t < 20 else {
+            guard t < 25 else {
                 window.frame = CGRect(origin: .zero, size: full)
                 return timer.invalidate()
             }
-            // Back and forth every 3 s, slowing at the ends (as a finger).
-            let k = (1 - cos(t / 3 * 2 * .pi)) / 2
-            let width = (full.width - (full.width - half.width) * k).rounded()
+            // Back and forth every 3 s, slowing at the ends (as a finger), twice; then around 700.
+            let width: CGFloat
+            if t < 6 {
+                let k = (1 - cos(t / 3 * 2 * .pi)) / 2
+                width = (full.width - (full.width - half.width) * k).rounded()
+            } else if t < 7 {
+                width = (full.width + (700 - full.width) * CGFloat(t - 6)).rounded()
+            } else {
+                width = (700 + 12 * sin((t - 7) * 2 * .pi * 2)).rounded()
+            }
             window.frame = CGRect(origin: .zero, size: CGSize(width: width, height: full.height))
             window.layoutIfNeeded()
             if t - lastLog >= 0.25 {
                 lastLog = t
-                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f\n", t, width, window.bounds.width,
-                              self?.metalView.bounds.width ?? -1)
+                let counts = TileWatch.shared.counts
+                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f, frames %d, without PDF %d\n", t, width,
+                              window.bounds.width, self?.metalView.bounds.width ?? -1, counts.frames, counts.white)
                 try? log.write(to: documents.appendingPathComponent("resize.txt"), atomically: true, encoding: .utf8)
             }
         }

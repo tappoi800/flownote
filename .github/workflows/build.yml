@@ -229,17 +229,24 @@ jobs:
             DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
             cat "$DOCS/$mode.txt" 2>/dev/null || echo "::warning::$mode.txt was not saved"; echo
           done
-          # The window's width changing (back and forth every 3 s): the PDF must stay on screen.
+          # The window's width changing (back and forth, then kept moving around 700): the PDF must
+          # stay on screen; screenshots while it keeps changing, and no frame without the PDF.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs resize
-          sleep 7
-          for k in 1 2 3 4; do
+          sleep 15
+          for k in 1 2 3; do
             xcrun simctl io "$UDID" screenshot "shots/13-resize-$k.png"
-            sleep 0.7
+            sleep 1
           done
+          sleep 12
           assert_running "resize"
           DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
           cat "$DOCS/resize.txt" 2>/dev/null | sed 's/^/RESIZE /' || echo "::warning::resize.txt was not saved"
+          LAST="$(tail -n 1 "$DOCS/resize.txt" 2>/dev/null)"
+          case "$LAST" in
+            *"without PDF 0") ;;
+            *) echo "::error::While the width changed, frames were drawn without the PDF: $LAST"; exit 1 ;;
+          esac
           # A colour tapped: the app saves the screen as shown at several times after the press.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs pen-press
