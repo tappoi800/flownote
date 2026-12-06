@@ -329,8 +329,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let toolBarView = ToolBarView()
     private var subBarView: SubBarView?
     private var usesChrome: Bool { !viewingOnly }
-    /// The pen's three widths and the eraser's three sizes (page units), set from the sub bar.
-    static let penWidths: [Float] = [1.2, 2.0, 3.0]
+    /// The eraser's three sizes (page units), set from the sub bar. The pen's widths and
+    /// colours: `PenSettings` (the same in every window).
     static let eraserSizes: [Float] = [10, 16, 30]
     /// A pen-up waits: what waits for the stroke being written to end (a tab switch).
     private var afterPenUp: [() -> Void] = []
@@ -397,16 +397,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         switch tool {
         case .pen:
-            let widths = Self.penWidths
-            let width = widthSlider.value
-            let selectedWidth = widths.indices.min { abs(widths[$0] - width) < abs(widths[$1] - width) } ?? 0
-            subBarView.setItems(SubBarItems.pen(widths: widths.map { CGFloat($0) }, selectedWidth: selectedWidth,
-                                                colors: InkColors.all.map(\.ui), selectedColor: penColorIndex,
-                                                onWidth: { [weak self] i in
-                                                    self?.widthSlider.slider.value = Self.penWidths[i]
-                                                    self?.updateChrome()
-                                                },
-                                                onColor: { [weak self] i in self?.selectPenColor(i) }), animated: animated)
+            // The pen's bar follows the settings itself (`PenSettings.changed`): made once.
+            guard !(subBarView.content is PenBarView) else { return }
+            subBarView.setContent(PenBarView(presenter: { [weak self] in self }), animated: animated)
         case .eraser:
             let sizes = Self.eraserSizes
             let size = eraserSizeSlider.value
@@ -469,6 +462,49 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
+    /// CI: `pen-narrow-<width>[-dropdown]`: the sub bar's width.
+    private static var demoSubBarWidth: CGFloat? {
+        guard let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs"), demo.hasPrefix("pen-narrow-"),
+              let width = Double(demo.dropFirst("pen-narrow-".count).prefix { $0.isNumber }) else { return nil }
+        return CGFloat(width)
+    }
+
+    /// CI screenshots of the pen's sub bar (look only): the second width dashed and the third
+    /// dotted (`pen-styles`), their stroke settings open (`pen-stroke`), the selected colour's
+    /// picker open (`pen-picker`), a colour tapped (`pen-press`: the screen saved as shown at
+    /// several times), narrow (`pen-narrow-<width>`, with `-dropdown`: the widths' dropdown).
+    private func runPenDemo(_ demo: String) {
+        let settings = PenSettings.shared
+        settings.selectSlot(1)
+        settings.setStyle(.dashed)
+        settings.selectSlot(2)
+        settings.setStyle(.dotted)
+        settings.selectSlot(1)
+        if demo == "pen-styles" {
+            // Two added colours (after the seven first ones).
+            settings.addColor(SIMD3(0.2, 0.7, 0.75))
+            settings.addColor(SIMD3(0.55, 0.35, 0.2))
+            settings.selectColor(InkColors.defaultIndex)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, let bar = self.subBarView?.content as? PenBarView else { return }
+            switch demo {
+            case "pen-stroke": bar.demoOpenStrokeSettings()
+            case "pen-picker": bar.demoOpenPicker()
+            case "pen-press":
+                let start = CACurrentMediaTime()
+                bar.demoTap(color: 0)
+                for delay in [0.05, 0.15, 0.27, 0.4, 0.6, 1.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        self?.saveShownScreen("press-\(delay)", since: start)
+                    }
+                }
+            default:
+                if demo.hasSuffix("-dropdown") { bar.demoOpenDropdown() }
+            }
+        }
+    }
+
     /// A left / right tool's menu or screen was closed (any way): it is no longer selected.
     func sideMenuClosed(_ tool: ChromeTool) {
         if toolBarView.sideTool == tool { toolBarView.sideTool = nil }
@@ -483,8 +519,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if inkView.live == nil { action() } else { afterPenUp.append(action) }
     }
     private let toolSwitch = UISegmentedControl(items: ["ペン", "消しゴム", "投げ縄"])
-    private var penColor = InkColors.all[InkColors.defaultIndex].rgb
-    private var penColorIndex = InkColors.defaultIndex
+    private var penColor: SIMD3<Float> { PenSettings.shared.color }
+    private var penColorIndex: Int { PenSettings.shared.selectedColor }
     private var colorButtons: [UIButton] = []
 
     // Lasso: circle, move, transform block, cut and paste
@@ -513,7 +549,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let eraserCursor = CAShapeLayer()
 
     // Tuning (page units: 1000 = width of the widest page)
-    private let widthSlider = TuningSlider(title: "太さ", range: 0.5...8, value: 1.2, identifier: "penWidth")
+    /// The sub bar's width marks: their thickness is the pen's width times this.
+    private let penIconRatioSlider = TuningSlider(title: "太さアイコン比", range: 0.3...2, value: 1, format: "%.2f",
+                                                  identifier: "penIconRatio")
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
     private let inkCrossSlider = TuningSlider(title: "インク通過", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
     /// Minimum scribble pace: reversals per second (independent of size and zoom).
@@ -892,6 +930,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // slowed down so a screenshot catches it halfway), or a writing tool selected.
             if let demo = UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    if demo.hasPrefix("pen-") {
+                        self?.runPenDemo(demo)
+                        return
+                    }
                     if demo.hasPrefix("tool-"), let tool = ChromeTool(rawValue: String(demo.dropFirst(5))) {
                         self?.chromeTapped(tool)
                         return
@@ -951,7 +993,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 toolBarView.heightAnchor.constraint(equalToConstant: ChromeStyle.toolBarHeight),
                 subBar.topAnchor.constraint(equalTo: toolBarView.bottomAnchor),
                 subBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                subBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                // CI (`-FlowNoteDemoTabs pen-narrow-<width>`): the sub bar as narrow as in a small window.
+                Self.demoSubBarWidth.map { subBar.widthAnchor.constraint(equalToConstant: $0) }
+                    ?? subBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 subBar.heightAnchor.constraint(equalToConstant: ChromeStyle.subBarHeight + 1),
             ])
             updateChrome()
@@ -989,7 +1033,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
-        let tuning = makePanel([widthSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider], axis: .vertical)
+        penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
+        let tuning = makePanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider], axis: .vertical)
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -1056,8 +1101,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func selectPenColor(_ index: Int) {
-        penColor = InkColors.all[index].rgb
-        penColorIndex = index
+        PenSettings.shared.selectColor(index)
         for (i, b) in colorButtons.enumerated() { b.layer.borderWidth = i == index ? 3 : 0 }
         if tool == .eraser || tool == .lasso {
             setTool(.pen)
@@ -1939,7 +1983,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             strokeFrame = pageFrame
             let zoom = scrollView.zoomScale
             // Width in page units, converted to canvas units; not divided by the zoom.
-            let stroke = InkStroke(width: CGFloat(widthSlider.value) * canvasUnitsPerPageUnit, color: penColor)
+            let stroke = InkStroke(width: CGFloat(PenSettings.shared.width) * canvasUnitsPerPageUnit, color: penColor)
             // Drawn only on its page while written: off the page it is not shown (and not on
             // another page), back on the page it goes on (as Goodnotes).
             stroke.clip = pageFrame
