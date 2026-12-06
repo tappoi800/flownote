@@ -51,7 +51,11 @@ final class InkGPUStore {
     }
 
     static func segments(of stroke: RenderStroke) -> [GPUSegment] {
-        segments(points: stroke.points, width: stroke.width, color: stroke.color)
+        // Dashed or dotted: each dash (a dot: one point) is its own run of capsules.
+        if let pieces = InkGeometry.patternPieces(stroke.points, style: stroke.style, width: stroke.width, phase: stroke.phase) {
+            return pieces.flatMap { segments(points: $0, width: stroke.width, color: stroke.color) }
+        }
+        return segments(points: stroke.points, width: stroke.width, color: stroke.color)
     }
 
     static func segments(points: [CGPoint], width: CGFloat, color: SIMD3<Float>) -> [GPUSegment] {

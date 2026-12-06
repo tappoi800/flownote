@@ -492,6 +492,30 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             switch demo {
             case "pen-stroke": bar.demoOpenStrokeSettings()
             case "pen-picker": bar.demoOpenPicker()
+            case "pen-draw":
+                // Written as with the Pencil: a solid, a dashed and a dotted line, a dashed wave,
+                // then the eraser across the dashed and dotted lines (the pattern stays put).
+                var time: TimeInterval = 1
+                func write(_ points: [CGPoint]) {
+                    self.handle(.down, [.init(location: points[0], time: time)])
+                    for p in points.dropFirst().dropLast() {
+                        time += 1 / 240
+                        self.handle(.move, [.init(location: p, time: time)])
+                    }
+                    time += 1 / 240
+                    self.handle(.up, [.init(location: points[points.count - 1], time: time)])
+                    time += 0.5
+                }
+                func line(_ y: CGFloat) -> [CGPoint] { (0...120).map { CGPoint(x: 120 + CGFloat($0) * 5, y: y) } }
+                for (slot, y) in [(0, 380), (1, 440), (2, 500)] as [(Int, CGFloat)] {
+                    settings.selectSlot(slot)
+                    write(line(y))
+                }
+                settings.selectSlot(1)
+                write((0...120).map { CGPoint(x: 120 + CGFloat($0) * 5, y: 580 + sin(CGFloat($0) / 8) * 30) })
+                self.setTool(.eraser)
+                write((0...40).map { CGPoint(x: 400, y: 420 + CGFloat($0) * 2.5) })
+                self.setTool(.pen)
             case "pen-press":
                 let start = CACurrentMediaTime()
                 bar.demoTap(color: 0)
@@ -1293,6 +1317,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         result.points = stride(from: 0, to: stroke.p.count - 1, by: 2).map {
             CGPoint(x: origin.x + CGFloat(stroke.p[$0]) * k, y: origin.y + CGFloat(stroke.p[$0 + 1]) * k)
         }
+        result.style = stroke.style
+        result.phase = CGFloat(stroke.ph ?? 0) * k
         return result
     }
 
@@ -1305,7 +1331,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             flat.append(Float((point.x - origin.x) / k))
             flat.append(Float((point.y - origin.y) / k))
         }
-        return PageStroke(p: flat, w: Float(stroke.width / k), c: [stroke.color.x, stroke.color.y, stroke.color.z])
+        var result = PageStroke(p: flat, w: Float(stroke.width / k), c: [stroke.color.x, stroke.color.y, stroke.color.z])
+        if stroke.style != .solid {
+            result.s = stroke.style.rawValue
+            // Within one period of its pattern (the pattern is the same).
+            let period = stroke.style.pattern(width: stroke.width)?.period ?? 0
+            result.ph = Float((period > 0 ? stroke.phase.truncatingRemainder(dividingBy: period) : 0) / k)
+        }
+        return result
     }
 
     /// The page a stroke belongs to: the one its middle is on (or the nearest one).
@@ -1890,10 +1923,21 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let runs = Self.pieces(of: stroke.points, inside: frame)
         guard let first = runs.first else { return [] }
         if runs.count == 1, first.count == stroke.points.count { return [stroke] }
+        // Dashed or dotted: each part keeps the pattern where it was along the whole line.
+        let whole = stroke.points
+        var along: CGFloat = 0
+        var phases: [CGFloat] = []
+        for run in runs {
+            along = stroke.style == .solid ? 0 : InkGeometry.arcPosition(of: run[0], along: whole, from: along)
+            phases.append(stroke.phase + along)
+        }
         stroke.points = first
-        return [stroke] + runs.dropFirst().map { run in
+        stroke.phase = phases[0]
+        return [stroke] + zip(runs.dropFirst(), phases.dropFirst()).map { run, phase in
             let piece = InkStroke(width: stroke.width, color: stroke.color)
             piece.points = run
+            piece.style = stroke.style
+            piece.phase = phase
             return piece
         }
     }
@@ -2020,6 +2064,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let zoom = scrollView.zoomScale
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(PenSettings.shared.width) * canvasUnitsPerPageUnit, color: penColor)
+            stroke.style = PenSettings.shared.style
             // Drawn only on its page while written: off the page it is not shown (and not on
             // another page), back on the page it goes on (as Goodnotes).
             stroke.clip = pageFrame

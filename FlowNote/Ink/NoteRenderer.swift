@@ -49,6 +49,8 @@ struct RenderStroke {
     let width: CGFloat
     let color: SIMD3<Float>
     let bounds: CGRect
+    let style: LineStyle
+    let phase: CGFloat
 
     var id: ObjectIdentifier { ObjectIdentifier(owner) }
 
@@ -59,6 +61,8 @@ struct RenderStroke {
         width = stroke.width
         color = stroke.color
         bounds = stroke.bounds
+        style = stroke.style
+        phase = stroke.phase
     }
 
     /// The stroke being written, with the predicted points after it (no bounds needed).
@@ -68,6 +72,8 @@ struct RenderStroke {
         width = stroke.width
         color = stroke.color
         bounds = .null
+        style = stroke.style
+        phase = stroke.phase
         clip = stroke.clip
     }
 

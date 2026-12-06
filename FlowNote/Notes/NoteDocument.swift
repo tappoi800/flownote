@@ -1331,6 +1331,24 @@ enum InkDrawing {
             let c = stroke.c.count == 3 ? stroke.c : [0, 0, 0]
             cg.setStrokeColor(CGColor(srgbRed: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1))
             cg.setLineWidth(max(CGFloat(stroke.w) * unit, 0.01))
+            if stroke.style != .solid {
+                // Dashed or dotted: each dash (a dot: one point) its own path.
+                let points = stride(from: 0, to: stroke.p.count - 1, by: 2).map {
+                    CGPoint(x: CGFloat(stroke.p[$0]), y: CGFloat(stroke.p[$0 + 1]))
+                }
+                if let pieces = InkGeometry.patternPieces(points, style: stroke.style, width: CGFloat(stroke.w),
+                                                          phase: CGFloat(stroke.ph ?? 0)) {
+                    cg.beginPath()
+                    for piece in pieces {
+                        cg.move(to: CGPoint(x: piece[0].x * unit, y: piece[0].y * unit))
+                        for p in piece.count == 1 ? piece : Array(piece.dropFirst()) {
+                            cg.addLine(to: CGPoint(x: p.x * unit, y: p.y * unit))
+                        }
+                    }
+                    cg.strokePath()
+                    continue
+                }
+            }
             cg.beginPath()
             cg.move(to: CGPoint(x: CGFloat(stroke.p[0]) * unit, y: CGFloat(stroke.p[1]) * unit))
             if stroke.p.count == 2 {

@@ -13,6 +13,9 @@ final class InkStroke {
     var color: SIMD3<Float>
     /// While being written: shown only inside this rectangle (its page), canvas units.
     var clip: CGRect?
+    /// Solid, dashed or dotted, and where along its pattern the line starts (canvas units).
+    var style = LineStyle.solid
+    var phase: CGFloat = 0
     private var cachedBounds: CGRect?
 
     init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
@@ -32,6 +35,7 @@ final class InkStroke {
     func scale(by factor: CGFloat) {
         points = points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
         width *= factor
+        phase *= factor
     }
 
     /// A new stroke with `transform` applied to the points; the width follows the transform's
@@ -40,6 +44,8 @@ final class InkStroke {
         let scale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
         let result = InkStroke(width: width * scale, color: newColor ?? color)
         result.points = points.map { $0.applying(transform) }
+        result.style = style
+        result.phase = phase * scale
         return result
     }
 }

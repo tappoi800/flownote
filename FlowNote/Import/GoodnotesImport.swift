@@ -349,7 +349,12 @@ enum GoodnotesImport {
         let points = ArraySlice(stroke.points)
 
         if let dash = stroke.dash {
-            return dashes(points, dash: dash, width: points.first?.width ?? 1).map { make($0, width: points.first?.width ?? 1) }
+            // Dashed (dash > 0) or dotted (0): one stroke of that style, the width of its start
+            // (FlowNote draws its own pattern: dashes 3 widths long, dots 2 widths apart).
+            var line = make(points, width: points.first?.width ?? 1)
+            line.s = (dash > 0 ? LineStyle.dashed : LineStyle.dotted).rawValue
+            line.ph = 0
+            return [line]
         }
         // Width the same all along: one stroke.
         let widths = points.map(\.width)
@@ -383,43 +388,4 @@ enum GoodnotesImport {
         return out
     }
 
-    /// The dashes of a dashed line (`dash` long, as far apart), or its dots (`dash` 0: dots one
-    /// line width across, two widths apart).
-    static func dashes(_ points: ArraySlice<(x: CGFloat, y: CGFloat, width: CGFloat)>, dash: CGFloat,
-                       width: CGFloat) -> [ArraySlice<(x: CGFloat, y: CGFloat, width: CGFloat)>] {
-        let on = dash > 0 ? dash : 0.01
-        let off = dash > 0 ? dash : width * 2
-        var out: [ArraySlice<(x: CGFloat, y: CGFloat, width: CGFloat)>] = []
-        var current: [(x: CGFloat, y: CGFloat, width: CGFloat)] = []
-        var drawing = true
-        var left = on
-        guard var previous = points.first else { return [] }
-        current.append(previous)
-        for point in points.dropFirst() {
-            var from = previous
-            var length = hypot(point.x - from.x, point.y - from.y)
-            while length > left {
-                let t: CGFloat = left / length
-                let cx: CGFloat = from.x + (point.x - from.x) * t
-                let cy: CGFloat = from.y + (point.y - from.y) * t
-                let cut: (x: CGFloat, y: CGFloat, width: CGFloat) = (x: cx, y: cy, width: point.width)
-                if drawing {
-                    current.append(cut)
-                    out.append(ArraySlice(current))
-                    current = []
-                } else {
-                    current = [cut]
-                }
-                drawing.toggle()
-                length -= left
-                left = drawing ? on : off
-                from = cut
-            }
-            left -= length
-            if drawing { current.append(point) }
-            previous = point
-        }
-        if drawing, !current.isEmpty { out.append(ArraySlice(current)) }
-        return out
-    }
 }
