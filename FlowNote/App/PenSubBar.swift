@@ -153,7 +153,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         for (i, button) in widthButtons.enumerated() {
             button.configure(slot: settings.slots[i], selected: i == settings.selectedSlot)
         }
-        stack.selected = settings.selectedSlot
+        stack.selectedIndex = settings.selectedSlot
         inkIcon.tintColor = settings.color.uiColor
         if dots.count != settings.colors.count {
             // A colour added or deleted: the dots are made again.
@@ -684,7 +684,7 @@ final class WidthSlotButton: UIControl {
 /// long, as Goodnotes), the selected one black, the others light grey.
 final class WidthStackButton: UIControl {
     private let bars = [CALayer(), CALayer(), CALayer()]
-    var selected = 0 { didSet { setNeedsLayout() } }
+    var selectedIndex = 0 { didSet { setNeedsLayout() } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -704,7 +704,7 @@ final class WidthStackButton: UIControl {
         for (i, bar) in bars.enumerated() {
             bar.frame = CGRect(x: bounds.midX - 8, y: y, width: 16, height: heights[i])
             bar.cornerRadius = heights[i] / 2
-            bar.backgroundColor = (i == selected ? UIColor.black : ChromeStyle.selectedBox).cgColor
+            bar.backgroundColor = (i == selectedIndex ? UIColor.black : ChromeStyle.selectedBox).cgColor
             y += heights[i] + gap
         }
         CATransaction.commit()
