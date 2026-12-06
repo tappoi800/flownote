@@ -287,6 +287,11 @@ struct NoteViewState: Codable, Equatable {
     var zoom: Double
     var x: Double
     var y: Double
+    /// The page at the top of the screen and how far down it the screen's top is (0 its top,
+    /// 1 its bottom): the tab comes back to that page even if pages were added or removed
+    /// before it meanwhile. (Remembered tabs from before have none: `y` is used.)
+    var page: UUID? = nil
+    var pageY: Double? = nil
 }
 
 extension Error {
