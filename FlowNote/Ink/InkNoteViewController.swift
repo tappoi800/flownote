@@ -471,10 +471,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     ///   (as a Split View divider dragged), for screenshots taken meanwhile.
     private func runWindowDemo(_ demo: String) {
         guard let window = view.window else { return }
-        let full = window.bounds.size
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let screen = window.bounds.size
+        // The tuning panels: in a window as high as an 11-inch iPad's in landscape (820), whole
+        // width or half of it (Split View); the simulator's screen is higher.
+        let full = demo.hasPrefix("tuning-") ? CGSize(width: screen.width, height: min(screen.height, 820)) : screen
         let half = CGSize(width: (full.width * 0.49).rounded(), height: full.height)
         if demo.hasPrefix("tuning-") {
-            if demo.contains("narrow") { window.frame = CGRect(origin: .zero, size: half) }
+            window.frame = CGRect(origin: .zero, size: demo.contains("narrow") ? half : full)
             tuningPanels.forEach { $0.isHidden = false }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let panels = self?.tuningPanelViews else { return }
@@ -482,13 +486,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 panels.left.scroll(toEnd: end)
                 panels.right.scroll(toEnd: end)
                 let text = "tuning \(demo): left \(panels.left.frame) scrolls \(panels.left.scrolls), right \(panels.right.frame) scrolls \(panels.right.scrolls)"
-                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 try? text.write(to: documents.appendingPathComponent("\(demo).txt"), atomically: true, encoding: .utf8)
             }
             return
         }
         let start = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { timer in
+        var log = ""
+        var lastLog = -1.0
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             let t = CACurrentMediaTime() - start
             guard t < 20 else {
                 window.frame = CGRect(origin: .zero, size: full)
@@ -498,6 +503,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let k = (1 - cos(t / 3 * 2 * .pi)) / 2
             let width = (full.width - (full.width - half.width) * k).rounded()
             window.frame = CGRect(origin: .zero, size: CGSize(width: width, height: full.height))
+            window.layoutIfNeeded()
+            if t - lastLog >= 0.25 {
+                lastLog = t
+                log += String(format: "%.2f s: asked %.0f, window %.0f, pages %.0f
+", t, width, window.bounds.width,
+                              self?.metalView.bounds.width ?? -1)
+                try? log.write(to: documents.appendingPathComponent("resize.txt"), atomically: true, encoding: .utf8)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
     }
