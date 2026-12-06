@@ -23,15 +23,16 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     /// wide, the options circle's centre 67.75, the line at 94, the widths' and colours'
     /// centres 44 apart, the first width 26.25 after the line.
     enum M {
-        static let penType = CGSize(width: 45.5, height: 35)
+        static let penType = CGSize(width: 46, height: 36)
         static let optionsCentre: CGFloat = 67.75
         static let options: CGFloat = 24
         static let line: CGFloat = 94
         static let lineToFirst: CGFloat = 26.25
         static let pitch: CGFloat = 44
-        /// The pen type icon's centre, 15 from the button's left; the chevron's at 34.5.
+        /// The pen type icon's centre, 15 from the button's left; the chevron's at 34.75, 1 below
+        /// the middle.
         static let iconCentre: CGFloat = 15
-        static let chevronCentre: CGFloat = 34.5
+        static let chevronCentre: CGFloat = 34.75
         /// Width marks: their line thickness is the pen's width (page units) times the tuning
         /// panel's ratio, kept between these.
         static let markThickness: ClosedRange<CGFloat> = 1...6
@@ -45,8 +46,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     private let penType = UIButton(type: .custom)
     private let inkIcon = UIImageView(image: UIImage(named: "chrome-pentype-ink")?.withRenderingMode(.alwaysTemplate))
     private let fixedIcon = UIImageView(image: UIImage(named: "chrome-pentype")?.withRenderingMode(.alwaysOriginal))
-    private let penChevron = UIImageView(image: UIImage(systemName: "chevron.down",
-                                                         withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
+    private let penChevron = UIImageView(image: ChromeStyle.barChevron)
     private let options = UIButton(type: .system)
     private let line = UIView()
     private var widthButtons: [WidthSlotButton] = []
@@ -90,8 +90,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         penChevron.tintColor = UIColor(red: 103 / 255, green: 124 / 255, blue: 130 / 255, alpha: 1)
         penType.addAction(UIAction { [weak self] _ in self?.openPlaceholder("ペンの種類（準備中）", from: self?.penType) }, for: .touchUpInside)
 
-        options.setImage(UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
-                         for: .normal)
+        options.setImage(ChromeStyle.barChevron, for: .normal)
         options.tintColor = UIColor(white: 0.35, alpha: 1)
         options.backgroundColor = ChromeStyle.optionsButton
         options.layer.cornerRadius = M.options / 2
@@ -257,7 +256,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         inkIcon.frame = CGRect(x: M.iconCentre - 11.9, y: (M.penType.height - 24) / 2, width: 24, height: 24)
         fixedIcon.frame = inkIcon.frame
         penChevron.sizeToFit()
-        penChevron.center = CGPoint(x: M.chevronCentre, y: M.penType.height / 2)
+        penChevron.center = CGPoint(x: M.chevronCentre, y: M.penType.height / 2 + 1)
         options.frame = CGRect(x: M.optionsCentre - M.options / 2, y: cy - M.options / 2, width: M.options, height: M.options)
         let lineX = M.line + extra
         line.frame = CGRect(x: lineX - 0.25, y: cy - 12, width: 0.5, height: 24)
@@ -333,7 +332,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         if let popover = controller.popoverPresentationController {
             popover.sourceView = source
             popover.sourceRect = source.bounds
-            popover.permittedArrowDirections = [.up]
+            popover.permittedArrowDirections = [.up, .down]
             popover.backgroundColor = ChromeStyle.popover
             popover.delegate = self
         }
@@ -353,7 +352,13 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     /// The system colour picker in a popover: editing a colour (`index`) or adding one (nil).
     func openPicker(editing index: Int?, from source: UIView) {
         guard let presenter = presenter(), presenter.presentedViewController == nil else { return }
-        let picker = UIColorPickerViewController()
+        let picker = ClosingColorPicker()
+        // The dot goes back the moment the picker starts closing (not after it has gone).
+        // (Only the dot: a last colour may still come until the picker has gone.)
+        picker.onClosing = { [weak self] in
+            self?.heldDot?.holdAtPeak = false
+            self?.heldDot = nil
+        }
         picker.supportsAlpha = false
         picker.selectedColor = (index.map { settings.colors[$0] } ?? settings.color).uiColor
         picker.delegate = self
@@ -457,30 +462,45 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { dot.pressEnded(inside: true) }
     }
 
-    func demoOpenStrokeSettings() { openStrokeSettings(from: collapsed ? stack : widthButtons[settings.selectedSlot]) }
+    func demoOpenStrokeSettings(height: CGFloat? = nil) {
+        openStrokeSettings(from: collapsed ? stack : widthButtons[settings.selectedSlot])
+        guard let height, let shown = presenter()?.presentedViewController as? ScrollingPopoverController else { return }
+        shown.preferredContentSize = CGSize(width: shown.designSize.width, height: height)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { shown.demoScrollToEnd() }
+    }
     func demoOpenDropdown() { openDropdown() }
     func demoOpenPicker() { openPicker(editing: settings.selectedColor, from: dots[settings.selectedColor]) }
+}
+
+/// The colour picker, telling when it starts closing (Done, or a tap outside): the delegate's
+/// calls come only once it has gone.
+final class ClosingColorPicker: UIColorPickerViewController {
+    var onClosing: (() -> Void)?
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        onClosing?()
+        onClosing = nil
+    }
 }
 
 // MARK: - Colour dot
 
 /// A colour, as Goodnotes: a dot 20 across; the selected one in a grey ring 30 across with a
-/// white chevron. Pressed, it grows to its largest (ring 40, dot 28) in 0.27 s, starting
-/// slowly; let go, it stays there 0.03 s and goes back in 0.23 s (slowing down). A quick tap
+/// white chevron (growing and shrinking with the dot). Pressed, it grows to its largest (ring
+/// 40, dot 28) in 0.2 s, moving most at once and slowing to a stop; let go, it stays there 0.03 s and goes back in 0.23 s (slowing down). A quick tap
 /// still grows all the way first; held, it stays large. The colour is chosen when the finger
 /// lifts. The colour no longer selected loses its ring a moment later (0.04 s, in 0.16 s).
 final class ColorDotView: UIControl {
     static let peak = (ring: CGFloat(40), dot: CGFloat(28))
     static let selected = (ring: CGFloat(30), dot: CGFloat(20))
     static let plain = (ring: CGFloat(20), dot: CGFloat(20))
-    static let growTime: TimeInterval = 0.27
+    static let growTime: TimeInterval = 0.2
     static let holdTime: TimeInterval = 0.03
     static let shrinkTime: TimeInterval = 0.23
 
     private let ring = UIView()
     private let dot = UIView()
-    private let chevron = UIImageView(image: UIImage(systemName: "chevron.down",
-                                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .bold)))
+    private let chevron = UIImageView(image: ChromeStyle.dotChevron)
     private(set) var chosen = false
     private var pressed = false
     private var pressStart: CFTimeInterval = 0
@@ -525,7 +545,7 @@ final class ColorDotView: UIControl {
         let c = CGPoint(x: bounds.midX, y: bounds.midY)
         ring.center = c
         dot.center = c
-        chevron.center = CGPoint(x: c.x, y: c.y + 0.5)
+        chevron.center = CGPoint(x: c.x, y: c.y + 1)
     }
 
     private var rest: (ring: CGFloat, dot: CGFloat) { chosen ? Self.selected : Self.plain }
@@ -539,6 +559,9 @@ final class ColorDotView: UIControl {
     private func apply(_ size: (ring: CGFloat, dot: CGFloat)) {
         ring.transform = CGAffineTransform(scaleX: size.ring / Self.peak.ring, y: size.ring / Self.peak.ring)
         dot.transform = CGAffineTransform(scaleX: size.dot / Self.peak.dot, y: size.dot / Self.peak.dot)
+        // The chevron (drawn for a dot of 20) with the dot, about the dot's centre.
+        let k = size.dot / Self.selected.dot
+        chevron.transform = CGAffineTransform(translationX: 0, y: -1).scaledBy(x: k, y: k).translatedBy(x: 0, y: 1)
     }
 
     /// Selected or not (the chevron at once; the ring grows or shrinks).
@@ -587,7 +610,10 @@ final class ColorDotView: UIControl {
         stopAnimator()
         pressed = true
         pressStart = CACurrentMediaTime()
-        let animator = UIViewPropertyAnimator(duration: Self.growTime, curve: .easeInOut) { [weak self] in self?.apply(Self.peak) }
+        // Fast from the touch, slowing to a stop.
+        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.1, y: 0.8), controlPoint2: CGPoint(x: 0.3, y: 1))
+        let animator = UIViewPropertyAnimator(duration: Self.growTime, timingParameters: timing)
+        animator.addAnimations { [weak self] in self?.apply(Self.peak) }
         animator.startAnimation()
         self.animator = animator
     }
@@ -624,7 +650,7 @@ final class ColorDotView: UIControl {
 
 // MARK: - Widths
 
-/// One of the three widths: a line 16 long, as thick as the pen's width (times the tuning
+/// One of the three widths: a line 17 long, as thick as the pen's width (times the tuning
 /// panel's ratio, kept between 1 and 6), dashed or dotted as that width's line style; the
 /// selected one on a grey rounded box 37 across.
 final class WidthSlotButton: UIControl {
@@ -712,15 +738,76 @@ final class WidthStackButton: UIControl {
 }
 
 /// Narrow: the dropdown under the stacked bars, the three widths one under another.
-final class WidthDropdownViewController: UIViewController {
+/// A popover's contents, laid out for `designSize` inside a scroll view under the popover's
+/// arrow: when the window leaves less room than that (a short or narrow window, landscape),
+/// the popover is as large as fits and the contents scroll, all of them still reachable.
+class ScrollingPopoverController: UIViewController {
+    let content = UIView()
+    private let scroll = PopoverScrollView()
+    let designSize: CGSize
+
+    init(designSize: CGSize) {
+        self.designSize = designSize
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = designSize
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = ChromeStyle.popover
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.alwaysBounceVertical = false
+        scroll.delaysContentTouches = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.accessibilityIdentifier = "popoverScroll"
+        view.addSubview(scroll)
+        scroll.addSubview(content)
+    }
+
+    /// The visible area (under the arrow) and the contents' size in it.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.frame = view.bounds.inset(by: view.safeAreaInsets)
+        let size = Self.contentSize(design: designSize, visible: scroll.bounds.size)
+        if content.frame.size != size {
+            content.frame = CGRect(origin: .zero, size: size)
+            scroll.contentSize = size
+        }
+        layoutContent(in: content.bounds)
+    }
+
+    /// The contents are at least their designed size and fill what is shown.
+    static func contentSize(design: CGSize, visible: CGSize) -> CGSize {
+        CGSize(width: max(design.width, visible.width), height: max(design.height, visible.height))
+    }
+
+    /// Whether the contents scroll (shown smaller than designed).
+    var scrolls: Bool { scroll.contentSize.height > scroll.bounds.height + 0.5 || scroll.contentSize.width > scroll.bounds.width + 0.5 }
+
+    func layoutContent(in bounds: CGRect) {}
+
+    /// CI: scrolled to the end (the slider shown).
+    func demoScrollToEnd() {
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height)), animated: false)
+    }
+}
+
+/// Scrolls also when dragged from a button (not from the slider, which keeps its drag).
+private final class PopoverScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { !(view is TaperedSlider) }
+}
+
+final class WidthDropdownViewController: ScrollingPopoverController {
     private let settings: PenSettings
     private var buttons: [WidthSlotButton] = []
     var onTap: ((Int) -> Void)?
 
     init(settings: PenSettings) {
         self.settings = settings
-        super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 60, height: 3 * ChromeStyle.pitch + 16)
+        super.init(designSize: CGSize(width: 60, height: 3 * ChromeStyle.pitch + 16))
     }
 
     @available(*, unavailable)
@@ -732,7 +819,7 @@ final class WidthDropdownViewController: UIViewController {
             let button = WidthSlotButton()
             button.accessibilityIdentifier = "penWidthMenu-\(i)"
             button.addAction(UIAction { [weak self] _ in self?.onTap?(i) }, for: .touchUpInside)
-            view.addSubview(button)
+            content.addSubview(button)
             buttons.append(button)
         }
         update()
@@ -745,12 +832,11 @@ final class WidthDropdownViewController: UIViewController {
         }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
+    override func layoutContent(in bounds: CGRect) {
         let box = ChromeStyle.widthBox
-        let top = view.safeAreaInsets.top + 8
+        let top: CGFloat = 8
         for (i, button) in buttons.enumerated() {
-            button.frame = CGRect(x: view.bounds.midX - box / 2, y: top + CGFloat(i) * ChromeStyle.pitch + (ChromeStyle.pitch - box) / 2,
+            button.frame = CGRect(x: bounds.midX - box / 2, y: top + CGFloat(i) * ChromeStyle.pitch + (ChromeStyle.pitch - box) / 2,
                                   width: box, height: box)
         }
     }
@@ -761,7 +847,7 @@ final class WidthDropdownViewController: UIViewController {
 /// The selected width's stroke settings, as Goodnotes (about 320 x 280): a round adjust button
 /// (look only) and the title; solid / dashed / dotted, the selected one on a white card; the
 /// pen's width in millimetres with a slider that gets thicker to the right.
-final class StrokeSettingsViewController: UIViewController {
+final class StrokeSettingsViewController: ScrollingPopoverController {
     private let settings: PenSettings
     private let adjust = UIButton(type: .custom)
     private let titleLabel = UILabel()
@@ -772,8 +858,7 @@ final class StrokeSettingsViewController: UIViewController {
 
     init(settings: PenSettings) {
         self.settings = settings
-        super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 320, height: 280)
+        super.init(designSize: CGSize(width: 320, height: 280))
     }
 
     @available(*, unavailable)
@@ -781,7 +866,6 @@ final class StrokeSettingsViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ChromeStyle.popover
         adjust.backgroundColor = .white
         adjust.layer.cornerRadius = 22
         adjust.layer.shadowColor = UIColor.black.cgColor
@@ -813,7 +897,7 @@ final class StrokeSettingsViewController: UIViewController {
             self.settings.setWidth(PenSettings.width(millimetres: self.slider.value))
         }, for: .valueChanged)
         let parts: [UIView] = [adjust, titleLabel] + cards.map { $0 as UIView } + [widthTitle, widthValue, slider]
-        parts.forEach(view.addSubview)
+        parts.forEach(content.addSubview)
         update()
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: PenSettings.changed, object: nil)
     }
@@ -824,11 +908,10 @@ final class StrokeSettingsViewController: UIViewController {
         if !slider.isTracking { slider.value = PenSettings.millimetres(settings.width) }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
+    override func layoutContent(in bounds: CGRect) {
         // Positions measured on Goodnotes (from the popover's top left, under its arrow).
-        let top = view.safeAreaInsets.top
-        let w = view.bounds.width
+        let top: CGFloat = 0
+        let w = bounds.width
         adjust.frame = CGRect(x: 31.5 - 22, y: top + 31 - 22, width: 44, height: 44)
         titleLabel.frame = CGRect(x: 60, y: top + 31 - 12, width: w - 120, height: 24)
         for (i, card) in cards.enumerated() {
@@ -981,13 +1064,13 @@ private extension CGFloat {
 }
 
 /// A screen to come (the pen type, the pen options): a popover with its name only.
-final class PlaceholderViewController: UIViewController {
+final class PlaceholderViewController: ScrollingPopoverController {
     private let text: String
+    private let label = UILabel()
 
     init(title: String) {
         text = title
-        super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 320, height: 220)
+        super.init(designSize: CGSize(width: 320, height: 220))
     }
 
     @available(*, unavailable)
@@ -995,16 +1078,14 @@ final class PlaceholderViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ChromeStyle.popover
-        let label = UILabel()
         label.text = text
         label.textColor = .secondaryLabel
         label.font = .systemFont(ofSize: 15)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
-        ])
+        label.textAlignment = .center
+        content.addSubview(label)
+    }
+
+    override func layoutContent(in bounds: CGRect) {
+        label.frame = bounds
     }
 }
