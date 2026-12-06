@@ -40,7 +40,7 @@ final class PDFTileCache {
     private var inFlight: Key?
     private var frame = 0
 
-    /// The width changed: the tiles that were on screen, kept (their place on the page, in page
+    /// The width changed: the tiles that were ready (on screen and around it), kept (their place on the page, in page
     /// widths) and drawn stretched to the new size under the fresh tiles until those cover the
     /// view, so the pages never go white. While the width keeps changing no tile is drawn
     /// (`settleTime` after the last change), only then the sharp ones.
@@ -94,7 +94,9 @@ final class PDFTileCache {
     func stretch(layout new: PDFLayout, pageMap: [Int: Int]) {
         var shown: [Stale] = []
         if let old = layout {
-            for (key, tile) in tiles where tile.lastUsed == frame && old.pages.indices.contains(key.page) {
+            // Every tile ready (those on screen and those prepared around it: pages coming into
+            // view as the pages get narrower are not white either).
+            for (key, tile) in tiles where old.pages.indices.contains(key.page) {
                 let page = old.pages[key.page]
                 let extent = Self.tileExtent(key.level)
                 let full = CGRect(x: page.frame.minX + CGFloat(key.x) * extent, y: page.frame.minY + CGFloat(key.y) * extent,
