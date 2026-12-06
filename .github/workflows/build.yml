@@ -211,7 +211,7 @@ jobs:
           done
           # The pen's sub bar: dashed / dotted widths and added colours, the stroke settings, the
           # colour picker, and narrow (colours scrolling, widths in one button and its dropdown).
-          for mode in pen-styles pen-stroke pen-picker pen-narrow-560 pen-narrow-470 pen-narrow-400 pen-narrow-400-dropdown pen-narrow-330; do
+          for mode in pen-styles pen-stroke pen-picker pen-draw pen-narrow-560 pen-narrow-470 pen-narrow-400 pen-narrow-400-dropdown pen-narrow-330; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 9

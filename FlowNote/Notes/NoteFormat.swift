@@ -254,6 +254,13 @@ struct PageStroke: Codable, Equatable {
     var w: Float
     /// Colour: linear r, g, b in 0...1.
     var c: [Float]
+    /// Line style (`LineStyle`: 1 dashed, 2 dotted; none: solid) and where along its pattern
+    /// the line starts (ink units). Optional keys: solid strokes are saved as before, and
+    /// versions without them read every stroke as solid.
+    var s: Int? = nil
+    var ph: Float? = nil
+
+    var style: LineStyle { s.flatMap(LineStyle.init(rawValue:)) ?? .solid }
 }
 
 /// `pages/<id>-<rev>.json`.

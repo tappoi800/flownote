@@ -35,6 +35,66 @@ enum InkGeometry {
                        y: points[lo].y + (points[hi].y - points[lo].y) * t)
     }
 
+    // MARK: - Dashed and dotted lines
+
+    /// The drawn parts of a dashed or dotted line along `points` (nil: solid, drawn whole):
+    /// each a polyline drawn with round ends, a dot a single point. `phase` is where along its
+    /// pattern the line starts (same units as the points): a piece cut from a line keeps the
+    /// pattern where it was.
+    static func patternPieces(_ points: [CGPoint], style: LineStyle, width: CGFloat, phase: CGFloat) -> [[CGPoint]]? {
+        guard let pattern = style.pattern(width: width), pattern.period > 0.0001, let first = points.first else { return nil }
+        if points.count == 1 { return [[first]] }
+        let arc = arcLengths(points)
+        let total = arc[arc.count - 1]
+        // Very many pieces (a long line drawn very thin): drawn solid.
+        guard total / pattern.period < 20_000 else { return nil }
+        var start = -phase.truncatingRemainder(dividingBy: pattern.period)
+        if start > 0 { start -= pattern.period }
+        var out: [[CGPoint]] = []
+        out.reserveCapacity(Int(total / pattern.period) + 2)
+        var j = 1  // the first point after the piece's start
+        while start <= total {
+            if pattern.on <= 0 {
+                if start >= 0 { out.append([point(at: start, points, arc)]) }
+            } else {
+                let a = max(start, 0), b = min(start + pattern.on, total)
+                if b > a || (b == a && start >= 0) {
+                    while j < arc.count - 1 && arc[j] <= a { j += 1 }
+                    var piece = [point(at: a, points, arc)]
+                    var k = j
+                    while k < arc.count - 1 && arc[k] < b {
+                        piece.append(points[k])
+                        k += 1
+                    }
+                    piece.append(point(at: b, points, arc))
+                    out.append(piece)
+                }
+            }
+            start += pattern.period
+        }
+        return out
+    }
+
+    /// How far along `points` (arc length) the point `p` on it is, looking from `from` on.
+    static func arcPosition(of p: CGPoint, along points: [CGPoint], from: CGFloat = 0) -> CGFloat {
+        guard points.count > 1 else { return 0 }
+        let arc = arcLengths(points)
+        var best = CGFloat.infinity, position = from
+        for i in 0..<(points.count - 1) where arc[i + 1] >= from {
+            let a = points[i], b = points[i + 1]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len2 = dx * dx + dy * dy
+            let t = len2 > 0 ? min(max(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0), 1) : 0
+            let d = hypot(a.x + dx * t - p.x, a.y + dy * t - p.y)
+            if d < best {
+                best = d
+                position = arc[i] + t * (arc[i + 1] - arc[i])
+                if d < 1e-4 { break }
+            }
+        }
+        return position
+    }
+
     static func distance(from p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y
         let len2 = dx * dx + dy * dy
@@ -113,6 +173,9 @@ enum InkGeometry {
             piece.append(point(at: k1, points, arc))
             let result = InkStroke(width: stroke.width, color: stroke.color)
             result.points = piece
+            // A dashed or dotted piece keeps the pattern where it was.
+            result.style = stroke.style
+            result.phase = stroke.phase + k0
             return result
         }
     }

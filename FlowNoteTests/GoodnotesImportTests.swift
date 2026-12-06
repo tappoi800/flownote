@@ -166,16 +166,19 @@ final class GoodnotesImportTests: XCTestCase {
         let pressure = GoodnotesTestFile.Line(points: (0..<40).map { CGPoint(x: 100 + CGFloat($0) * 10, y: 300) }, width: 1,
                                               widths: (0..<40).map { 0.5 + CGFloat($0) * 0.05 })
         let dashed = GoodnotesTestFile.Line(points: [CGPoint(x: 100, y: 500), CGPoint(x: 400, y: 500)], width: 2, dash: 6)
-        let page = GoodnotesTestFile.Page(pdf: nil, size: CGSize(width: 1091.35, height: 1543.47), lines: [pressure, dashed])
+        let dotted = GoodnotesTestFile.Line(points: [CGPoint(x: 100, y: 700), CGPoint(x: 400, y: 700)], width: 2, dash: 0)
+        let page = GoodnotesTestFile.Page(pdf: nil, size: CGSize(width: 1091.35, height: 1543.47), lines: [pressure, dashed, dotted])
         let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], pages: [.init(pdf: nil, size: page.size), page]))
         let ink = note.ink(1)
         // A line getting wider: several strokes, wider and wider.
         let widths = ink.filter { $0.p[1] < 300 * 1000 / 1091.35 + 1 && $0.p[1] > 300 * 1000 / 1091.35 - 1 }.map(\.w)
         XCTAssertGreaterThan(widths.count, 2)
         XCTAssertEqual(widths, widths.sorted())
-        // Dashes: 300 units long, 6 on / 6 off: 25 dashes.
+        // Dashed and dotted lines: one stroke each, of that style.
         let dashes = ink.filter { abs(CGFloat($0.p[1]) - 500 * 1000 / 1091.35) < 0.5 }
-        XCTAssertEqual(dashes.count, 25)
+        XCTAssertEqual(dashes.map(\.style), [.dashed])
+        let dots = ink.filter { abs(CGFloat($0.p[1]) - 700 * 1000 / 1091.35) < 0.5 }
+        XCTAssertEqual(dots.map(\.style), [.dotted])
         XCTAssertTrue(report.pasted.isEmpty)
         XCTAssertTrue(report.skipped.isEmpty)
         XCTAssertNil(note.toc.pages[1].overlay, "nothing pasted: no picture over the page")
