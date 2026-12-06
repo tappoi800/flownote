@@ -33,13 +33,15 @@ enum ChromeStyle {
     /// Undo / redo: their box (226) and marks (150).
     static let historyBox = UIColor(white: 226 / 255, alpha: 1)
     static let historyMark = UIColor(white: 150 / 255, alpha: 1)
-    /// The pen kind button (179, 216, 224), the round options button (224), the width marks
-    /// (74) and the selected width's box (217), the ring around the selected colour (216).
-    static let penKind = UIColor(red: 179 / 255, green: 216 / 255, blue: 224 / 255, alpha: 1)
+    /// The pen kind button #A9DAE5, the round options button (224), the width marks (74) and
+    /// the selected width's box (217), the ring around the selected colour #D8D8D9.
+    static let penKind = UIColor(red: 169 / 255, green: 218 / 255, blue: 229 / 255, alpha: 1)
     static let optionsButton = UIColor(white: 224 / 255, alpha: 1)
     static let widthMark = UIColor(white: 74 / 255, alpha: 1)
     static let selectedBox = UIColor(white: 217 / 255, alpha: 1)
-    static let colorRing = UIColor(white: 216 / 255, alpha: 1)
+    static let colorRing = UIColor(red: 216 / 255, green: 216 / 255, blue: 217 / 255, alpha: 1)
+    /// The sub bar's popovers (stroke settings...): 245.
+    static let popover = UIColor(white: 245 / 255, alpha: 1)
     /// The eraser's sizes: the selected one's ring (48, 112, 199), the others' (175).
     static let eraserSelected = UIColor(red: 48 / 255, green: 112 / 255, blue: 199 / 255, alpha: 1)
     static let eraserRing = UIColor(white: 175 / 255, alpha: 1)
@@ -94,15 +96,19 @@ enum ChromeStyle {
     static let toolDividerHeight: CGFloat = 24
     /// Sub bar: 43 high and a 1 point line under it.
     static let subBarHeight: CGFloat = 43
-    /// Its controls: 36 high; colour dots 18, 44 apart; the selected colour 20 inside a 30 ring;
-    /// width marks 16 long, 1, 2, 3 thick, 44 apart, the selected one on a 37 box.
+    /// Its controls: 36 high; widths and colours 44 apart; width marks 16 long, the selected
+    /// one on a 37 box (the pen's sub bar: `PenBarView`).
     static let controlHeight: CGFloat = 36
     static let pitch: CGFloat = 44
-    static let dot: CGFloat = 18
-    static let selectedDot: CGFloat = 20
-    static let ring: CGFloat = 30
     static let widthMarkLength: CGFloat = 16
     static let widthBox: CGFloat = 37
+    /// The width marks' thickness: the pen's width (page units) times this (the tuning panel's
+    /// slider; 1 at first).
+    static let penIconRatioKey = TuningSlider.key("penIconRatio")
+    static var penIconRatio: CGFloat {
+        (UserDefaults.standard.object(forKey: penIconRatioKey) as? Float).map { CGFloat($0) } ?? 1
+    }
+    static let penIconRatioChanged = Notification.Name("FlowNotePenIconRatioChanged")
 
     /// Switching tools (as Goodnotes, measured on a screen recording): about 0.32 s, fast at
     /// first and slowing to a stop. The white square and the icons cross-fade; the sub bar's
@@ -662,85 +668,127 @@ final class ToolBarView: UIView {
 
 // MARK: - Sub bar
 
-/// Under the tool bar, edge to edge: undo and redo at the left, always; then the selected
-/// tool's options, scrolling sideways when they do not fit. The options are a list of views
-/// (`setItems`), built per tool (`SubBarItems`), so they are easy to change.
+/// Under the tool bar, edge to edge: undo and redo at the left (redo hidden when narrow), then
+/// the selected tool's options, centred in the whole band (or, if they would then overlap undo
+/// and redo, in the space after them). Options that fit themselves to a width (the pen's,
+/// `SubBarFitting`) are given the space there is; others scroll sideways when they do not fit.
 final class SubBarView: UIView {
-    private let history = UIStackView()
+    private let line = UIView()
+    private let box = UIView()
+    private let undo: UIButton
+    private let redo: UIButton
     private let scroll = UIScrollView()
-    /// The options shown (a new row each time the tool changes; the old one leaves).
-    private var row = UIStackView()
-    private var rowTrailing: NSLayoutConstraint?
+    /// The options shown (a new view each time the tool changes; the old one leaves).
+    private(set) var content: UIView?
+    /// Undo and redo's box: 88 wide, 44 with undo only; 8 from the left, 12 before the options.
+    static let boxWidth: CGFloat = 88
+    static let gap: CGFloat = 12
 
     init(undo: UIButton, redo: UIButton) {
+        self.undo = undo
+        self.redo = redo
         super.init(frame: .zero)
         backgroundColor = ChromeStyle.subBar
-        let line = UIView()
         line.backgroundColor = ChromeStyle.subBarLine
         // Undo and redo in their rounded box, as Goodnotes.
-        let box = UIView()
         box.backgroundColor = ChromeStyle.historyBox
         box.layer.cornerRadius = 10
         box.layer.cornerCurve = .continuous
         let symbol = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
         undo.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbol), for: .normal)
         redo.setImage(UIImage(systemName: "arrow.uturn.forward", withConfiguration: symbol), for: .normal)
-        for b in [undo, redo] { b.tintColor = ChromeStyle.historyMark }
-        history.axis = .horizontal
-        history.distribution = .fillEqually
-        history.addArrangedSubview(undo)
-        history.addArrangedSubview(redo)
+        for b in [undo, redo] {
+            b.tintColor = ChromeStyle.historyMark
+            // Placed here by frame (the old floating bar's width constraints do not apply).
+            b.removeFromSuperview()
+            b.translatesAutoresizingMaskIntoConstraints = true
+            b.constraints.filter { $0.firstItem === b && $0.firstAttribute == .width && $0.secondItem == nil }
+                .forEach { $0.isActive = false }
+            box.addSubview(b)
+        }
         scroll.showsHorizontalScrollIndicator = false
         scroll.scrollsToTop = false
-        for v in [line, box, history, scroll] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
-        }
-        NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1),
-            box.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            box.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -0.5),
-            box.widthAnchor.constraint(equalToConstant: 88),
-            box.heightAnchor.constraint(equalToConstant: ChromeStyle.controlHeight),
-            history.leadingAnchor.constraint(equalTo: box.leadingAnchor),
-            history.trailingAnchor.constraint(equalTo: box.trailingAnchor),
-            history.topAnchor.constraint(equalTo: box.topAnchor),
-            history.bottomAnchor.constraint(equalTo: box.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: box.trailingAnchor, constant: 12),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: line.topAnchor),
-        ])
-        makeRow()
+        // Clips: the old options going up on a tool switch are cut at the band's top.
+        scroll.clipsToBounds = true
+        for v in [line, box, scroll] { addSubview(v) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height - 1
+        line.frame = CGRect(x: 0, y: h, width: bounds.width, height: 1)
+        let left = safeAreaInsets.left, right = bounds.width - safeAreaInsets.right
+        let areaRight = right - Self.gap
+        func areaLeft(_ boxWidth: CGFloat) -> CGFloat { left + 8 + boxWidth + Self.gap }
+        // Redo goes first when the options do not all fit.
+        let needed = (content as? SubBarFitting)?.fullWidth ?? naturalWidth(content)
+        let boxWidth = needed > areaRight - areaLeft(Self.boxWidth) ? Self.boxWidth / 2 : Self.boxWidth
+        redo.isHidden = boxWidth < Self.boxWidth
+        box.frame = CGRect(x: left + 8, y: (h - ChromeStyle.controlHeight) / 2, width: boxWidth, height: ChromeStyle.controlHeight)
+        undo.frame = CGRect(x: 0, y: 0, width: Self.boxWidth / 2, height: ChromeStyle.controlHeight)
+        redo.frame = CGRect(x: Self.boxWidth / 2, y: 0, width: Self.boxWidth / 2, height: ChromeStyle.controlHeight)
+        let start = areaLeft(boxWidth)
+        let available = max(0, areaRight - start)
+        scroll.frame = CGRect(x: start, y: 0, width: available, height: h)
+        guard let content else { return }
+        let width: CGFloat
+        if let fitting = content as? SubBarFitting {
+            width = fitting.fit(width: min(fitting.fullWidth, available))
+        } else {
+            width = naturalWidth(content)
+        }
+        // Centred in the whole band; if that overlaps undo and redo, in the space after them.
+        var x = (left + right) / 2 - width / 2 - start
+        x = min(x, available - width)
+        if x < 0 { x = max(0, (available - width) / 2) }
+        content.bounds = CGRect(x: 0, y: 0, width: width, height: h)
+        content.center = CGPoint(x: x + width / 2, y: h / 2)
+        content.layoutIfNeeded()
+        scroll.contentSize = CGSize(width: max(available, x + width), height: h)
+    }
+
+    private func naturalWidth(_ view: UIView?) -> CGFloat {
+        guard let view else { return 0 }
+        return view.systemLayoutSizeFitting(CGSize(width: UIView.layoutFittingCompressedSize.width, height: ChromeStyle.subBarHeight),
+                                            withHorizontalFittingPriority: .fittingSizeLevel, verticalFittingPriority: .required).width
+    }
+
     /// The selected tool's options, left to right; with `animated`, the tool-switch animation.
     func setItems(_ items: [UIView], animated: Bool = false) {
-        guard animated, window != nil else {
-            row.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            items.forEach(row.addArrangedSubview)
+        let row = UIStackView(arrangedSubviews: items)
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 0
+        setContent(row, animated: animated)
+    }
+
+    /// The selected tool's options as one view; with `animated`, the tool-switch animation.
+    func setContent(_ new: UIView, animated: Bool = false) {
+        let old = content
+        content = new
+        new.translatesAutoresizingMaskIntoConstraints = true
+        (new as? SubBarFitting)?.onFullWidthChange = { [weak self] in self?.setNeedsLayout() }
+        scroll.addSubview(new)
+        guard animated, window != nil, let old else {
+            old?.removeFromSuperview()
             scroll.contentOffset = .zero
+            setNeedsLayout()
+            layoutIfNeeded()
             return
         }
-        // The old row goes up and fades out; the new one comes down from above and fades in
-        // (cut at the band's top: the scroll view clips). Undo and redo stay where they are.
-        let old = row
-        let shownOld = (old.layer.presentation() ?? old.layer)
-        let oldAlpha = CGFloat(shownOld.opacity), oldTransform = shownOld.affineTransform()
+        // The old options go up and fade out; the new ones come down from above and fade in.
+        // Undo and redo stay where they are.
+        let shown = old.layer.presentation() ?? old.layer
+        let oldAlpha = CGFloat(shown.opacity), oldTransform = shown.affineTransform()
         old.layer.removeAllAnimations()
         old.alpha = oldAlpha
         old.transform = oldTransform
         old.isUserInteractionEnabled = false
-        rowTrailing?.isActive = false  // the new row sets the scrolling width
-        let new = makeRow()
-        items.forEach(new.addArrangedSubview)
-        scroll.layoutIfNeeded()
+        setNeedsLayout()
+        layoutIfNeeded()
         scroll.contentOffset = .zero
         let shift = ChromeStyle.subBarSwitchShift
         new.alpha = 0
@@ -751,30 +799,8 @@ final class SubBarView: UIView {
             new.alpha = 1
             new.transform = .identity
         }, completion: { [weak self] in
-            if self?.row !== old { old.removeFromSuperview() }
+            if self?.content !== old { old.removeFromSuperview() }
         })
-    }
-
-    /// A row of options in the scroll view, setting its scrolling width.
-    @discardableResult
-    private func makeRow() -> UIStackView {
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 0
-        row.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(row)
-        let trailing = row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -12)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            trailing,
-            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-        self.row = row
-        rowTrailing = trailing
-        return row
     }
 }
 
@@ -831,123 +857,12 @@ enum SubBarItems {
         return slot(stack, width: width + 12)
     }
 
-    /// The round options button (24, grey) with a chevron.
-    static func optionsCircle() -> UIView {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
-                        for: .normal)
-        button.tintColor = UIColor(white: 0.35, alpha: 1)
-        button.backgroundColor = ChromeStyle.optionsButton
-        button.layer.cornerRadius = 12
-        button.accessibilityLabel = "ペンの設定"
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 24), button.heightAnchor.constraint(equalToConstant: 24)])
-        return slot(button, width: 36)
-    }
-
     static func divider() -> UIView {
         let line = UIView()
         line.backgroundColor = ChromeStyle.subBarLine
         line.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([line.widthAnchor.constraint(equalToConstant: 1), line.heightAnchor.constraint(equalToConstant: 24)])
         return slot(line, width: 17)
-    }
-
-    /// Pen: kind (look only), options, the three widths, the colours, add colour (look only).
-    static func pen(widths: [CGFloat], selectedWidth: Int, colors: [UIColor], selectedColor: Int,
-                    onWidth: @escaping (Int) -> Void, onColor: @escaping (Int) -> Void) -> [UIView] {
-        var items: [UIView] = [pill(symbol: "pencil.tip", title: nil, background: ChromeStyle.penKind, width: 49, label: "ペンの種類"),
-                               optionsCircle(), divider()]
-        for (i, thickness) in [1, 2, 3].enumerated() where i < widths.count {
-            items.append(widthButton(thickness: CGFloat(thickness), selected: i == selectedWidth, index: i, action: onWidth))
-        }
-        for (i, color) in colors.enumerated() {
-            items.append(colorButton(color, selected: i == selectedColor, index: i, action: onColor))
-        }
-        items.append(addColorButton())
-        return items
-    }
-
-    static func widthButton(thickness: CGFloat, selected: Bool, index: Int, action: @escaping (Int) -> Void) -> UIView {
-        let button = UIButton(type: .custom)
-        button.backgroundColor = selected ? ChromeStyle.selectedBox : .clear
-        button.layer.cornerRadius = 8
-        button.layer.cornerCurve = .continuous
-        button.accessibilityLabel = ["細い", "普通", "太い"][min(index, 2)]
-        button.accessibilityIdentifier = "penWidth-\(index)"
-        button.isSelected = selected
-        let mark = UIView()
-        mark.backgroundColor = ChromeStyle.widthMark
-        mark.layer.cornerRadius = thickness / 2
-        mark.isUserInteractionEnabled = false
-        mark.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(mark)
-        button.addAction(UIAction { _ in action(index) }, for: .touchUpInside)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: ChromeStyle.widthBox),
-            button.heightAnchor.constraint(equalToConstant: ChromeStyle.widthBox),
-            mark.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            mark.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            mark.widthAnchor.constraint(equalToConstant: ChromeStyle.widthMarkLength),
-            mark.heightAnchor.constraint(equalToConstant: thickness),
-        ])
-        return slot(button)
-    }
-
-    static func colorButton(_ color: UIColor, selected: Bool, index: Int, action: @escaping (Int) -> Void) -> UIView {
-        let button = UIButton(type: .custom)
-        let size = selected ? ChromeStyle.ring : ChromeStyle.dot
-        button.backgroundColor = selected ? ChromeStyle.colorRing : color
-        button.layer.cornerRadius = size / 2
-        button.accessibilityIdentifier = "penColor-\(index)"
-        button.isSelected = selected
-        button.addAction(UIAction { _ in action(index) }, for: .touchUpInside)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        var constraints = [button.widthAnchor.constraint(equalToConstant: size), button.heightAnchor.constraint(equalToConstant: size)]
-        if selected {
-            // The selected colour: a smaller dot in a grey ring, with a white chevron.
-            let dot = UIView()
-            dot.backgroundColor = color
-            dot.layer.cornerRadius = ChromeStyle.selectedDot / 2
-            dot.isUserInteractionEnabled = false
-            let chevron = UIImageView(image: UIImage(systemName: "chevron.down",
-                                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .bold)))
-            chevron.tintColor = .white
-            for v in [dot, chevron] {
-                v.translatesAutoresizingMaskIntoConstraints = false
-                button.addSubview(v)
-            }
-            constraints += [
-                dot.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                dot.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                dot.widthAnchor.constraint(equalToConstant: ChromeStyle.selectedDot),
-                dot.heightAnchor.constraint(equalToConstant: ChromeStyle.selectedDot),
-                chevron.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: 0.5),
-            ]
-        }
-        NSLayoutConstraint.activate(constraints)
-        return slot(button)
-    }
-
-    /// Add a colour (look only): a dashed circle with a plus.
-    static func addColorButton() -> UIView {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
-                        for: .normal)
-        button.tintColor = UIColor(white: 96 / 255, alpha: 1)
-        button.accessibilityLabel = "色を追加"
-        let ring = CAShapeLayer()
-        ring.path = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 26, height: 26)).cgPath
-        ring.fillColor = UIColor.clear.cgColor
-        ring.strokeColor = UIColor(white: 96 / 255, alpha: 1).cgColor
-        ring.lineWidth = 1.5
-        ring.lineDashPattern = [3, 2.5]
-        button.layer.addSublayer(ring)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 28), button.heightAnchor.constraint(equalToConstant: 28)])
-        return slot(button)
     }
 
     /// Eraser: kind "普通 ▾" (look only), the two-row mark (look only), the three sizes.
