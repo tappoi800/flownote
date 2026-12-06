@@ -86,6 +86,40 @@ final class PageLayoutTests: XCTestCase {
         editor.finishLiftsForTesting()
     }
 
+    func testATabComesBackToItsPageAfterPagesMoved() throws {
+        // Remembered on the third page, a little way down; then the last page is moved to the
+        // front (as another device might): the tab comes back to the same page and place.
+        let (editor, note) = try editor(pages: 4)
+        editor.showPage(2)
+        editor.scrollBy(150)
+        let state = editor.currentViewState()
+        XCTAssertEqual(state.page, note.toc.pages[2].id)
+        let pageY = try XCTUnwrap(state.pageY)
+        XCTAssertGreaterThan(pageY, 0)
+        XCTAssertLessThan(pageY, 1)
+
+        note.movePage(from: 3, to: 0)
+        let again = InkNoteViewController(note: note, state: state)
+        again.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        again.view.layoutIfNeeded()
+        again.settleForTesting()
+        let back = again.currentViewState()
+        XCTAssertEqual(back.page, state.page, "the same page at the top")
+        XCTAssertEqual(try XCTUnwrap(back.pageY), pageY, accuracy: 0.002, "at the same place on it")
+        XCTAssertGreaterThan(again.contentOffsetForTesting.y, editor.contentOffsetForTesting.y, "one page further down now")
+
+        // A tab remembered by an older version (no page): its place as before.
+        var old = state
+        old.page = nil
+        old.pageY = nil
+        let older = InkNoteViewController(note: note, state: old)
+        older.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        older.view.layoutIfNeeded()
+        older.settleForTesting()
+        XCTAssertEqual(older.contentOffsetForTesting.y, editor.contentOffsetForTesting.y, accuracy: 1)
+        library.close(note)
+    }
+
     func testFitWidthPagesTouchTheScreenEdges() throws {
         let (editor, note) = try editor()
         let frames = editor.pageFramesForTesting
