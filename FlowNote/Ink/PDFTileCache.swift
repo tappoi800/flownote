@@ -39,6 +39,27 @@ final class PDFTileCache {
     private var preparations: [(keys: Set<Key>, done: () -> Void)] = []
     private var inFlight: Key?
     private var frame = 0
+
+    /// The width changed: the tiles that were on screen, kept (their place on the page, in page
+    /// widths) and drawn stretched to the new size under the fresh tiles until those cover the
+    /// view, so the pages never go white. While the width keeps changing no tile is drawn
+    /// (`settleTime` after the last change), only then the sharp ones.
+    private struct Stale {
+        let page: Int
+        let level: Int
+        let texture: MTLTexture
+        let rect: CGRect  // in page widths from the page's top left
+        let uv: CGRect
+    }
+    private var stale: [Stale] = []
+    private var quietUntil: CFTimeInterval = 0
+    static let settleTime: CFTimeInterval = 0.15
+    static let maxStale = 160
+
+    /// Waiting for the width to settle before drawing tiles (frames keep coming meanwhile).
+    var isSettling: Bool { CACurrentMediaTime() < quietUntil }
+    /// Tests: the old tiles still shown stretched.
+    var staleCount: Int { stale.count }
     /// Called on the owning (render) thread when a tile has been rendered.
     var onTileReady: (() -> Void)?
     /// Runs a block on the owning thread: every method of the cache is called on one thread
@@ -68,7 +89,38 @@ final class PDFTileCache {
         for preparation in pending { preparation.done() }  // never leave a caller waiting
     }
 
+    /// The pages' sizes changed (the window's width): new tiles at the new size, the old ones
+    /// shown stretched meanwhile (`pageMap`: old index -> new index).
+    func stretch(layout new: PDFLayout, pageMap: [Int: Int]) {
+        var shown: [Stale] = []
+        if let old = layout {
+            for (key, tile) in tiles where tile.lastUsed == frame && old.pages.indices.contains(key.page) {
+                let page = old.pages[key.page]
+                let extent = Self.tileExtent(key.level)
+                let full = CGRect(x: page.frame.minX + CGFloat(key.x) * extent, y: page.frame.minY + CGFloat(key.y) * extent,
+                                  width: extent, height: extent)
+                let rect = full.intersection(page.frame)
+                guard !rect.isNull, rect.width > 0, rect.height > 0, page.frame.width > 0 else { continue }
+                let w = page.frame.width
+                shown.append(Stale(page: key.page, level: key.level, texture: tile.texture,
+                                   rect: CGRect(x: (rect.minX - page.frame.minX) / w, y: (rect.minY - page.frame.minY) / w,
+                                                width: rect.width / w, height: rect.height / w),
+                                   uv: CGRect(x: (rect.minX - full.minX) / extent, y: (rect.minY - full.minY) / extent,
+                                              width: rect.width / extent, height: rect.height / extent)))
+            }
+        }
+        // Those already stretched stay under the ones just on screen.
+        var kept = (stale + shown.sorted { $0.level < $1.level }).compactMap { s in
+            pageMap[s.page].map { Stale(page: $0, level: s.level, texture: s.texture, rect: s.rect, uv: s.uv) }
+        }
+        if kept.count > Self.maxStale { kept.removeFirst(kept.count - Self.maxStale) }
+        reset(layout: new)
+        stale = kept
+        quietUntil = CACurrentMediaTime() + Self.settleTime
+    }
+
     func reset(layout: PDFLayout) {
+        stale.removeAll()
         self.layout = layout
         generation += 1
         tiles.removeAll()
@@ -127,8 +179,26 @@ final class PDFTileCache {
         wanted = request
         startNextTile()
 
-        // Draw list: every cached tile of the levels up to the target that covers the visible area.
+        // Draw list: the old tiles stretched (if the width changed), then every cached tile of
+        // the levels up to the target that covers the visible area.
         var out: [DrawTile] = []
+        var covered = true
+        if !stale.isEmpty {
+            for s in stale where layout.pages.indices.contains(s.page) {
+                let page = layout.pages[s.page]
+                let w = page.frame.width
+                let rect = CGRect(x: page.frame.minX + s.rect.minX * w, y: page.frame.minY + s.rect.minY * w,
+                                  width: s.rect.width * w, height: s.rect.height * w)
+                if rect.intersects(visible) { out.append(DrawTile(texture: s.texture, rect: rect, uv: s.uv)) }
+            }
+            // Dropped once fresh tiles cover the view (the coarse level is enough).
+            for (i, page) in layout.pages.enumerated() where page.needsTiles && page.frame.intersects(visible) {
+                if keys(page: i, frame: page.frame, level: coarse, region: visible).contains(where: { tiles[$0] == nil }) {
+                    covered = false
+                    break
+                }
+            }
+        }
         for drawLevel in Set([coarse, level - 1, level]).sorted() where drawLevel >= Self.levelRange.lowerBound {
             for (i, page) in layout.pages.enumerated() where page.needsTiles && page.frame.intersects(visible) {
                 for key in keys(page: i, frame: page.frame, level: drawLevel, region: visible) {
@@ -146,6 +216,7 @@ final class PDFTileCache {
                 }
             }
         }
+        if !stale.isEmpty, covered, !isSettling { stale.removeAll() }
         evictIfNeeded()
         return out
     }
@@ -186,7 +257,8 @@ final class PDFTileCache {
 
     private func startNextTile() {
         guard inFlight == nil, let layout,
-              let key = pinned.first(where: { tiles[$0] == nil }) ?? wanted.first(where: { tiles[$0] == nil }) else { return }
+              let key = pinned.first(where: { tiles[$0] == nil }) ?? (isSettling ? nil : wanted.first(where: { tiles[$0] == nil }))
+        else { return }
         inFlight = key
         let page = layout.pages[key.page]
         let generation = self.generation
