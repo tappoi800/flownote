@@ -471,7 +471,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// CI screenshots of the pen's sub bar (look only): the second width dashed and the third
-    /// dotted (`pen-styles`), their stroke settings open (`pen-stroke`), the selected colour's
+    /// dotted (`pen-styles`), their stroke settings open (`pen-stroke`; `pen-stroke-short`: in a
+    /// popover 150 high, as in a short window, scrolled to the end), the selected colour's
     /// picker open (`pen-picker`), a colour tapped (`pen-press`: the screen saved as shown at
     /// several times), narrow (`pen-narrow-<width>`, with `-dropdown`: the widths' dropdown).
     private func runPenDemo(_ demo: String) {
@@ -491,6 +492,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard let self, let bar = self.subBarView?.content as? PenBarView else { return }
             switch demo {
             case "pen-stroke": bar.demoOpenStrokeSettings()
+            case "pen-stroke-short": bar.demoOpenStrokeSettings(height: 150)
             case "pen-picker": bar.demoOpenPicker()
             case "pen-draw":
                 // Written as with the Pencil: a solid, a dashed and a dotted line, a dashed wave,

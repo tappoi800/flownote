@@ -96,11 +96,33 @@ enum ChromeStyle {
     static let toolDividerHeight: CGFloat = 24
     /// Sub bar: 43 high and a 1 point line under it.
     static let subBarHeight: CGFloat = 43
-    /// Its controls: 36 high; widths and colours 44 apart; width marks 16 long, the selected
+    /// Its controls: 36 high; widths and colours 44 apart; width marks 17 long, the selected
     /// one on a 37 box (the pen's sub bar: `PenBarView`).
     static let controlHeight: CGFloat = 36
     static let pitch: CGFloat = 44
-    static let widthMarkLength: CGFloat = 16
+    static let widthMarkLength: CGFloat = 17
+
+    /// A downward chevron (template image), measured on Goodnotes: the bars' chevrons are 20 x 12
+    /// px with anti-aliasing (10 x 6 pt): a centre line 7.5 wide and 3.75 high, the line 1.4 with
+    /// round ends. On a selected colour dot: 3.5 x 1.75, line 1.
+    static func chevron(width: CGFloat = 7.5, height: CGFloat = 3.75, line: CGFloat = 1.4) -> UIImage {
+        let size = CGSize(width: (width + line).rounded(.up), height: (height + line).rounded(.up))
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            let path = UIBezierPath()
+            let x0 = (size.width - width) / 2, y0 = (size.height - height) / 2
+            path.move(to: CGPoint(x: x0, y: y0))
+            path.addLine(to: CGPoint(x: x0 + width / 2, y: y0 + height))
+            path.addLine(to: CGPoint(x: x0 + width, y: y0))
+            path.lineWidth = line
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            UIColor.black.setStroke()
+            path.stroke()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+    static let barChevron = chevron()
+    static let dotChevron = chevron(width: 3.5, height: 1.75, line: 1)
     static let widthBox: CGFloat = 37
     /// The width marks' thickness: the pen's width (page units) times this (the tuning panel's
     /// slider; 1 at first).
@@ -841,8 +863,7 @@ enum SubBarItems {
         button.layer.cornerRadius = 10
         button.layer.cornerCurve = .continuous
         button.accessibilityLabel = label
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.down",
-                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
+        let chevron = UIImageView(image: ChromeStyle.barChevron)
         chevron.tintColor = UIColor(white: 0.35, alpha: 1)
         let stack = UIStackView(arrangedSubviews: [button])
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -852,7 +873,7 @@ enum SubBarItems {
             button.widthAnchor.constraint(equalToConstant: width),
             button.heightAnchor.constraint(equalToConstant: ChromeStyle.controlHeight),
             chevron.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -6),
-            chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: 1),
         ])
         return slot(stack, width: width + 12)
     }

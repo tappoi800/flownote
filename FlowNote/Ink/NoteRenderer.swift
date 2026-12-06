@@ -728,6 +728,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         let size = CGSize(width: (state.viewSize.width * scale).rounded(), height: (state.viewSize.height * scale).rounded())
         if layer.drawableSize != size { layer.drawableSize = size }  // takes effect from the next drawable
         let texture = drawable.texture
+        // A drawable of the old size (a note just shown gets one at the layer's first size, often
+        // 1x): this frame is coarse, so the next is drawn again at the right size — nothing else
+        // may change to ask for it (until then the ink stayed coarse until the first scroll).
+        if CGFloat(texture.width) != size.width || CGFloat(texture.height) != size.height { needsDraw = true }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
