@@ -24,7 +24,12 @@ final class RootViewController: UIViewController {
         var selected: Int?
     }
 
-    private let sessionKey: String
+    private let sessionID: String
+    /// The first window of this app run: if iPadOS forgot its window (the app was closed from
+    /// the app switcher), it gets the tabs any window remembered last.
+    private let firstWindow: Bool
+    private static var windowsMade = 0
+    private let sessions = TabSessionStore(defaults: .standard)
     private var tabs: [Tab] = []
     private var tabNotes: [NoteDocument] = []
     /// nil: the library is shown.
@@ -48,18 +53,18 @@ final class RootViewController: UIViewController {
 
     override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip ? .lightContent : .default }
     private let isDemo: Bool
-    /// The remembered tabs are being read back: nothing is remembered meanwhile.
+    /// The remembered tabs are being read back (or not yet): nothing is remembered meanwhile,
+    /// so the library shown first never replaces them.
     private var restoringSession = false
     private var libraryObserver: NSObjectProtocol?
 
     init(sessionID: String) {
-        sessionKey = Self.sessionKey(sessionID)
+        self.sessionID = sessionID
+        firstWindow = Self.windowsMade == 0
+        Self.windowsMade += 1
         isDemo = Self.isDemoLaunch
         super.init(nibName: nil, bundle: nil)
     }
-
-    /// Where a window's tabs are remembered (UserDefaults), per scene session.
-    static func sessionKey(_ sessionID: String) -> String { "FlowNote.session.\(sessionID)" }
 
     /// CI: launched with a `-FlowNoteDemo…` (or timing, zoom, finger) argument. Such launches
     /// remember nothing (tabs, pen settings), so each CI step starts the same.
@@ -157,6 +162,8 @@ final class RootViewController: UIViewController {
         } else {
             // The library's place (iCloud Drive or this device) is looked up in the background
             // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
+            // The library shows meanwhile, without being remembered as this window's tabs.
+            restoringSession = true
             select(nil)
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
@@ -625,15 +632,20 @@ final class RootViewController: UIViewController {
         guard !isDemo, !restoringSession else { return }
         if let editor, let i = selected, i < tabs.count { tabs[i].state = editor.currentViewState() }
         if let data = try? JSONEncoder().encode(Session(tabs: tabs, selected: selected)) {
-            UserDefaults.standard.set(data, forKey: sessionKey)
+            sessions.save(data, window: sessionID)
         }
     }
 
     /// The tabs of the last run come back: the library is listed and the notes are read in the
     /// background (the library shows meanwhile).
     private func restoreSession() {
-        guard let data = UserDefaults.standard.data(forKey: sessionKey),
-              let session = try? JSONDecoder().decode(Session.self, from: data), !session.tabs.isEmpty else { return select(nil) }
+        guard let data = sessions.load(window: sessionID, firstWindow: firstWindow),
+              let session = try? JSONDecoder().decode(Session.self, from: data), !session.tabs.isEmpty else {
+            restoringSession = false
+            // Nothing remembered: as it is (a note opened meanwhile stays open), now remembered.
+            if selected == nil { select(nil) } else { saveSession() }
+            return
+        }
         restoringSession = true
         select(nil)
         showLoading(true)

@@ -17,10 +17,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
     }
 
-    /// Windows closed for good (from the app switcher, or with ✕): their remembered tabs go.
+    /// Windows closed for good (with ✕, or the app closed from the app switcher): their own
+    /// remembered tabs go; the last tabs remembered by any window stay (`TabSessionStore`).
     func application(_ application: UIApplication, didDiscardSceneSessions sceneSessions: Set<UISceneSession>) {
-        for session in sceneSessions {
-            UserDefaults.standard.removeObject(forKey: RootViewController.sessionKey(session.persistentIdentifier))
-        }
+        let store = TabSessionStore(defaults: .standard)
+        for session in sceneSessions { store.forget(window: session.persistentIdentifier) }
     }
 }
