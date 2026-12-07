@@ -277,4 +277,65 @@ final class PageListDataTests: XCTestCase {
         XCTAssertEqual(WidthSlotButton.pieces(.dashed, thickness: 6, length: L)?.count, 2)
         XCTAssertNil(WidthSlotButton.pieces(.solid, thickness: 2, length: L))
     }
+    // MARK: - Pressing a page
+
+    /// Only the picture opens (or chooses) a page: its box's margins, the gaps between pages, the
+    /// number and the chevron do nothing.
+    func testOnlyThePictureOpensAPage() throws {
+        let url = try library.createBlank(title: "当たり判定", pages: 4)
+        let note = try library.open(url)
+        var opened: [Int] = []
+        let list = PageListViewController(note: note, current: 0) { opened.append($0) }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 580, height: 660))
+        window.rootViewController = list
+        window.isHidden = false
+        defer { window.isHidden = true }
+        list.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(list.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        grid.setContentOffset(.zero, animated: false)
+        grid.layoutIfNeeded()
+
+        // Where the first two pages' boxes are (the list's layout), and the pictures in them
+        // (A4 portrait fitted in 157 × 171, at the bottom, in the middle).
+        let first = try XCTUnwrap(grid.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))).frame
+        let second = try XCTUnwrap(grid.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))).frame
+        let box = PageGridCell.boxHeight(width: first.width)
+        let size = PageGridCell.fit(CGSize(width: 595, height: 842), in: CGSize(width: first.width, height: box))
+        XCTAssertLessThan(size.width, first.width - 20, "a portrait page leaves margins in its box")
+        let picture = CGRect(x: first.minX + (first.width - size.width) / 2, y: first.minY + box - size.height,
+                             width: size.width, height: size.height)
+
+        let misses: [(String, CGPoint)] = [
+            ("the box's left margin", CGPoint(x: first.minX + 3, y: picture.midY)),
+            ("the box's right margin", CGPoint(x: first.maxX - 3, y: picture.midY)),
+            ("the gap between pages", CGPoint(x: (first.maxX + second.minX) / 2, y: picture.midY)),
+            ("the number", CGPoint(x: picture.minX + 3, y: first.minY + box + 14)),
+            ("the chevron", CGPoint(x: picture.maxX - 7, y: first.minY + box + 17.5)),
+            ("below the labels", CGPoint(x: picture.midX, y: first.minY + box + 60)),
+        ]
+        for (name, point) in misses {
+            XCTAssertNil(list.pageIndex(at: point), name)
+            list.tap(at: point)
+            XCTAssertEqual(opened, [], "a tap on \(name) opens nothing")
+        }
+
+        // Choosing pages: the same, only the picture.
+        list.setSelecting(true)
+        grid.layoutIfNeeded()
+        for (_, point) in misses { list.tap(at: point) }
+        XCTAssertEqual(list.chosen, [], "taps outside the pictures choose nothing")
+        list.tap(at: CGPoint(x: picture.midX, y: picture.midY))
+        XCTAssertEqual(list.chosen, [note.toc.pages[0].id], "a tap on the picture chooses the page")
+        list.tap(at: CGPoint(x: picture.midX, y: picture.midY))
+        XCTAssertEqual(list.chosen, [])
+        list.setSelecting(false)
+        grid.layoutIfNeeded()
+
+        // The picture, at its middle and just inside its corners.
+        XCTAssertEqual(list.pageIndex(at: CGPoint(x: picture.minX + 2, y: picture.minY + 2)), 0)
+        XCTAssertEqual(list.pageIndex(at: CGPoint(x: picture.maxX - 2, y: picture.maxY - 2)), 0)
+        XCTAssertEqual(list.pageIndex(at: CGPoint(x: second.midX, y: picture.midY)), 1)
+        list.tap(at: CGPoint(x: picture.midX, y: picture.midY))
+        XCTAssertEqual(opened, [0], "a tap on the picture opens the page")
+    }
 }
