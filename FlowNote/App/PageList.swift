@@ -8,7 +8,8 @@ final class PageGridCell: UICollectionViewCell {
     let picture = UIImageView()
     private let frameLayer = CAShapeLayer()
     let number = UILabel()
-    let chevron = UIButton(type: .system)
+    let chevron = UIButton(type: .custom)
+    private let chevronMark = CAShapeLayer()
     let check = PageCheckCircle()
     let restore = UIButton(type: .system)
     /// The page this cell shows (pictures arriving late are dropped if it changed).
@@ -34,13 +35,16 @@ final class PageGridCell: UICollectionViewCell {
         frameLayer.lineWidth = 2
         frameLayer.isHidden = true
         contentView.layer.addSublayer(frameLayer)
-        number.font = .systemFont(ofSize: 12)
-        number.textColor = PagePanelStyle.number
+        number.font = Self.numberFont
+        number.textColor = .black
         contentView.addSubview(number)
-        chevron.setImage(UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
-                         for: .normal)
-        chevron.tintColor = PagePanelStyle.number
-        chevron.showsMenuAsPrimaryAction = true
+        chevronMark.path = Self.chevronPath
+        chevronMark.strokeColor = UIColor.black.cgColor
+        chevronMark.fillColor = nil
+        chevronMark.lineWidth = 1.7
+        chevronMark.lineCap = .round
+        chevronMark.lineJoin = .round
+        chevron.layer.addSublayer(chevronMark)
         chevron.accessibilityLabel = "ページのメニュー"
         contentView.addSubview(chevron)
         contentView.addSubview(check)
@@ -54,7 +58,21 @@ final class PageGridCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    static let labelHeight: CGFloat = 30
+    /// Measured on Goodnotes: the number's baseline 21 under the picture, its left edge on the
+    /// picture's; the chevron (9.5 × 5.75 as drawn) centred 17.5 under the picture and 7 in from
+    /// its right edge; the current page's frame 2 thick, 1.5 off the picture.
+    static let numberFont = UIFont.systemFont(ofSize: 10.5, weight: .medium)
+    static let numberBaseline: CGFloat = 21
+    static let chevronCentre = CGPoint(x: -7, y: 17.5)
+    static let chevronSize = CGSize(width: 28, height: 30)
+    static let chevronPath: CGPath = {
+        let path = UIBezierPath()
+        let c = CGPoint(x: chevronSize.width / 2, y: chevronSize.height / 2)
+        path.move(to: CGPoint(x: c.x - 3.9, y: c.y - 2))
+        path.addLine(to: CGPoint(x: c.x, y: c.y + 2))
+        path.addLine(to: CGPoint(x: c.x + 3.9, y: c.y - 2))
+        return path.cgPath
+    }()
 
     /// The box pages are fitted in: as tall as an A4 page is for this width.
     static func boxHeight(width: CGFloat) -> CGFloat { (width * 842 / 595).rounded() }
@@ -68,11 +86,16 @@ final class PageGridCell: UICollectionViewCell {
         let frame = CGRect(x: (w - size.width) / 2, y: box - size.height, width: size.width, height: size.height)
         picture.frame = frame
         picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
-        frameLayer.path = UIBezierPath(rect: frame.insetBy(dx: -2, dy: -2)).cgPath
-        number.frame = CGRect(x: frame.minX, y: box + 6, width: w / 2, height: 20)
-        chevron.frame = CGRect(x: frame.maxX - 30, y: box + 2, width: 36, height: 28)
+        frameLayer.path = UIBezierPath(rect: frame.insetBy(dx: -2.5, dy: -2.5)).cgPath
+        let font = Self.numberFont
+        number.frame = CGRect(x: frame.minX, y: (box + Self.numberBaseline - font.ascender).rounded(),
+                              width: w / 2, height: ceil(font.lineHeight))
+        let mark = CGPoint(x: frame.maxX + Self.chevronCentre.x, y: box + Self.chevronCentre.y)
+        chevron.frame = CGRect(x: mark.x - Self.chevronSize.width / 2, y: mark.y - Self.chevronSize.height / 2,
+                               width: Self.chevronSize.width, height: Self.chevronSize.height)
+        chevronMark.frame = chevron.bounds
         restore.sizeToFit()
-        restore.frame = CGRect(x: frame.maxX - restore.bounds.width, y: box + 2, width: restore.bounds.width, height: 28)
+        restore.frame = CGRect(x: frame.maxX - restore.bounds.width, y: mark.y - 14, width: restore.bounds.width, height: 28)
         check.center = CGPoint(x: frame.midX, y: frame.maxY - 18)
     }
 
@@ -80,7 +103,6 @@ final class PageGridCell: UICollectionViewCell {
         super.prepareForReuse()
         picture.image = nil
         pageID = nil
-        chevron.menu = nil
     }
 }
 
@@ -452,20 +474,17 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    /// The page's menu (its chevron).
-    private func menu(for id: UUID) -> UIMenu {
-        func item(_ title: String, _ icon: String, red: Bool = false, _ run: @escaping () -> Void) -> UIAction {
-            let image = red ? PagePanelStyle.icon(icon)?.withTintColor(PagePanelStyle.trashRed, renderingMode: .alwaysOriginal)
-                : PagePanelStyle.icon(icon)
-            return UIAction(title: title, image: image, attributes: red ? .destructive : []) { _ in run() }
-        }
-        return UIMenu(children: [
-            item("コピー", "page-copy") { [weak self] in self?.copyPages([id]) },
-            item("複製", "page-duplicate") { [weak self] in self?.duplicatePage(id) },
-            item("移動先…", "page-move") {},
-            item("書き出す", "page-export") { [weak self] in self?.exportPages([id]) },
-            item("ゴミ箱に入れる", "page-trash", red: true) { [weak self] in self?.trashPages([id]) },
-        ])
+    /// The page's menu, beside its chevron.
+    private func showMenu(for id: UUID, from chevron: UIView) {
+        guard presentedViewController == nil else { return }
+        let items: [PageMenu.Item] = [
+            PageMenu.Item(title: "コピー", icon: "page-copy") { [weak self] in self?.copyPages([id]) },
+            PageMenu.Item(title: "複製", icon: "page-duplicate") { [weak self] in self?.duplicatePage(id) },
+            PageMenu.Item(title: "移動先…", icon: "page-move") {},
+            PageMenu.Item(title: "書き出す", icon: "page-export") { [weak self] in self?.exportPages([id]) },
+            PageMenu.Item(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true) { [weak self] in self?.trashPages([id]) },
+        ]
+        present(PageMenu(items: items, anchor: chevron.convert(chevron.bounds, to: nil)), animated: true)
     }
 
     // MARK: Grid
@@ -482,12 +501,16 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         cell.isCurrent = indexPath.item == current
         cell.number.text = "\(indexPath.item + 1)"
         cell.chevron.isHidden = selecting
-        cell.chevron.menu = menu(for: page.id)
+        // Same identifier: replaces the one a reused cell had.
+        cell.chevron.addAction(UIAction(identifier: UIAction.Identifier("menu")) { [weak self, weak cell] _ in
+            guard let self, let cell else { return }
+            self.showMenu(for: page.id, from: cell.chevron)
+        }, for: .touchUpInside)
         cell.check.isHidden = !selecting
         cell.check.isChecked = chosen.contains(page.id)
         cell.restore.isHidden = true
         cell.setNeedsLayout()
-        let width = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        let width = PagePanelStyle.grid(width: collectionView.bounds.width).thumb
         pictures.picture(of: page, inTrash: false, width: width) { [weak cell] image in
             guard let cell, cell.pageID == page.id else { return }
             cell.picture.image = image
@@ -508,23 +531,23 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let w = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
-        return CGSize(width: w, height: PageGridCell.boxHeight(width: w) + PageGridCell.labelHeight)
+        let grid = PagePanelStyle.grid(width: collectionView.bounds.width)
+        return CGSize(width: grid.thumb, height: grid.rowPitch)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         insetForSectionAt section: Int) -> UIEdgeInsets {
-        let columns = PagePanelStyle.columns(width: collectionView.bounds.width)
-        let used = CGFloat(columns.count) * columns.thumb + CGFloat(columns.count - 1) * PagePanelStyle.columnGap
-        let side = max(PagePanelStyle.gridSide, (collectionView.bounds.width - used) / 2)
+        let side = PagePanelStyle.grid(width: collectionView.bounds.width).side
         return UIEdgeInsets(top: 12, left: side, bottom: 8, right: side)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.columnGap - 1 }
+                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat {
+        PagePanelStyle.grid(width: collectionView.bounds.width).gap - 1
+    }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.rowGap }
+                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { 0 }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         referenceSizeForFooterInSection section: Int) -> CGSize {
@@ -589,6 +612,12 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     /// CI screenshots: selection mode with pages 2 and 3 chosen, the trash question, the trash.
     func demo(_ mode: String) {
         switch mode {
+        case "pages-menu":
+            let item = min(1, note.pageCount - 1)
+            grid.layoutIfNeeded()
+            if let cell = grid.cellForItem(at: IndexPath(item: item, section: 0)) as? PageGridCell {
+                showMenu(for: note.toc.pages[item].id, from: cell.chevron)
+            }
         case "pages-select":
             setSelecting(true)
             chosen = note.toc.pages.dropFirst().prefix(2).map(\.id)
@@ -720,7 +749,7 @@ final class PageTrashViewController: UIViewController, UICollectionViewDataSourc
             self?.note.restoreTrashed([page.id])
         }, for: .touchUpInside)
         cell.setNeedsLayout()
-        let width = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        let width = PagePanelStyle.grid(width: collectionView.bounds.width).thumb
         pictures.picture(of: page, inTrash: true, width: width) { [weak cell] image in
             guard let cell, cell.pageID == page.id else { return }
             cell.picture.image = image
@@ -730,23 +759,23 @@ final class PageTrashViewController: UIViewController, UICollectionViewDataSourc
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let w = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
-        return CGSize(width: w, height: PageGridCell.boxHeight(width: w) + PageGridCell.labelHeight)
+        let grid = PagePanelStyle.grid(width: collectionView.bounds.width)
+        return CGSize(width: grid.thumb, height: grid.rowPitch)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         insetForSectionAt section: Int) -> UIEdgeInsets {
-        let columns = PagePanelStyle.columns(width: collectionView.bounds.width)
-        let used = CGFloat(columns.count) * columns.thumb + CGFloat(columns.count - 1) * PagePanelStyle.columnGap
-        let side = max(PagePanelStyle.gridSide, (collectionView.bounds.width - used) / 2)
+        let side = PagePanelStyle.grid(width: collectionView.bounds.width).side
         return UIEdgeInsets(top: 12, left: side, bottom: 24, right: side)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.columnGap - 1 }
+                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat {
+        PagePanelStyle.grid(width: collectionView.bounds.width).gap - 1
+    }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.rowGap }
+                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { 0 }
 
     func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {}
     func noteHistoryDidChange(_ note: NoteDocument) {}

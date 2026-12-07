@@ -16,28 +16,50 @@ enum PagePanelStyle {
     static let trashRed = UIColor(red: 214 / 255, green: 65 / 255, blue: 42 / 255, alpha: 1)
     static let separator = UIColor(red: 210 / 255, green: 210 / 255, blue: 208 / 255, alpha: 1)
     static let number = UIColor(white: 65 / 255, alpha: 1)
-    /// The grid: three columns, two when a page's picture would be narrower than this.
-    static let minThumbWidth: CGFloat = 140
-    static let gridSide: CGFloat = 24
-    static let columnGap: CGFloat = 32
-    static let rowGap: CGFloat = 26
+    /// The grid, as Goodnotes in a 580 wide panel: pictures 124 wide (an A4 page 175 tall),
+    /// 70 between columns, 34 at the sides, a row every 264. A narrower panel scales all of it
+    /// (the pictures keep the same share of the panel); two columns when three would make the
+    /// pictures narrower than `minThumbWidth`.
+    static let gridWidth: CGFloat = 580
+    static let thumbWidth: CGFloat = 124
+    static let columnGap: CGFloat = 70
+    static let rowPitch: CGFloat = 264
+    static let minThumbWidth: CGFloat = 90
 
     static func icon(_ name: String) -> UIImage? {
         UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
     }
 
-    /// Columns and the picture width for a grid this wide.
-    static func columns(width: CGFloat) -> (count: Int, thumb: CGFloat) {
-        let three = (width - 2 * gridSide - 2 * columnGap) / 3
-        if three >= minThumbWidth { return (3, floor(three)) }
-        return (2, floor((width - 2 * gridSide - columnGap) / 2))
+    struct Grid {
+        var count: Int
+        var thumb: CGFloat
+        var gap: CGFloat
+        var side: CGFloat
+        var rowPitch: CGFloat
+    }
+
+    /// The grid for a panel this wide.
+    static func grid(width: CGFloat) -> Grid {
+        func grid(_ count: Int) -> Grid {
+            let n = CGFloat(count)
+            let used = n * thumbWidth + (n - 1) * columnGap
+            let side = (gridWidth - 3 * thumbWidth - 2 * columnGap) / 2
+            let scale = min(width / (used + 2 * side), 1)
+            let thumb = floor(thumbWidth * scale)
+            let gap = floor(columnGap * scale)
+            return Grid(count: count, thumb: thumb, gap: gap, side: floor((width - n * thumb - (n - 1) * gap) / 2),
+                        rowPitch: (rowPitch * scale).rounded())
+        }
+        let three = grid(3)
+        return three.thumb >= minThumbWidth ? three : grid(2)
     }
 }
 
 // MARK: - Presentation: a panel in the middle of the window
 
-/// Presents a screen as a rounded panel in the middle of the window that fades and grows in
-/// ("ふわっと"), over a light dimming; a tap on the dimming closes it.
+/// Presents a screen as a rounded panel in the middle of the window that fades in where it is
+/// (its size never changes, opening or closing), over a light dimming; a tap on the dimming
+/// closes it.
 final class PagePanelTransition: NSObject, UIViewControllerTransitioningDelegate {
     static let shared = PagePanelTransition()
 
@@ -112,7 +134,7 @@ final class PagePanelAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     let presenting: Bool
     init(presenting: Bool) { self.presenting = presenting }
 
-    func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval { presenting ? 0.34 : 0.2 }
+    func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval { presenting ? 0.25 : 0.2 }
 
     func animateTransition(using context: UIViewControllerContextTransitioning) {
         if presenting {
@@ -125,11 +147,10 @@ final class PagePanelAnimator: NSObject, UIViewControllerAnimatedTransitioning {
             view.layer.cornerCurve = .continuous
             view.clipsToBounds = true
             view.alpha = 0
-            view.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-            UIView.animate(withDuration: transitionDuration(using: context), delay: 0, usingSpringWithDamping: 0.86,
-                           initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+            // A fade only: the panel stays its size.
+            UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
+                           options: [.curveEaseOut, .allowUserInteraction]) {
                 view.alpha = 1
-                view.transform = .identity
             } completion: { _ in
                 context.completeTransition(!context.transitionWasCancelled)
             }
@@ -137,7 +158,6 @@ final class PagePanelAnimator: NSObject, UIViewControllerAnimatedTransitioning {
             guard let view = context.view(forKey: .from) else { return context.completeTransition(false) }
             UIView.animate(withDuration: transitionDuration(using: context), delay: 0, options: [.curveEaseIn]) {
                 view.alpha = 0
-                view.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
             } completion: { _ in
                 context.completeTransition(!context.transitionWasCancelled)
             }
@@ -347,4 +367,175 @@ final class DoneCircleButton: UIControl {
     }
 
     override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.7 : 1 } }
+}
+
+// MARK: - A page's menu (its chevron)
+
+/// The menu a page's chevron opens, as Goodnotes draws it: a light grey card (34 round) with an
+/// arrow pointing at the chevron, a white card inside it (25 round, 16 in), rows 52 high with a
+/// 24 pt icon centred 29.5 from the inner card's left, the title (17 pt) 56.5 from it, and a
+/// line between rows from the title to 20 from the right. Beside the chevron (right, or left
+/// when there is no room), centred on it as far as the window allows. A tap outside closes it.
+final class PageMenu: UIViewController {
+    struct Item {
+        var title: String
+        var icon: String
+        var destructive = false
+        var run: () -> Void
+    }
+
+    static let width: CGFloat = 280
+    static let padding: CGFloat = 16
+    static let rowHeight: CGFloat = 52
+    static let outerRadius: CGFloat = 34
+    static let innerRadius: CGFloat = 25
+    static let arrowDepth: CGFloat = 13
+    static let arrowBase: CGFloat = 30
+    /// From the chevron's centre to the arrow's tip.
+    static let reach: CGFloat = 22.5
+    static let margin: CGFloat = 20
+    static let outerColor = UIColor(white: 245 / 255, alpha: 1)
+    static let lineColor = UIColor(red: 231 / 255, green: 231 / 255, blue: 232 / 255, alpha: 1)
+
+    private let items: [Item]
+    private let anchor: CGRect
+    private let shadowHost = PassThroughView()
+    private let outer = CAShapeLayer()
+    private let arrowLayer = CAShapeLayer()
+    private let inner = UIView()
+    private var rows: [UIButton] = []
+    private var lines: [UIView] = []
+
+    /// `anchor`: the chevron, in window coordinates.
+    init(items: [Item], anchor: CGRect) {
+        self.items = items
+        self.anchor = anchor
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        let outside = UIControl(frame: view.bounds)
+        outside.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        outside.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+        view.addSubview(outside)
+
+        outer.fillColor = Self.outerColor.cgColor
+        arrowLayer.fillColor = Self.outerColor.cgColor
+        shadowHost.layer.addSublayer(outer)
+        shadowHost.layer.addSublayer(arrowLayer)
+        shadowHost.layer.shadowColor = UIColor.black.cgColor
+        shadowHost.layer.shadowOpacity = 0.2
+        shadowHost.layer.shadowRadius = 40
+        shadowHost.layer.shadowOffset = .zero
+        view.addSubview(shadowHost)
+
+        inner.backgroundColor = .white
+        inner.layer.cornerRadius = Self.innerRadius
+        inner.clipsToBounds = true
+        shadowHost.addSubview(inner)
+        for (i, item) in items.enumerated() {
+            let color = item.destructive ? PagePanelStyle.trashRed : UIColor.black
+            let row = UIButton(type: .custom)
+            row.accessibilityLabel = item.title
+            row.accessibilityIdentifier = "pageMenu.\(item.icon)"
+            let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
+            icon.tintColor = color
+            icon.frame = CGRect(x: 29.5 - 12, y: (Self.rowHeight - 1) / 2 - 12, width: 24, height: 24)
+            icon.isUserInteractionEnabled = false
+            row.addSubview(icon)
+            let title = UILabel()
+            title.text = item.title
+            title.font = .systemFont(ofSize: 17)
+            title.textColor = color
+            title.isUserInteractionEnabled = false
+            title.frame = CGRect(x: 56.5, y: 0, width: Self.width - 2 * Self.padding - 56.5 - 20, height: Self.rowHeight - 1)
+            row.addSubview(title)
+            row.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let run = self.items[i].run
+                self.dismiss(animated: true) { run() }
+            }, for: .touchUpInside)
+            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = UIColor(white: 0, alpha: 0.06) },
+                          for: [.touchDown, .touchDragEnter])
+            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = .clear },
+                          for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+            inner.addSubview(row)
+            rows.append(row)
+            if i < items.count - 1 {
+                let line = UIView()
+                line.backgroundColor = Self.lineColor
+                inner.addSubview(line)
+                lines.append(line)
+            }
+        }
+    }
+
+    /// The outer card's frame, the arrow's tip and its side, for a window this size.
+    static func place(anchor: CGRect, count: Int, in bounds: CGRect,
+                      safe: UIEdgeInsets) -> (card: CGRect, tip: CGPoint, right: Bool) {
+        let height = CGFloat(count) * rowHeight - 1 + 2 * padding
+        var right = true
+        var tip = CGPoint(x: anchor.midX + reach, y: anchor.midY)
+        if tip.x + arrowDepth + width > bounds.maxX - safe.right - 8 {
+            right = false
+            tip.x = anchor.midX - reach
+        }
+        let x = right ? tip.x + arrowDepth : tip.x - arrowDepth - width
+        let top = bounds.minY + safe.top + margin, bottom = bounds.maxY - safe.bottom - margin
+        let y = min(max(tip.y - height / 2, top), max(bottom - height, top))
+        let card = CGRect(x: x, y: y, width: width, height: height)
+        // The arrow stays on the straight part of the side.
+        let reachable = outerRadius + arrowBase / 2
+        tip.y = min(max(tip.y, card.minY + reachable), card.maxY - reachable)
+        return (card, tip, right)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let place = Self.place(anchor: anchor, count: items.count, in: view.bounds, safe: view.safeAreaInsets)
+        shadowHost.frame = view.bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let card = place.card
+        let path = UIBezierPath(roundedRect: card, cornerRadius: Self.outerRadius)
+        // The arrow: its base on the card's side, a rounded tip.
+        let edge = place.right ? card.minX + 1 : card.maxX - 1
+        let arrow = UIBezierPath()
+        arrow.move(to: CGPoint(x: edge, y: place.tip.y - Self.arrowBase / 2))
+        arrow.addCurve(to: CGPoint(x: place.tip.x + (place.right ? 2 : -2), y: place.tip.y - 2),
+                       controlPoint1: CGPoint(x: edge + (place.right ? -6 : 6), y: place.tip.y - 9),
+                       controlPoint2: CGPoint(x: place.tip.x + (place.right ? 3 : -3), y: place.tip.y - 4))
+        arrow.addQuadCurve(to: CGPoint(x: place.tip.x + (place.right ? 2 : -2), y: place.tip.y + 2),
+                           controlPoint: place.tip)
+        arrow.addCurve(to: CGPoint(x: edge, y: place.tip.y + Self.arrowBase / 2),
+                       controlPoint1: CGPoint(x: place.tip.x + (place.right ? 3 : -3), y: place.tip.y + 4),
+                       controlPoint2: CGPoint(x: edge + (place.right ? -6 : 6), y: place.tip.y + 9))
+        arrow.close()
+        outer.path = path.cgPath
+        // Its own layer (same colour, overlapping the side by 1): no seam, no fill-rule surprises.
+        arrowLayer.path = arrow.cgPath
+        CATransaction.commit()
+        inner.frame = card.insetBy(dx: Self.padding, dy: Self.padding)
+        for (i, row) in rows.enumerated() {
+            row.frame = CGRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: inner.bounds.width, height: Self.rowHeight - 1)
+        }
+        for (i, line) in lines.enumerated() {
+            line.frame = CGRect(x: 56, y: CGFloat(i + 1) * Self.rowHeight - 1, width: inner.bounds.width - 56 - 20, height: 1)
+        }
+    }
+}
+
+/// A view that takes no touches itself (only its subviews do).
+final class PassThroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
 }
