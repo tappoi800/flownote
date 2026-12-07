@@ -95,10 +95,28 @@ enum NoteMerge {
         var toc = ours
         toc.pages = sequence.compactMap { pages[$0] }
         if toc.pages.isEmpty, let first = theirs.pages.first ?? ours.pages.first { toc.pages = [first] }
+        toc.trash = mergeTrash(base: base, ours: ours, theirs: theirs, pages: Set(toc.pages.map(\.id)))
         toc.attachments = union(ours.attachments, theirs.attachments, by: \.id)
         toc.templates = union(ours.templates, theirs.templates, by: \.id)
         toc.modified = max(ours.modified, theirs.modified)
         return Result(toc: toc, keptBoth: keptBoth, differsFromTheirs: toc != theirs)
+    }
+
+    /// The trash: a page that is a page again in the result is not in it (taken back out, or
+    /// changed on the other side meanwhile); one both sides have stays; one only one side has
+    /// stays if that side put it there since `base`, and goes if it was there in `base` (the other
+    /// side emptied the trash or took it back out). Ours first, then theirs, as they went in.
+    private static func mergeTrash(base: NoteTOC, ours: NoteTOC, theirs: NoteTOC, pages: Set<UUID>) -> [TrashedPage] {
+        let inBase = Set(base.trash.map(\.page.id))
+        let inOurs = Set(ours.trash.map(\.page.id)), inTheirs = Set(theirs.trash.map(\.page.id))
+        var seen = Set<UUID>()
+        var result: [TrashedPage] = []
+        for entry in ours.trash + theirs.trash where seen.insert(entry.page.id).inserted {
+            let id = entry.page.id
+            guard !pages.contains(id) else { continue }
+            if (inOurs.contains(id) && inTheirs.contains(id)) || !inBase.contains(id) { result.append(entry) }
+        }
+        return result.sorted { $0.trashed < $1.trashed }
     }
 
     /// The same ink, size and background (the history may differ).

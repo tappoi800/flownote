@@ -78,6 +78,9 @@ final class NoteDocument: NSObject {
         var before: [NotePage]
         var after: [NotePage]
         var ink: [UUID: [PageStroke]]
+        /// The trash before and after (putting pages in it and taking them out are undone too).
+        var trashBefore: [TrashedPage] = []
+        var trashAfter: [TrashedPage] = []
     }
     private var undoStack: [Change] = []
     private var redoStack: [Change] = []
@@ -165,6 +168,11 @@ final class NoteDocument: NSObject {
         }
         // A version 1 note was read as version 2: write it back in the new form.
         if opening.needsUpgrade, !policy.readOnly { tocDirty = true }
+        for entry in toc.trash {
+            revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0
+        }
+        // Pages in the trash longer than 30 days go for good.
+        purgeExpiredTrash()
         // Attachments and templates no page uses (kept for undo before the note was closed) go.
         pruneUnused()
         // Notes from version 1 have no hash on their attachments: computed in the background.
@@ -279,8 +287,11 @@ final class NoteDocument: NSObject {
     }
 
     /// The page's PDF (an imported page, or a PDF template), if it has one.
-    func pdfPage(_ index: Int) -> CGPDFPage? {
-        let background = toc.pages[index].background
+    func pdfPage(_ index: Int) -> CGPDFPage? { pdfPage(of: toc.pages[index]) }
+
+    /// The same for any page of the note (also one in the trash).
+    func pdfPage(of page: NotePage) -> CGPDFPage? {
+        let background = page.background
         switch background.kind {
         case .pdf:
             guard let attachment = background.attachment, let number = background.page else { return nil }
@@ -292,8 +303,10 @@ final class NoteDocument: NSObject {
     }
 
     /// The page's overlay (pictures pasted over the background, see `NotePage.overlay`), if any.
-    func overlayPage(_ index: Int) -> CGPDFPage? {
-        guard let overlay = toc.pages[index].overlay else { return nil }
+    func overlayPage(_ index: Int) -> CGPDFPage? { overlayPage(of: toc.pages[index]) }
+
+    func overlayPage(of page: NotePage) -> CGPDFPage? {
+        guard let overlay = page.overlay else { return nil }
         return pdf(overlay.attachment)?.page(at: overlay.page + 1)
     }
 
@@ -314,10 +327,11 @@ final class NoteDocument: NSObject {
     }
 
     /// Drawn paper of the page (template pages), if any.
-    func paper(_ index: Int) -> PaperStyle? {
-        let background = toc.pages[index].background
-        guard background.kind == .template else { return nil }
-        return toc.template(background.template)?.paper
+    func paper(_ index: Int) -> PaperStyle? { paper(of: toc.pages[index]) }
+
+    func paper(of page: NotePage) -> PaperStyle? {
+        guard page.background.kind == .template else { return nil }
+        return toc.template(page.background.template)?.paper
     }
 
     /// True when the page's PDF is a template (scaled to fit) rather than an imported page.
@@ -394,6 +408,25 @@ final class NoteDocument: NSObject {
                 }
                 FrameLog.shared.mark("線の読み込み完了（裏） \(strokes?.count ?? -1)本")
                 waiting.forEach { $0() }
+            }
+        }
+    }
+
+    /// The ink of a page in the trash (for its picture), read in the background if it is not in
+    /// memory; `done` runs on the main queue.
+    func loadTrashedInk(_ id: UUID, done: @escaping ([PageStroke]) -> Void) {
+        guard let entry = toc.trash.first(where: { $0.page.id == id }) else { return done([]) }
+        if let cached = cache[id] { return done(cached) }
+        guard let file = entry.page.ink else { return done([]) }
+        let base = url, policy = self.policy
+        Self.inkLoadQueue.async { [weak self] in
+            let strokes = (try? NoteFileStore.readInk(at: base, file: file, policy: policy)) ?? []
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.cache[id] == nil, self.toc.trash.contains(where: { $0.page.id == id && $0.page.ink == file }) {
+                    self.cache[id] = strokes
+                }
+                done(strokes)
             }
         }
     }
@@ -484,12 +517,19 @@ final class NoteDocument: NSObject {
     /// Puts the page list back as it was before (or after) a page operation.
     private func restoreStructure(_ structure: Structure, after: Bool) {
         let target = after ? structure.after : structure.before
-        let current = Dictionary(uniqueKeysWithValues: toc.pages.map { ($0.id, $0) })
-        let targetIDs = Set(target.map(\.id))
+        let targetTrash = after ? structure.trashAfter : structure.trashBefore
+        // Pages in the list or in the trash now, wherever they are.
+        let current = Dictionary(toc.allPages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let targetIDs = Set(target.map(\.id) + targetTrash.map(\.page.id))
         changeStructure(record: false) {
             // Pages that stayed keep their current entry (its ink file may be newer).
             toc.pages = target.map { current[$0.id] ?? $0 }
-            for page in target where current[page.id] == nil {
+            toc.trash = targetTrash.map { entry in
+                var entry = entry
+                if let page = current[entry.page.id] { entry.page = page }
+                return entry
+            }
+            for page in target + targetTrash.map(\.page) where current[page.id] == nil {
                 cache[page.id] = structure.ink[page.id] ?? []
                 revisions[page.id, default: 0] += 1
                 dirty.insert(page.id)  // written again: its old file may be gone
@@ -531,7 +571,7 @@ final class NoteDocument: NSObject {
     /// after. Recorded as one undo step (the ink of `removing` pages is kept for undo).
     private func changeStructure(removing: [UUID] = [], record: Bool = true, _ body: () -> Void) {
         for observer in allObservers { observer.noteWillChangeStructure(self) }
-        let before = toc.pages
+        let before = toc.pages, trashBefore = toc.trash
         var kept: [UUID: [PageStroke]] = [:]
         for id in removing {
             if let index = toc.pages.firstIndex(where: { $0.id == id }) { kept[id] = ink(index) }
@@ -539,7 +579,8 @@ final class NoteDocument: NSObject {
         body()
         if record {
             for id in Set(toc.pages.map(\.id)).subtracting(before.map(\.id)) { kept[id] = cache[id] ?? [] }
-            undoStack.append(Change(structure: Structure(before: before, after: toc.pages, ink: kept)))
+            undoStack.append(Change(structure: Structure(before: before, after: toc.pages, ink: kept,
+                                                         trashBefore: trashBefore, trashAfter: toc.trash)))
             if undoStack.count > Self.maxUndo { undoStack.removeFirst() }
             redoStack.removeAll()
         }
@@ -602,6 +643,186 @@ final class NoteDocument: NSObject {
             cache[page.id] = nil
             dirty.remove(page.id)
         }
+    }
+
+    // MARK: - Trash
+
+    /// Pages in the trash go for good this long after they went there (as notes do).
+    static let trashDays: Double = 30
+
+    var trash: [TrashedPage] { toc.trash }
+
+    /// Puts pages in the trash (one undo step). At least one page always stays: false (nothing
+    /// done) when `indices` are all the pages. Their ink stays in memory and is saved as usual
+    /// if it was changed and not saved yet, so nothing written is lost.
+    @discardableResult
+    func trashPages(_ indices: [Int], now: Date = Date()) -> Bool {
+        let chosen = Set(indices.filter { toc.pages.indices.contains($0) })
+        guard !chosen.isEmpty, chosen.count < toc.pages.count else { return false }
+        changeStructure(removing: chosen.map { toc.pages[$0].id }) {
+            var entries: [TrashedPage] = []
+            for index in chosen.sorted() {
+                entries.append(TrashedPage(page: toc.pages[index], trashed: now, after: index > 0 ? toc.pages[index - 1].id : nil))
+            }
+            toc.pages = toc.pages.enumerated().filter { !chosen.contains($0.offset) }.map(\.element)
+            toc.trash.append(contentsOf: entries)
+        }
+        return true
+    }
+
+    /// Where a page from the trash goes back: right after the page it followed (or, if that one
+    /// is in the trash too, after the one that one followed, and so on); first if it was the
+    /// first; at the end if the page it followed is gone for good.
+    private func restoreIndex(_ entry: TrashedPage) -> Int {
+        var after = entry.after
+        var seen = Set<UUID>()
+        while let id = after, seen.insert(id).inserted {
+            if let index = toc.pages.firstIndex(where: { $0.id == id }) { return index + 1 }
+            guard let previous = toc.trash.first(where: { $0.page.id == id }) else { return toc.pages.count }
+            after = previous.after
+        }
+        return after == nil ? 0 : toc.pages.count
+    }
+
+    /// Takes pages out of the trash, each back where it was (one undo step). Returns the
+    /// indices they went to.
+    @discardableResult
+    func restoreTrashed(_ ids: [UUID]) -> [Int] {
+        let wanted = Set(ids)
+        let entries = toc.trash.filter { wanted.contains($0.page.id) }
+        guard !entries.isEmpty else { return [] }
+        changeStructure {
+            // In the order they went in (a page goes back after the one it followed).
+            for entry in entries {
+                let at = restoreIndex(entry)
+                toc.trash.removeAll { $0.page.id == entry.page.id }
+                toc.pages.insert(entry.page, at: min(at, toc.pages.count))
+                if revisions[entry.page.id] == nil { revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0 }
+            }
+        }
+        return entries.compactMap { entry in toc.pages.firstIndex { $0.id == entry.page.id } }
+    }
+
+    /// Deletes pages in the trash for good (all when `ids` is nil). Not undoable: their files go
+    /// with the next save, and undo steps that would bring them back are dropped.
+    func emptyTrash(_ ids: [UUID]? = nil) {
+        let gone = Set(ids ?? toc.trash.map(\.page.id))
+        guard toc.trash.contains(where: { gone.contains($0.page.id) }) else { return }
+        for observer in allObservers { observer.noteWillChangeStructure(self) }
+        toc.trash.removeAll { gone.contains($0.page.id) }
+        for id in gone {
+            cache[id] = nil
+            dirty.remove(id)
+        }
+        // Undo steps that mention these pages would bring back what was just deleted for good.
+        let mentions: (Change) -> Bool = { change in
+            guard let s = change.structure else { return change.pages.keys.contains(where: gone.contains) }
+            return (s.before + s.after + s.trashBefore.map(\.page) + s.trashAfter.map(\.page)).contains { gone.contains($0.id) }
+        }
+        undoStack.removeAll(where: mentions)
+        redoStack.removeAll(where: mentions)
+        touch()
+        for observer in allObservers { observer.noteDidChangeStructure(self) }
+        historyChanged()
+    }
+
+    // MARK: - Copy and paste
+
+    /// What copying pages `indices` needs (`PageClipboard.copy`), taken now on the main thread:
+    /// ink in memory is copied, the rest is named by its file; the templates and PDFs they use.
+    func clipSource(_ indices: [Int]) -> PageClipboard.Source {
+        let chosen = indices.filter { toc.pages.indices.contains($0) }.sorted()
+        let pages = chosen.map { toc.pages[$0] }
+        let templateIDs = Set(pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
+        let templates = toc.templates.filter { templateIDs.contains($0.id) }
+        let attachmentIDs = Set(pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union(pages.compactMap { $0.overlay?.attachment })
+            .union(templates.compactMap(\.attachment))
+        return PageClipboard.Source(
+            package: url, policy: policy, unitWidth: toc.unitWidth,
+            pages: pages.map { page in
+                PageClipboard.Source.Page(page: page, strokes: cache[page.id], inkFile: cache[page.id] == nil ? page.ink : nil)
+            },
+            templates: templates,
+            attachments: toc.attachments.filter { attachmentIDs.contains($0.id) }.map { entry in
+                PageClipboard.Source.Attachment(entry: entry, url: url.appendingPathComponent(entry.file), data: pendingAttachments[entry.id])
+            })
+    }
+
+    /// The hashes of the PDFs the note has (a paste reads only the others).
+    var attachmentHashes: Set<String> { Set(toc.attachments.compactMap(\.sha256)) }
+
+    /// Puts copied pages in at `index` (one undo step): new page ids, the PDFs and templates they
+    /// use added once (the same PDF the note has already is used as it is), the ink scaled to this
+    /// note's unit. A page whose PDF is not there is left out. Returns how many went in.
+    @discardableResult
+    func paste(_ clip: PageClip, pdfs: [String: Data], at index: Int) -> Int {
+        var attachmentMap: [UUID: UUID] = [:]
+        for entry in clip.attachments {
+            guard let hash = entry.sha256 else { continue }
+            if let existing = toc.attachments.first(where: { $0.sha256 == hash }) {
+                attachmentMap[entry.id] = existing.id
+            } else if let data = pdfs[hash] {
+                let id = UUID()
+                toc.attachments.append(NoteAttachment(id: id, file: NoteFormat.attachmentFile(id), sha256: hash))
+                pendingAttachments[id] = data
+                attachmentMap[entry.id] = id
+                SearchIndexer.shared.extractAtImport(sha256: hash, data: data)
+            }
+        }
+        for template in clip.templates where !toc.templates.contains(where: { $0.id == template.id }) {
+            var copy = template
+            if let attachment = template.attachment {
+                guard let mapped = attachmentMap[attachment] else { continue }
+                copy.attachment = mapped
+            }
+            copy.pdfData = nil
+            toc.templates.append(copy)
+        }
+        let scale = Float(clip.unitWidth / toc.unitWidth)
+        var pages: [NotePage] = []
+        var ink: [UUID: [PageStroke]] = [:]
+        for item in clip.pages {
+            var page = item.page
+            page.id = UUID()
+            page.ink = nil
+            page.history = nil
+            switch page.background.kind {
+            case .pdf:
+                guard let attachment = page.background.attachment, let mapped = attachmentMap[attachment] else { continue }
+                page.background.attachment = mapped
+            case .template, .pdfTemplate:
+                guard toc.template(page.background.template) != nil else { continue }
+            }
+            if let overlay = page.overlay {
+                if let mapped = attachmentMap[overlay.attachment] {
+                    page.overlay?.attachment = mapped
+                } else {
+                    page.overlay = nil
+                }
+            }
+            pages.append(page)
+            ink[page.id] = scale == 1 ? item.strokes : item.strokes.map { stroke in
+                var stroke = stroke
+                stroke.p = stroke.p.map { $0 * scale }
+                stroke.w *= scale
+                stroke.ph = stroke.ph.map { $0 * scale }
+                return stroke
+            }
+        }
+        guard !pages.isEmpty else { return 0 }
+        insertPages(pages, ink: ink, at: index)
+        return pages.count
+    }
+
+    /// Pages that have been in the trash longer than `trashDays` go for good (on opening).
+    func purgeExpiredTrash(now: Date = Date()) {
+        guard !policy.readOnly else { return }
+        let old = toc.trash.filter { now.timeIntervalSince($0.trashed) > Self.trashDays * 86_400 }.map(\.page.id)
+        guard !old.isEmpty else { return }
+        toc.trash.removeAll { old.contains($0.page.id) }
+        tocDirty = true
+        scheduleSave()
     }
 
     // MARK: - Templates and attachments
@@ -763,28 +984,33 @@ final class NoteDocument: NSObject {
         var toc = self.toc
         var pages: [(file: String, strokes: [PageStroke])] = []
         var written: [UUID: Int] = [:]
-        for (index, page) in toc.pages.enumerated() where dirty.contains(page.id) {
+        // A changed page gets a new file (pages in the trash too: what was written before it went
+        // there is kept).
+        func write(_ page: inout NotePage) {
+            let old = page
             let revision = revisions[page.id] ?? 0
             let strokes = cache[page.id] ?? []
             if strokes.isEmpty {
-                toc.pages[index].ink = nil  // empty pages have no file
+                page.ink = nil  // empty pages have no file
             } else {
                 let file = NoteFormat.pageInkFile(page: page.id, revision: revision, device: policy.device)
-                toc.pages[index].ink = file
+                page.ink = file
                 pages.append((file, strokes))
             }
-            if toc.pages[index].ink != page.ink {
-                toc.pages[index].history = Array(([page.inkMark] + (page.history ?? [])).prefix(30))
+            if page.ink != old.ink {
+                page.history = Array(([old.inkMark] + (old.history ?? [])).prefix(30))
             }
             written[page.id] = revision
         }
-        let usedTemplates = Set(toc.pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
+        for index in toc.pages.indices where dirty.contains(toc.pages[index].id) { write(&toc.pages[index]) }
+        for index in toc.trash.indices where dirty.contains(toc.trash[index].page.id) { write(&toc.trash[index].page) }
+        let usedTemplates = Set(toc.allPages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
         toc.templates = toc.templates.filter { usedTemplates.contains($0.id) }
         // Attachments of pages that undo / redo can bring back stay too (their files must not go).
         let historyPages = (undoStack + redoStack).compactMap(\.structure).flatMap { $0.before + $0.after }
         let historyTemplates = Set(historyPages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
-        let usedAttachments = Set((toc.pages + historyPages).compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
-            .union((toc.pages + historyPages).compactMap { $0.overlay?.attachment })
+        let usedAttachments = Set((toc.allPages + historyPages).compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+            .union((toc.allPages + historyPages).compactMap { $0.overlay?.attachment })
             .union(toc.templates.compactMap(\.attachment))
             .union(self.toc.templates.filter { historyTemplates.contains($0.id) }.compactMap(\.attachment))
         toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
@@ -844,10 +1070,13 @@ final class NoteDocument: NSObject {
         syncBase = snapshot.toc
         for (id, revision) in written where revisions[id] == revision {
             dirty.remove(id)
+            let saved = snapshot.toc.allPages.first(where: { $0.id == id })
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {
-                let saved = snapshot.toc.pages.first(where: { $0.id == id })
                 toc.pages[index].ink = saved?.ink
                 toc.pages[index].history = saved?.history
+            } else if let index = toc.trash.firstIndex(where: { $0.page.id == id }) {
+                toc.trash[index].page.ink = saved?.ink
+                toc.trash[index].page.history = saved?.history
             }
         }
         for (file, _) in snapshot.attachments {
@@ -956,6 +1185,14 @@ final class NoteDocument: NSObject {
                 revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page.ink) ?? 0) + 1
             } else if revisions[page.id] == nil {
                 revisions[page.id] = Self.revision(of: page.ink) ?? 0
+            }
+        }
+        // Pages put in the trash with changes not saved yet keep them too.
+        for entry in merged.trash {
+            if let strokes = unsaved.pages[entry.page.id] {
+                cache[entry.page.id] = strokes
+                dirty.insert(entry.page.id)
+                revisions[entry.page.id] = max(revisions[entry.page.id] ?? 0, Self.revision(of: entry.page.ink) ?? 0) + 1
             }
         }
         tocDirty = true
@@ -1098,6 +1335,9 @@ final class NoteDocument: NSObject {
             cache[page.id] = nil
             revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page.ink) ?? 0)
         }
+        for entry in merged.trash where revisions[entry.page.id] == nil {
+            revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0
+        }
         // Undo would act on pages as they were before: the history starts again here.
         undoStack.removeAll()
         redoStack.removeAll()
@@ -1147,7 +1387,7 @@ final class NoteDocument: NSObject {
     /// Drops attachments and templates that no page uses (and no undo step can bring back).
     private func pruneUnused() {
         let historyPages = (undoStack + redoStack).compactMap(\.structure).flatMap { $0.before + $0.after }
-        let pages = toc.pages + historyPages
+        let pages = toc.allPages + historyPages
         let templates = Set(pages.compactMap { $0.background.kind == .template ? $0.background.template : nil })
         let keptTemplates = toc.templates.filter { templates.contains($0.id) }
         let attachments = Set(pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })

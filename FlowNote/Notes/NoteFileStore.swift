@@ -281,7 +281,7 @@ enum NoteFileStore {
         let fm = FileManager.default
         // Shared: what the version read last refers to may still be read by another device.
         let tocs = [toc] + (policy.shared ? base.map { [$0] } ?? [] : [])
-        let keep = Set(tocs.flatMap { $0.pages.compactMap(\.ink) + $0.attachments.map(\.file) })
+        let keep = Set(tocs.flatMap { $0.allPages.compactMap(\.ink) + $0.attachments.map(\.file) })
         let hashes = Dictionary(tocs.flatMap(\.attachments).compactMap { entry in
             entry.sha256.map { ((entry.file as NSString).lastPathComponent, $0) }
         }, uniquingKeysWith: { a, _ in a })

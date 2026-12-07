@@ -190,6 +190,14 @@ jobs:
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done
+          # The page list: as opened, selection mode (pages 2 and 3), the trash question, the trash.
+          for mode in pages-list pages-select pages-confirm pages-trash; do
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
+            sleep 11
+            assert_running "page list $mode"
+            xcrun simctl io "$UDID" screenshot "shots/7-$mode.png"
+          done
           # Each writing tool selected (its coloured icon), and search being closed: the closing is
           # slowed down by the app, which says when it starts; the dark square is already gone.
           for tool in lasso pen eraser textBox image laser; do

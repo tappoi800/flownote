@@ -341,6 +341,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { start(false) }
     }
 
+    /// "ページをペースト": the copied pages go in before / after the current page, in their order.
+    func pastePages(offset: Int) {
+        flushEdits()
+        PageClipboard.shared.read(known: note.attachmentHashes) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let copied):
+                let index = min(self.currentPageIndex + offset, self.note.pageCount)
+                guard self.note.paste(copied.clip, pdfs: copied.pdfs, at: index) > 0 else { return }
+                self.showPage(index, animated: true)
+            case .failure:
+                let alert = UIAlertController(title: "ペーストできませんでした", message: nil, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
+            }
+        }
+    }
+
     /// Tests: called when the scroll to an inserted page starts (true: its tiles were ready).
     var onInsertScrollStart: ((Bool) -> Void)?
 
@@ -349,10 +367,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func makePageMenu() -> UIMenu {
         UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self else { return completion([]) }
-            func templates(_ offset: Int) -> [UIAction] {
-                TemplateLibrary.shared.items.map { item in
+            func templates(_ offset: Int) -> [UIMenuElement] {
+                let items: [UIMenuElement] = TemplateLibrary.shared.items.map { item in
                     UIAction(title: item.name) { [weak self] _ in self?.insertPage(item, offset: offset) }
                 }
+                // Copied pages (from this note or another one) first, when there are some.
+                let count = PageClipboard.shared.count
+                guard count > 0 else { return items }
+                let paste = UIAction(title: count > 1 ? "ページをペースト（\(count)）" : "ページをペースト",
+                                     image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+                    self?.pastePages(offset: offset)
+                }
+                return [UIMenu(options: .displayInline, children: [paste])] + items
             }
             completion([
                 UIMenu(title: "前にページを挿入", image: UIImage(systemName: "arrow.up.doc"), children: templates(0)),
@@ -1102,6 +1128,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     if demo.hasPrefix("pen-") {
                         self?.runPenDemo(demo)
+                        return
+                    }
+                    if demo.hasPrefix("pages-") {
+                        // The page list, then selection / the trash question / the trash.
+                        self?.chromeTapped(.pageList)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                            let nav = self?.view.window?.rootViewController?.presentedViewController as? UINavigationController
+                            (nav?.viewControllers.first as? PageListViewController)?.demo(demo)
+                        }
                         return
                     }
                     if demo.hasPrefix("tool-"), let tool = ChromeTool(rawValue: String(demo.dropFirst(5))) {

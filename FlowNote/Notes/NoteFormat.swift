@@ -99,6 +99,14 @@ struct NoteTOC: Codable, Equatable {
     var attachments: [NoteAttachment]
     /// Templates used by the pages, each defined once (pages refer to them by id).
     var templates: [NoteTemplate] = []
+    /// Pages put in the note's trash (newest last): kept with their ink files until the trash is
+    /// emptied or they are 30 days old (`NoteDocument.trashDays`), and can go back where they were.
+    /// Missing in notes written before it existed (read as empty). Not part of the format version:
+    /// an older app opens the note and simply does not see it.
+    var trash: [TrashedPage] = []
+
+    /// The pages and the pages in the trash: what the note's files must keep.
+    var allPages: [NotePage] { pages + trash.map(\.page) }
 
     func template(_ id: UUID?) -> NoteTemplate? {
         guard let id else { return nil }
@@ -148,7 +156,7 @@ struct NoteTOC: Codable, Equatable {
 
 extension NoteTOC {
     private enum CodingKeys: String, CodingKey {
-        case format, formatVersion, id, title, created, modified, unitWidth, pages, attachments, templates
+        case format, formatVersion, id, title, created, modified, unitWidth, pages, attachments, templates, trash
     }
 
     init(from decoder: Decoder) throws {
@@ -163,7 +171,16 @@ extension NoteTOC {
         pages = try c.decode([NotePage].self, forKey: .pages)
         attachments = try c.decode([NoteAttachment].self, forKey: .attachments)
         templates = try c.decodeIfPresent([NoteTemplate].self, forKey: .templates) ?? []
+        trash = try c.decodeIfPresent([TrashedPage].self, forKey: .trash) ?? []
     }
+}
+
+/// A page in the note's trash: the page as it was (its ink file stays), when it went, and the
+/// page it followed then (nil: it was the first), so that it goes back to the same place.
+struct TrashedPage: Codable, Equatable {
+    var page: NotePage
+    var trashed: Date
+    var after: UUID?
 }
 
 /// A template used in this note: paper drawn from settings, or a page of an attached PDF

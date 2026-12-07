@@ -55,6 +55,17 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     private(set) var dots: [ColorDotView] = []
     private let addButton = UIButton(type: .system)
     private let addRing = CAShapeLayer()
+
+    /// The add-colour ring: 20 pt across, 1.5 thick, its dashes (dash : gap = 3 : 2.5) fitted so
+    /// the circle divides evenly (no short dash where it closes).
+    static let addRingShape: (radius: CGFloat, width: CGFloat, dashes: [CGFloat]) = {
+        let width: CGFloat = 1.5
+        let radius = 10 - width / 2
+        let around = 2 * .pi * radius
+        let count = max((around / 5.5).rounded(), 1)
+        let period = around / count
+        return (radius, width, [period * 3 / 5.5, period * 2.5 / 5.5])
+    }()
     private lazy var editMenu = UIEditMenuInteraction(delegate: self)
 
     // Layout for the width given (`fit`).
@@ -118,16 +129,19 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         colorScroll.scrollsToTop = false
         colorScroll.clipsToBounds = false
 
-        addButton.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+        addButton.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .semibold)),
                            for: .normal)
         addButton.tintColor = UIColor(white: 96 / 255, alpha: 1)
         addButton.accessibilityLabel = "色を追加"
         addButton.accessibilityIdentifier = "addColor"
-        addRing.path = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 26, height: 26)).cgPath
+        // A 20 pt ring (outer edge) in the middle of the 28 pt button (the touch area stays).
+        let ring = Self.addRingShape
+        addRing.path = UIBezierPath(ovalIn: CGRect(x: 14 - ring.radius, y: 14 - ring.radius,
+                                                   width: 2 * ring.radius, height: 2 * ring.radius)).cgPath
         addRing.fillColor = UIColor.clear.cgColor
         addRing.strokeColor = UIColor(white: 96 / 255, alpha: 1).cgColor
-        addRing.lineWidth = 1.5
-        addRing.lineDashPattern = [3, 2.5]
+        addRing.lineWidth = ring.width
+        addRing.lineDashPattern = ring.dashes.map { NSNumber(value: Double($0)) }
         addButton.layer.addSublayer(addRing)
         addButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -699,10 +713,36 @@ final class WidthSlotButton: UIControl {
         return path.cgPath
     }
 
-    /// The dash pattern for a line style (round ends: a dot is a piece of length almost 0).
+    /// The dash pattern for the mark (the icon only; strokes keep `LineStyle.pattern`): the line
+    /// split evenly, a dash or a dot at each end, equal gaps. Dashed: 3 dashes (dash : gap = 3 : 2,
+    /// a dash never shorter than the thickness), 2 when the gaps would be narrower than the line
+    /// is thick. Dotted: 4 dots, 3 when crowded the same way. Round ends: a dot is a piece of
+    /// length almost 0 along the centre line.
     static func dashes(_ style: LineStyle, thickness t: CGFloat) -> [NSNumber]? {
-        guard let p = style.pattern(width: t) else { return nil }
-        return [NSNumber(value: Double(max(p.on, 0.001))), NSNumber(value: Double(p.period - p.on))]
+        guard let p = pieces(style, thickness: t, length: ChromeStyle.widthMarkLength) else { return nil }
+        // Along the centre line (round ends add t/2 at each end of a piece).
+        // A dot's tiny length comes out of the gap, so the last piece still starts on the line.
+        let on = max(p.piece - t, 0.001)
+        return [NSNumber(value: Double(on)), NSNumber(value: Double(p.piece + p.gap - on))]
+    }
+
+    /// How many pieces, each piece's length and the gap between them, as seen (round ends
+    /// included); n pieces and n - 1 gaps fill `length` exactly. Nil for a solid line.
+    static func pieces(_ style: LineStyle, thickness t: CGFloat, length L: CGFloat) -> (count: Int, piece: CGFloat, gap: CGFloat)? {
+        func split(_ n: Int) -> (count: Int, piece: CGFloat, gap: CGFloat) {
+            let n = CGFloat(n)
+            let piece = style == .dotted ? t : max(3 * L / (5 * n - 2), t)
+            // Very thick dots that do not fit overlap evenly (a negative gap): still symmetric,
+            // the last one still at the end.
+            return (Int(n), piece, (L - n * piece) / (n - 1))
+        }
+        let (many, few) = style == .dotted ? (4, 3) : (3, 2)
+        switch style {
+        case .solid: return nil
+        case .dashed, .dotted:
+            let first = split(many)
+            return first.gap < t ? split(few) : first
+        }
     }
 }
 

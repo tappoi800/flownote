@@ -1,0 +1,350 @@
+import UIKit
+
+/// The look shared by the page list's screens (measured on Goodnotes' page list, 2 px = 1 pt).
+enum PagePanelStyle {
+    /// The panel: about 580 × 660, its corners rounded; nearly the whole window when it is small.
+    static let size = CGSize(width: 580, height: 660)
+    static let cornerRadius: CGFloat = 30
+    static let background = UIColor(white: 245 / 255, alpha: 1)
+    /// The header: buttons centred 37.5 from the sides, everything centred 38 from the top.
+    static let headerHeight: CGFloat = 76
+    static let headerSide: CGFloat = 37.5
+    /// Blue of the selection toolbar's buttons, and of the current page's frame.
+    static let toolBlue = UIColor(red: 17 / 255, green: 123 / 255, blue: 197 / 255, alpha: 1)
+    static let frameBlue = UIColor(red: 2 / 255, green: 134 / 255, blue: 252 / 255, alpha: 1)
+    static let disabled = UIColor(white: 156 / 255, alpha: 1)
+    static let trashRed = UIColor(red: 214 / 255, green: 65 / 255, blue: 42 / 255, alpha: 1)
+    static let separator = UIColor(red: 210 / 255, green: 210 / 255, blue: 208 / 255, alpha: 1)
+    static let number = UIColor(white: 65 / 255, alpha: 1)
+    /// The grid: three columns, two when a page's picture would be narrower than this.
+    static let minThumbWidth: CGFloat = 140
+    static let gridSide: CGFloat = 24
+    static let columnGap: CGFloat = 32
+    static let rowGap: CGFloat = 26
+
+    static func icon(_ name: String) -> UIImage? {
+        UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Columns and the picture width for a grid this wide.
+    static func columns(width: CGFloat) -> (count: Int, thumb: CGFloat) {
+        let three = (width - 2 * gridSide - 2 * columnGap) / 3
+        if three >= minThumbWidth { return (3, floor(three)) }
+        return (2, floor((width - 2 * gridSide - columnGap) / 2))
+    }
+}
+
+// MARK: - Presentation: a panel in the middle of the window
+
+/// Presents a screen as a rounded panel in the middle of the window that fades and grows in
+/// ("ふわっと"), over a light dimming; a tap on the dimming closes it.
+final class PagePanelTransition: NSObject, UIViewControllerTransitioningDelegate {
+    static let shared = PagePanelTransition()
+
+    func presentationController(forPresented presented: UIViewController, presenting: UIViewController?,
+                                source: UIViewController) -> UIPresentationController? {
+        PagePanelPresentation(presentedViewController: presented, presenting: presenting)
+    }
+
+    func animationController(forPresented presented: UIViewController, presenting: UIViewController,
+                             source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        PagePanelAnimator(presenting: true)
+    }
+
+    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        PagePanelAnimator(presenting: false)
+    }
+}
+
+final class PagePanelPresentation: UIPresentationController {
+    private let dimming = UIView()
+
+    /// The panel's frame in a container of this size (its safe area insets given).
+    static func frame(in bounds: CGRect, safe: UIEdgeInsets) -> CGRect {
+        let area = bounds.inset(by: safe)
+        let margin: CGFloat = 24
+        let size = PagePanelStyle.size
+        if area.width >= size.width + 2 * margin, area.height >= size.height + 2 * margin {
+            return CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height).integral
+        }
+        // A small window: nearly all of it.
+        return area.insetBy(dx: 12, dy: 12)
+    }
+
+    override var frameOfPresentedViewInContainerView: CGRect {
+        guard let container = containerView else { return .zero }
+        return Self.frame(in: container.bounds, safe: container.safeAreaInsets)
+    }
+
+    override func presentationTransitionWillBegin() {
+        guard let container = containerView else { return }
+        dimming.backgroundColor = UIColor(white: 0, alpha: 0.18)
+        dimming.frame = container.bounds
+        dimming.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dimming.alpha = 0
+        dimming.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapOutside)))
+        container.insertSubview(dimming, at: 0)
+        presentedViewController.transitionCoordinator?.animate(alongsideTransition: { _ in self.dimming.alpha = 1 })
+    }
+
+    override func dismissalTransitionWillBegin() {
+        presentedViewController.transitionCoordinator?.animate(alongsideTransition: { _ in self.dimming.alpha = 0 })
+    }
+
+    override func containerViewDidLayoutSubviews() {
+        super.containerViewDidLayoutSubviews()
+        dimming.frame = containerView?.bounds ?? .zero
+        presentedView?.frame = frameOfPresentedViewInContainerView
+    }
+
+    override func presentationTransitionDidEnd(_ completed: Bool) {
+        presentedView?.layer.cornerRadius = PagePanelStyle.cornerRadius
+        presentedView?.layer.cornerCurve = .continuous
+        presentedView?.clipsToBounds = true
+    }
+
+    @objc private func tapOutside() {
+        presentedViewController.dismiss(animated: true)
+    }
+}
+
+final class PagePanelAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let presenting: Bool
+    init(presenting: Bool) { self.presenting = presenting }
+
+    func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval { presenting ? 0.34 : 0.2 }
+
+    func animateTransition(using context: UIViewControllerContextTransitioning) {
+        if presenting {
+            guard let view = context.view(forKey: .to), let controller = context.viewController(forKey: .to) else {
+                return context.completeTransition(false)
+            }
+            context.containerView.addSubview(view)
+            view.frame = context.finalFrame(for: controller)
+            view.layer.cornerRadius = PagePanelStyle.cornerRadius
+            view.layer.cornerCurve = .continuous
+            view.clipsToBounds = true
+            view.alpha = 0
+            view.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            UIView.animate(withDuration: transitionDuration(using: context), delay: 0, usingSpringWithDamping: 0.86,
+                           initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                view.alpha = 1
+                view.transform = .identity
+            } completion: { _ in
+                context.completeTransition(!context.transitionWasCancelled)
+            }
+        } else {
+            guard let view = context.view(forKey: .from) else { return context.completeTransition(false) }
+            UIView.animate(withDuration: transitionDuration(using: context), delay: 0, options: [.curveEaseIn]) {
+                view.alpha = 0
+                view.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+            } completion: { _ in
+                context.completeTransition(!context.transitionWasCancelled)
+            }
+        }
+    }
+}
+
+// MARK: - The confirmation dialog (shared)
+
+/// A question with two buttons on a frosted card in the middle of the screen, as Goodnotes asks
+/// before putting a page in the trash: a bold title, a grey line under it, "キャンセル" and the
+/// action (red when it deletes). With no action, only an "OK" button (a notice).
+final class ConfirmDialog: UIViewController {
+    private let titleText: String
+    private let message: String?
+    private let action: String?
+    private let destructive: Bool
+    private let onConfirm: () -> Void
+    private let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialLight))
+
+    init(title: String, message: String?, action: String?, destructive: Bool = true, onConfirm: @escaping () -> Void = {}) {
+        titleText = title
+        self.message = message
+        self.action = action
+        self.destructive = destructive
+        self.onConfirm = onConfirm
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The two buttons, for tests and CI.
+    private(set) var cancelButton: UIButton?
+    private(set) var actionButton: UIButton?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(white: 0, alpha: 0.12)
+        card.layer.cornerRadius = 32
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        view.addSubview(card)
+
+        let title = UILabel()
+        title.text = titleText
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.numberOfLines = 0
+        let body = UILabel()
+        body.text = message
+        body.font = .systemFont(ofSize: 15)
+        body.textColor = UIColor(white: 0.5, alpha: 1)
+        body.numberOfLines = 0
+        func button(_ text: String, colour: UIColor, bold: Bool) -> UIButton {
+            var config = UIButton.Configuration.filled()
+            config.baseBackgroundColor = UIColor(white: 0, alpha: 0.06)
+            config.baseForegroundColor = colour
+            config.cornerStyle = .capsule
+            config.attributedTitle = AttributedString(text, attributes: AttributeContainer([
+                .font: UIFont.systemFont(ofSize: 17, weight: bold ? .semibold : .regular)]))
+            return UIButton(configuration: config)
+        }
+        let cancel = button(action == nil ? "OK" : "キャンセル", colour: .label, bold: action == nil)
+        cancel.accessibilityIdentifier = "confirmCancel"
+        cancel.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+        var buttons = [cancel]
+        cancelButton = cancel
+        if let action {
+            let go = button(action, colour: destructive ? .systemRed : PagePanelStyle.toolBlue, bold: true)
+            go.accessibilityIdentifier = "confirmAction"
+            go.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let run = self.onConfirm
+                self.dismiss(animated: true, completion: run)
+            }, for: .touchUpInside)
+            buttons.append(go)
+            actionButton = go
+        }
+        let row = UIStackView(arrangedSubviews: buttons)
+        row.spacing = 8
+        row.distribution = .fillEqually
+        let column = UIStackView(arrangedSubviews: [title, body])
+        column.axis = .vertical
+        column.spacing = 6
+        body.isHidden = message == nil
+        // The text starts 28 in; the buttons span the card, 15 from its edges.
+        for part in [column, row] as [UIView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            card.contentView.addSubview(part)
+        }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 320),
+            column.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 26),
+            column.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 28),
+            column.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -28),
+            row.topAnchor.constraint(equalTo: column.bottomAnchor, constant: 22),
+            row.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 15),
+            row.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -15),
+            row.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -15),
+            row.heightAnchor.constraint(equalToConstant: 46),
+        ])
+    }
+}
+
+// MARK: - Selection circles
+
+/// The circle under a page in selection mode (Goodnotes' look, measured): not chosen, a grey
+/// ring (2 wide, 32 across) over frosted glass that lets the page show through faintly; chosen,
+/// a blue disc (28 across) in a light blue ring with a white check.
+final class PageCheckCircle: UIView {
+    static let size: CGFloat = 32
+    static let blue = UIColor(red: 0, green: 114 / 255, blue: 206 / 255, alpha: 1)
+    private let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialLight))
+    private let tint = UIView()
+    private let ring = CAShapeLayer()
+    private let disc = CAShapeLayer()
+    private let check = CAShapeLayer()
+
+    var isChecked = false { didSet { update() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
+        isUserInteractionEnabled = false
+        glass.frame = CGRect(x: 2, y: 2, width: 28, height: 28)
+        glass.layer.cornerRadius = 14
+        glass.clipsToBounds = true
+        tint.frame = glass.bounds
+        tint.backgroundColor = UIColor(white: 244 / 255, alpha: 0.55)
+        glass.contentView.addSubview(tint)
+        addSubview(glass)
+        ring.fillColor = nil
+        ring.lineWidth = 2
+        layer.addSublayer(ring)
+        disc.path = UIBezierPath(ovalIn: CGRect(x: 2, y: 2, width: 28, height: 28)).cgPath
+        disc.fillColor = Self.blue.cgColor
+        layer.addSublayer(disc)
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        check.path = path.cgPath
+        check.strokeColor = UIColor.white.cgColor
+        check.fillColor = nil
+        check.lineWidth = 1.95
+        check.lineCap = .round
+        check.lineJoin = .round
+        layer.addSublayer(check)
+        ring.path = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 30, height: 30)).cgPath
+        update()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func update() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glass.isHidden = isChecked
+        disc.isHidden = !isChecked
+        check.isHidden = !isChecked
+        ring.strokeColor = isChecked ? Self.blue.withAlphaComponent(0.15).cgColor
+            : UIColor(red: 209 / 255, green: 205 / 255, blue: 204 / 255, alpha: 1).cgColor
+        CATransaction.commit()
+    }
+}
+
+/// Goodnotes' round blue "done" button (45 across, a white check), which ends selection mode.
+final class DoneCircleButton: UIControl {
+    private let disc = CAShapeLayer()
+    private let check = CAShapeLayer()
+    static let blue = UIColor(red: 16 / 255, green: 121 / 255, blue: 195 / 255, alpha: 1)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        disc.fillColor = Self.blue.cgColor
+        disc.shadowColor = UIColor.black.cgColor
+        disc.shadowOpacity = 0.12
+        disc.shadowRadius = 4
+        disc.shadowOffset = CGSize(width: 0, height: 1)
+        layer.addSublayer(disc)
+        check.strokeColor = UIColor.white.cgColor
+        check.fillColor = nil
+        check.lineWidth = 2.17
+        check.lineCap = .round
+        check.lineJoin = .round
+        layer.addSublayer(check)
+        accessibilityLabel = "選択を終える"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let c = CGPoint(x: bounds.midX, y: bounds.midY), r: CGFloat = 22.52
+        disc.path = UIBezierPath(ovalIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)).cgPath
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: c.x, y: c.y))
+        path.addLine(to: CGPoint(x: c.x, y: c.y))
+        path.addLine(to: CGPoint(x: c.x, y: c.y))
+        check.path = path.cgPath
+    }
+
+    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.7 : 1 } }
+}
