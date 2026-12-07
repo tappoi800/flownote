@@ -228,20 +228,31 @@ final class PageListDataTests: XCTestCase {
 
     func testThicknessMarksSplitEvenly() {
         let L = ChromeStyle.widthMarkLength
-        for t in stride(from: CGFloat(1), through: 6, by: 0.5) {
+        for t in stride(from: CGFloat(1), through: 8, by: 0.25) {
             for style in [LineStyle.dashed, .dotted] {
                 guard let p = WidthSlotButton.pieces(style, thickness: t, length: L) else { return XCTFail("no pieces") }
                 XCTAssertEqual(CGFloat(p.count) * p.piece + CGFloat(p.count - 1) * p.gap, L, accuracy: 0.0001)
-                XCTAssertGreaterThanOrEqual(p.piece, t - 0.0001)
-                XCTAssertGreaterThan(p.gap + t, 0, "the next piece starts after this one")
                 let (many, few) = style == .dotted ? (4, 3) : (3, 2)
-                XCTAssertTrue([many, few].contains(p.count))
+                XCTAssertTrue([many, few].contains(p.count), "never fewer than \(few) (\(style) \(t))")
+                XCTAssertGreaterThanOrEqual(p.gap, WidthSlotButton.minGap - 0.0001, "the pieces stay apart")
+                XCTAssertLessThanOrEqual(p.width, t + 0.0001)
+                if style == .dotted { XCTAssertEqual(p.width, p.piece, accuracy: 0.0001, "round dots") }
+                if style == .dashed {
+                    XCTAssertGreaterThanOrEqual(p.piece, WidthSlotButton.dashLength * p.width - 0.0001, "a dash, not a dot")
+                }
                 if p.count == many { XCTAssertGreaterThanOrEqual(p.gap, t - 0.0001, "not crowded") }
+                // Drawn: as many separate pieces as counted.
+                let mark = WidthSlotButton.mark(style, thickness: t, in: CGRect(x: 0, y: 0, width: 37, height: 37))
+                var moves = 0
+                mark.path.applyWithBlock { if $0.pointee.type == .moveToPoint { moves += 1 } }
+                XCTAssertEqual(moves, p.count)
             }
         }
         XCTAssertEqual(WidthSlotButton.pieces(.dashed, thickness: 1, length: L)?.count, 3)
         XCTAssertEqual(WidthSlotButton.pieces(.dotted, thickness: 1, length: L)?.count, 4)
         XCTAssertEqual(WidthSlotButton.pieces(.dotted, thickness: 4, length: L)?.count, 3)
+        XCTAssertEqual(WidthSlotButton.pieces(.dotted, thickness: 6, length: L)?.count, 3, "thick dots: still 3, a little smaller")
+        XCTAssertEqual(WidthSlotButton.pieces(.dashed, thickness: 6, length: L)?.count, 2)
         XCTAssertNil(WidthSlotButton.pieces(.solid, thickness: 2, length: L))
     }
 }

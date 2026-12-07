@@ -483,6 +483,13 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { shown.demoScrollToEnd() }
     }
     func demoOpenDropdown() { openDropdown() }
+    /// CI: all three widths shown as the thickest mark of a style (look only; nothing is kept,
+    /// and the next reload shows the settings again).
+    func demoThickest(_ style: LineStyle) {
+        for (i, button) in widthButtons.enumerated() {
+            button.configure(slot: PenSlot(width: 1000, style: style), selected: i == settings.selectedSlot)
+        }
+    }
     func demoOpenPicker() { openPicker(editing: settings.selectedColor, from: dots[settings.selectedColor]) }
 }
 
@@ -698,50 +705,74 @@ final class WidthSlotButton: UIControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         mark.frame = bounds
-        mark.path = Self.markPath(in: bounds, thickness: thickness)
-        mark.lineWidth = thickness
-        mark.lineDashPattern = Self.dashes(style, thickness: thickness)
+        let drawn = Self.mark(style, thickness: thickness, in: bounds)
+        mark.path = drawn.path
+        mark.lineWidth = drawn.width
+        mark.lineDashPattern = nil
         CATransaction.commit()
     }
 
-    /// A line `ChromeStyle.widthMarkLength` long (round ends included) across the middle.
-    static func markPath(in bounds: CGRect, thickness t: CGFloat) -> CGPath {
-        let half = ChromeStyle.widthMarkLength / 2 - t / 2
+    /// Smallest gap between dots (and between dashes) in the mark when it is crowded.
+    static let minGap: CGFloat = 1.5
+    static let dashMinGap: CGFloat = 2.5
+    static let dashLength: CGFloat = 1.75
+
+    /// The mark: a line `ChromeStyle.widthMarkLength` long (round ends included) across the
+    /// middle; dashed and dotted ones as separate pieces (`pieces`), so none can go missing.
+    static func mark(_ style: LineStyle, thickness t: CGFloat, in bounds: CGRect) -> (path: CGPath, width: CGFloat) {
+        let L = ChromeStyle.widthMarkLength
+        let left = bounds.midX - L / 2
         let path = UIBezierPath()
-        path.move(to: CGPoint(x: bounds.midX - half, y: bounds.midY))
-        path.addLine(to: CGPoint(x: bounds.midX + half, y: bounds.midY))
-        return path.cgPath
+        guard let p = pieces(style, thickness: t, length: L) else {
+            path.move(to: CGPoint(x: left + t / 2, y: bounds.midY))
+            path.addLine(to: CGPoint(x: left + L - t / 2, y: bounds.midY))
+            return (path.cgPath, t)
+        }
+        for i in 0..<p.count {
+            let start = left + CGFloat(i) * (p.piece + p.gap)
+            // Round ends add half the width at each end; a dot is a piece of length almost 0.
+            let a = start + p.width / 2, b = max(start + p.piece - p.width / 2, a + 0.01)
+            path.move(to: CGPoint(x: a, y: bounds.midY))
+            path.addLine(to: CGPoint(x: b, y: bounds.midY))
+        }
+        return (path.cgPath, p.width)
     }
 
-    /// The dash pattern for the mark (the icon only; strokes keep `LineStyle.pattern`): the line
-    /// split evenly, a dash or a dot at each end, equal gaps. Dashed: 3 dashes (dash : gap = 3 : 2,
-    /// a dash never shorter than the thickness), 2 when the gaps would be narrower than the line
-    /// is thick. Dotted: 4 dots, 3 when crowded the same way. Round ends: a dot is a piece of
-    /// length almost 0 along the centre line.
-    static func dashes(_ style: LineStyle, thickness t: CGFloat) -> [NSNumber]? {
-        guard let p = pieces(style, thickness: t, length: ChromeStyle.widthMarkLength) else { return nil }
-        // Along the centre line (round ends add t/2 at each end of a piece).
-        // A dot's tiny length comes out of the gap, so the last piece still starts on the line.
-        let on = max(p.piece - t, 0.001)
-        return [NSNumber(value: Double(on)), NSNumber(value: Double(p.piece + p.gap - on))]
-    }
-
-    /// How many pieces, each piece's length and the gap between them, as seen (round ends
-    /// included); n pieces and n - 1 gaps fill `length` exactly. Nil for a solid line.
-    static func pieces(_ style: LineStyle, thickness t: CGFloat, length L: CGFloat) -> (count: Int, piece: CGFloat, gap: CGFloat)? {
-        func split(_ n: Int) -> (count: Int, piece: CGFloat, gap: CGFloat) {
-            let n = CGFloat(n)
-            let piece = style == .dotted ? t : max(3 * L / (5 * n - 2), t)
-            // Very thick dots that do not fit overlap evenly (a negative gap): still symmetric,
-            // the last one still at the end.
-            return (Int(n), piece, (L - n * piece) / (n - 1))
+    /// The mark's pieces (the icon only; strokes keep `LineStyle.pattern`), as seen (round ends
+    /// included): n pieces and n - 1 equal gaps fill `length` exactly, a dash or a dot at each
+    /// end. Dashed: 3 dashes (dash : gap = 3 : 2, a dash never shorter than the thickness), 2 when
+    /// the gaps would be narrower than the line is thick. Dotted: 4 dots, 3 when crowded the same
+    /// way. Never fewer: when even those do not fit, the gaps narrow (to `minGap`, `dashMinGap`)
+    /// and the pieces (and the line drawing them) get thinner; a dash stays at least
+    /// `dashLength` times as long as it is thick. Nil for a solid line.
+    static func pieces(_ style: LineStyle, thickness t: CGFloat,
+                       length L: CGFloat) -> (count: Int, piece: CGFloat, gap: CGFloat, width: CGFloat)? {
+        func split(_ count: Int) -> (count: Int, piece: CGFloat, gap: CGFloat, width: CGFloat) {
+            let n = CGFloat(count)
+            if style == .dotted {
+                var piece = t, gap = (L - n * piece) / (n - 1)
+                if gap < minGap {
+                    gap = minGap
+                    piece = (L - (n - 1) * gap) / n
+                }
+                return (count, piece, gap, min(t, piece))
+            }
+            // A dash stays a dash: at least `dashLength` times as long as it is thick.
+            var piece = max(3 * L / (5 * n - 2), dashLength * t), width = t
+            var gap = (L - n * piece) / (n - 1)
+            if gap < dashMinGap {
+                gap = dashMinGap
+                piece = (L - (n - 1) * gap) / n
+                width = min(t, piece / dashLength)
+            }
+            return (count, piece, gap, width)
         }
         let (many, few) = style == .dotted ? (4, 3) : (3, 2)
         switch style {
         case .solid: return nil
         case .dashed, .dotted:
             let first = split(many)
-            return first.gap < t ? split(few) : first
+            return first.gap < t || first.width < t ? split(few) : first
         }
     }
 }

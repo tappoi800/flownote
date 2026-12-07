@@ -660,6 +660,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             case "pen-stroke": bar.demoOpenStrokeSettings()
             case "pen-stroke-short": bar.demoOpenStrokeSettings(height: 150)
             case "pen-picker": bar.demoOpenPicker()
+            case "pen-thick-dotted": bar.demoThickest(.dotted)
+            case "pen-thick-dashed": bar.demoThickest(.dashed)
             case "pen-draw":
                 // Written as with the Pencil: a solid, a dashed and a dotted line, a dashed wave,
                 // then the eraser across the dashed and dotted lines (the pattern stays put).
@@ -1131,7 +1133,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                         return
                     }
                     if demo.hasPrefix("pages-") {
-                        // The page list, then selection / the trash question / the trash.
+                        // The page list (in a window as big as an 11-inch iPad's in landscape, as
+                        // Goodnotes was measured), then its menu / selection / the trash question
+                        // / the trash.
+                        if let window = self?.view.window {
+                            let screen = window.bounds.size
+                            window.frame = CGRect(x: 0, y: 0, width: min(screen.width, 1210), height: min(screen.height, 834))
+                        }
                         self?.chromeTapped(.pageList)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                             let nav = self?.view.window?.rootViewController?.presentedViewController as? UINavigationController

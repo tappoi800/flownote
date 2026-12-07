@@ -45,7 +45,7 @@
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.tappoi800.flownote.goodnotes</string>
+				<string>com.goodnotesapp.goodnotes.v5</string>
 			</array>
 		</dict>
 		<dict>
@@ -71,26 +71,6 @@
 			<array>
 				<string>com.adobe.pdf</string>
 			</array>
-		</dict>
-	</array>
-	<key>UTImportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>com.tappoi800.flownote.goodnotes</string>
-			<key>UTTypeDescription</key>
-			<string>Goodnotes Document</string>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-			</array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>goodnotes</string>
-				</array>
-			</dict>
 		</dict>
 	</array>
 	<key>UTExportedTypeDeclarations</key>
