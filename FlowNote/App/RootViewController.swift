@@ -35,6 +35,12 @@ final class RootViewController: UIViewController {
     /// nil: the library is shown.
     private var selected: Int?
     private var editor: InkNoteViewController?
+    /// The last picture of tabs left (their canvas as it was), shown first when they come back
+    /// (see `InkNoteViewController.showPicture`): the most recently left `maxPictures` tabs, each
+    /// one screen-sized image (about 23 MB on a 13-inch iPad); all dropped when memory is short.
+    private var pictures: [(noteID: UUID, state: NoteViewState?, view: UIView)] = []
+    static let maxPictures = 3
+    private var memoryObserver: NSObjectProtocol?
     private lazy var library: UINavigationController = {
         let list = LibraryViewController()
         list.delegate = self
@@ -460,6 +466,8 @@ final class RootViewController: UIViewController {
             // Leaving a note: its changes are saved right away.
             editor.flushEdits()
             editor.note.save()
+            // Its picture (and PDF tiles) kept for when the tab is shown again.
+            keepPicture(editor.leave(), noteID: tabs[old].noteID, state: tabs[old].state)
         }
         selected = index
         if let index {
@@ -499,6 +507,20 @@ final class RootViewController: UIViewController {
             }
             self.editor = editor
             show(editor)
+            // The tab's last picture from the very first frame, until the canvas draws it sharply.
+            let noteID = tabs[index].noteID, state = tabs[index].state
+            var shown = false
+            pictureNoteForCI = "none kept (\(pictures.count) kept)"
+            if let i = pictures.firstIndex(where: { $0.noteID == noteID }) {
+                let kept = pictures.remove(at: i)
+                if kept.state == state {
+                    shown = editor.showPicture(kept.view)
+                    pictureNoteForCI = shown ? "shown" : "size \(kept.view.bounds.size) vs \(editor.view.bounds.size)"
+                } else {
+                    pictureNoteForCI = "state \(String(describing: kept.state)) vs \(String(describing: state))"
+                }
+            }
+            if Self.isDemoLaunch { onTabShownForCI?(editor, shown) }
         } else {
             editor = nil
             show(library)
@@ -544,8 +566,27 @@ final class RootViewController: UIViewController {
         if selected == index { editor = nil }
         selected = nil
         NoteLibrary.shared.close(note)
+        pictures.removeAll { $0.noteID == note.id }
+        TileShelf.shared.remove(note.id)
         select(next)
     }
+
+    private func keepPicture(_ view: UIView, noteID: UUID, state: NoteViewState?) {
+        pictures.removeAll { $0.noteID == noteID }
+        pictures.append((noteID, state, view))
+        if pictures.count > Self.maxPictures { pictures.removeFirst(pictures.count - Self.maxPictures) }
+        if memoryObserver == nil {
+            memoryObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.pictures.removeAll()
+            }
+        }
+    }
+
+    /// CI: why the last picture was or was not shown.
+    var pictureNoteForCI = ""
+    /// CI: a tab was shown (and whether its last picture was shown first).
+    var onTabShownForCI: ((InkNoteViewController, Bool) -> Void)?
 
     /// The tab bar: "ライブラリ", then one button per tab with a close button.
     private func refresh() {
@@ -720,6 +761,10 @@ final class RootViewController: UIViewController {
             var policy = StoragePolicy()
             policy.readOnly = true
             library.use(root: library.root, trash: library.trash, policy: policy)
+        }
+        if UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") == "tab-switch" {
+            runTabSwitchDemo(pdfNote: url)
+            return
         }
         openNote(at: url)
     }

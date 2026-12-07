@@ -247,6 +247,59 @@ jobs:
             *"without PDF 0") ;;
             *) echo "::error::While the width changed, frames were drawn without the PDF: $LAST"; exit 1 ;;
           esac
+          # Switching between a PDF note and a handwritten note (two tabs), 8 times: every switch
+          # shows the tab's last picture from the first frame, and no frame after it is missing
+          # tiles or ink. For switches 5-8 the picture is held 3 s, screenshotted (14-switch-k-first)
+          # and compared with the canvas after it (14-switch-k-live) and with the same tab's
+          # canvas two switches earlier.
+          DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
+          rm -f "$DOCS"/tabswitch*
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs tab-switch
+          wait_for() {
+            for i in $(seq 1 200); do [ -f "$DOCS/$1" ] && return 0; sleep 0.2; done
+            echo "::warning::$1 was not written"; return 1
+          }
+          for k in 5 6 7 8; do
+            wait_for "tabswitch-held-$k.txt" && xcrun simctl io "$UDID" screenshot "shots/14-switch-$k-first.png"
+            wait_for "tabswitch-live-$k.txt" && xcrun simctl io "$UDID" screenshot "shots/14-switch-$k-live.png"
+          done
+          wait_for tabswitch-done.txt || true
+          assert_running "tab switch"
+          cat "$DOCS/tabswitch.txt" 2>/dev/null | sed 's/^/SWITCH /' || echo "::warning::tabswitch.txt was not saved"
+          LAST="$(tail -n 1 "$DOCS/tabswitch.txt" 2>/dev/null)"
+          case "$LAST" in
+            "done, not sharp 0") ;;
+            *) echo "::error::A tab switch showed a frame that was not complete: $LAST"; exit 1 ;;
+          esac
+          python3 -m venv build/venv-switch
+          build/venv-switch/bin/pip install --quiet pillow==11.0.0
+          build/venv-switch/bin/python - <<'PY'
+          from PIL import Image, ImageChops
+          def differ(a, b):
+              ia, ib = Image.open(a).convert("L"), Image.open(b).convert("L")
+              w, h = ia.size
+              box = (0, int(h * 0.04), w, h)  # below the status bar (its clock)
+              diff = ImageChops.difference(ia.crop(box), ib.crop(box))
+              changed = sum(diff.point(lambda v: 255 if v > 24 else 0).convert("1").getdata()) / 255
+              return changed / ((box[2] - box[0]) * (box[3] - box[1]))
+          def dark(a):
+              im = Image.open(a).convert("L")
+              w, h = im.size
+              return sum(im.crop((0, int(h * 0.2), w, h)).histogram()[:100])
+          bad = False
+          for k in (5, 6, 7, 8):
+              first, live = f"shots/14-switch-{k}-first.png", f"shots/14-switch-{k}-live.png"
+              d = differ(first, live)
+              print(f"switch {k}: first frame vs canvas after: {d * 100:.3f}% of pixels differ; dark pixels {dark(first)} / {dark(live)}")
+              bad |= d > 0.003 or dark(first) < 2000
+              if k >= 7:
+                  e = differ(first, f"shots/14-switch-{k - 2}-live.png")
+                  print(f"switch {k}: first frame vs the same tab before it was left: {e * 100:.3f}% differ")
+                  bad |= e > 0.003
+          if bad:
+              raise SystemExit("::error::The first frame after a tab switch was not the tab's picture")
+          PY
           # A colour tapped: the app saves the screen as shown at several times after the press.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs pen-press

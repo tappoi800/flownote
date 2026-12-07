@@ -52,6 +52,9 @@ final class PDFTileCache {
         let uv: CGRect
     }
     private var stale: [Stale] = []
+    /// The last frame's visible tiles were all there at the level asked for (nothing coarse or
+    /// missing on screen).
+    private(set) var visibleComplete = false
     private var quietUntil: CFTimeInterval = 0
     static let settleTime: CFTimeInterval = 0.15
     static let maxStale = 160
@@ -121,6 +124,51 @@ final class PDFTileCache {
         quietUntil = CACurrentMediaTime() + Self.settleTime
     }
 
+    /// Leaving the note (its tab): the tiles drawn last (those on screen at every level drawn,
+    /// then the most recently used others), at most `limit`, by page ID, to be taken back when
+    /// the note is shown again (`restore`).
+    func shelve(pageIDs: [UUID], limit: Int) -> [ShelvedTile] {
+        guard let layout else { return [] }
+        let recent = tiles.sorted { $0.value.lastUsed > $1.value.lastUsed }
+        var out: [ShelvedTile] = []
+        for (key, tile) in recent where out.count < limit {
+            guard layout.pages.indices.contains(key.page), pageIDs.indices.contains(key.page) else { continue }
+            out.append(ShelvedTile(pageID: pageIDs[key.page], level: key.level, x: key.x, y: key.y,
+                                   texture: tile.texture, pageSize: layout.pages[key.page].frame.size))
+        }
+        return out
+    }
+
+    /// The note shown again: its shelved tiles back in place. Pages of the same size take them as
+    /// they were (sharp, nothing drawn again); pages of another size (the window's width changed
+    /// meanwhile) show them stretched until new ones are drawn. Returns how many came back.
+    @discardableResult
+    func restore(_ shelved: [ShelvedTile], pageIDs: [UUID]) -> Int {
+        guard let layout else { return 0 }
+        let index = Dictionary(pageIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        var count = 0
+        for item in shelved {
+            guard let i = index[item.pageID], layout.pages.indices.contains(i) else { continue }
+            let page = layout.pages[i]
+            if abs(page.frame.width - item.pageSize.width) < 0.01, abs(page.frame.height - item.pageSize.height) < 0.01 {
+                let key = Key(page: i, level: item.level, x: item.x, y: item.y)
+                if tiles[key] == nil { tiles[key] = (item.texture, frame) }
+            } else {
+                let w = item.pageSize.width
+                let extent = Self.tileExtent(item.level)
+                let full = CGRect(x: CGFloat(item.x) * extent, y: CGFloat(item.y) * extent, width: extent, height: extent)
+                let rect = full.intersection(CGRect(origin: .zero, size: item.pageSize))
+                guard w > 0, !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+                stale.insert(Stale(page: i, level: item.level, texture: item.texture,
+                                   rect: CGRect(x: rect.minX / w, y: rect.minY / w, width: rect.width / w, height: rect.height / w),
+                                   uv: CGRect(x: (rect.minX - full.minX) / extent, y: (rect.minY - full.minY) / extent,
+                                              width: rect.width / extent, height: rect.height / extent)), at: 0)
+            }
+            count += 1
+        }
+        return count
+    }
+
     func reset(layout: PDFLayout) {
         stale.removeAll()
         self.layout = layout
@@ -177,6 +225,11 @@ final class PDFTileCache {
         }
         for (i, page) in layout.pages.enumerated() where page.needsTiles && page.frame.intersects(prefetch) {
             add(keys(page: i, frame: page.frame, level: level, region: prefetch))
+        }
+        visibleComplete = !layout.pages.indices.contains { i in
+            let page = layout.pages[i]
+            return page.needsTiles && page.frame.intersects(visible)
+                && keys(page: i, frame: page.frame, level: level, region: visible).contains { tiles[$0] == nil }
         }
         wanted = request
         startNextTile()
@@ -309,5 +362,74 @@ final class PDFTileCache {
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
         texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: data, bytesPerRow: size * 4)
         return texture
+    }
+}
+
+/// A tile kept for a note whose tab was left (see `PDFTileCache.shelve`).
+struct ShelvedTile {
+    let pageID: UUID
+    let level: Int
+    let x: Int
+    let y: Int
+    let texture: MTLTexture
+    /// The page's size (canvas units) when the tile was drawn.
+    let pageSize: CGSize
+}
+
+/// The PDF tiles of notes whose tabs were left, so a tab shown again has its pictures at once
+/// instead of drawing them all again. The most recently left notes are kept, at most
+/// `maxNotes` notes and `maxTiles` tiles (512x512, 1 MB each) in all; the oldest go first, and
+/// all of them when the system is short of memory. Used from the render threads (locked).
+final class TileShelf {
+    static let shared = TileShelf()
+    static let maxNotes = 4
+    static let maxTiles = 128
+    /// Tiles kept for one note (those on screen come first; a 13-inch screen needs about 40).
+    static let maxTilesPerNote = 64
+
+    private let lock = NSLock()
+    private var notes: [(id: UUID, tiles: [ShelvedTile])] = []
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: nil) { [weak self] _ in self?.removeAll() }
+    }
+
+    func put(_ tiles: [ShelvedTile], for id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        notes.removeAll { $0.id == id }
+        guard !tiles.isEmpty else { return }
+        notes.append((id, Array(tiles.prefix(Self.maxTilesPerNote))))
+        while notes.count > Self.maxNotes || (notes.count > 1 && notes.reduce(0, { $0 + $1.tiles.count }) > Self.maxTiles) {
+            notes.removeFirst()
+        }
+    }
+
+    /// The note's tiles, taken off the shelf (nil: none kept).
+    func take(_ id: UUID) -> [ShelvedTile]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let i = notes.firstIndex(where: { $0.id == id }) else { return nil }
+        return notes.remove(at: i).tiles
+    }
+
+    func remove(_ id: UUID) {
+        lock.lock()
+        notes.removeAll { $0.id == id }
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        notes.removeAll()
+        lock.unlock()
+    }
+
+    /// Tests / CI: tiles kept for the note.
+    func count(_ id: UUID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return notes.first { $0.id == id }?.tiles.count ?? 0
     }
 }
