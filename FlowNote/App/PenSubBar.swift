@@ -340,17 +340,11 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         present(PlaceholderViewController(title: title), from: source)
     }
 
+    /// Every bubble from the pen bar (the colour editor, the pen's menus, stroke settings): the
+    /// shared bubble's way in and out (`Bubble`).
     private func present(_ controller: UIViewController, from source: UIView) {
-        guard let presenter = presenter(), presenter.presentedViewController == nil else { return }
-        controller.modalPresentationStyle = .popover
-        if let popover = controller.popoverPresentationController {
-            popover.sourceView = source
-            popover.sourceRect = source.bounds
-            popover.permittedArrowDirections = [.up, .down]
-            popover.backgroundColor = ChromeStyle.popover
-            popover.delegate = self
-        }
-        presenter.present(controller, animated: true)
+        guard let presenter = presenter() else { return }
+        Bubble.present(controller, from: source, by: presenter, color: ChromeStyle.popover, delegate: self)
     }
 
     func adaptivePresentationStyle(for controller: UIPresentationController, traitCollection: UITraitCollection) -> UIModalPresentationStyle {
