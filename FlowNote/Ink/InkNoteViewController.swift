@@ -204,6 +204,83 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Called once after the next frame is drawn (CI: time until a note is on screen).
     var onFirstFrame: (() -> Void)?
 
+    // MARK: Tabs: the last picture shown first
+
+    /// The tab's last picture (the canvas as it was when the tab was left), shown over the canvas
+    /// from the very first frame until a sharp frame of its own is on screen.
+    private var picture: UIView?
+    private var pictureAsked = false
+    private var pictureTransform: CanvasTransform?
+    /// CI: the picture stays this long even once the canvas is sharp (for screenshots).
+    static var pictureHoldForCI: TimeInterval = 0
+    /// CI: the picture was taken away (by a sharp frame, a touch, or after a while).
+    var onPictureGone: ((String) -> Void)?
+
+    /// Leaving the note's tab: its PDF tiles go to the shelf, and the canvas (showing the last
+    /// frame drawn) is returned to be shown first when the tab comes back (`showPicture`).
+    func leave() -> UIView {
+        if layout != nil { renderer.shelveTiles(noteID: note.id, pageIDs: layoutPageIDs) }
+        dropPicture("left")
+        return metalView
+    }
+
+    /// The tab shown again: its last picture (from `leave`) shown over the canvas until the
+    /// canvas has drawn the same sharply. Not shown if the window's size changed meanwhile.
+    @discardableResult
+    func showPicture(_ view: UIView) -> Bool {
+        loadViewIfNeeded()
+        guard view.bounds.size == self.view.bounds.size, view.bounds.width > 0 else { return false }
+        picture?.removeFromSuperview()
+        view.frame = self.view.bounds
+        view.autoresizingMask = []
+        view.isUserInteractionEnabled = false
+        self.view.insertSubview(view, aboveSubview: metalView)
+        picture = view
+        pictureAsked = false
+        pictureTransform = nil
+        // Never for long: something slow to draw shows as it comes after a moment.
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1.5, Self.pictureHoldForCI + 1)) { [weak self, weak view] in
+            guard let self, let view, self.picture === view else { return }
+            self.dropPicture("time")
+        }
+        return true
+    }
+
+    /// CI: the renderer whose frames `SwitchWatch` counts.
+    var rendererWatchID: ObjectIdentifier { renderer.watchID }
+
+    private func dropPicture(_ reason: String) {
+        guard let picture else { return }
+        picture.removeFromSuperview()
+        self.picture = nil
+        onPictureGone?(reason)
+        onPictureGone = nil
+    }
+
+    /// Every display frame while the picture shows: once the visible ink is loaded, ask for a
+    /// sharp frame; scrolled or zoomed meanwhile, the picture goes at once.
+    private func checkPicture() {
+        guard picture != nil else { return }
+        let t = canvasTransform()
+        if let shown = pictureTransform, shown != t {
+            dropPicture("moved")
+            return
+        }
+        pictureTransform = t
+        guard !pictureAsked, visibleInkPending.isEmpty else { return }
+        pictureAsked = true
+        let asked = CACurrentMediaTime()
+        renderer.afterSharpFrame { [weak self] in
+            guard let self else { return }
+            let wait = Self.pictureHoldForCI - (CACurrentMediaTime() - asked)
+            if wait > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.dropPicture("sharp") }
+            } else {
+                self.dropPicture("sharp")
+            }
+        }
+    }
+
     // Pull past the last page to add a page.
     private let pullSlider = TuningSlider(title: "追加の引っ張り", range: 30...240, value: 90, format: "%.0f", identifier: "pullToAdd")
     /// The tabs' width when two do not fit (part of their usual width).
@@ -919,6 +996,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         doPageWork()
         let moved = renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
         updateMotion(moved: moved, at: link.targetTimestamp)
+        checkPicture()
         // The first frame counts once the visible pages' ink is in it.
         if let done = onFirstFrame, visibleInkPending.isEmpty {
             onFirstFrame = nil
@@ -1759,8 +1837,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             var pageMap: [Int: Int] = [:]
             for (old, id) in oldPageIDs.enumerated() { if let i = newIndex[id] { pageMap[old] = i } }
             renderer.setLayout(newLayout, stretchingFrom: pageMap)
+            dropPicture("resized")
         } else {
             renderer.setLayout(newLayout, pageMap: nil)
+            // Shown again: the PDF tiles kept when its tab was left.
+            renderer.restoreTiles(noteID: note.id, pageIDs: layoutPageIDs)
         }
 
         // The ink is reloaded from the note at the new size (the note keeps it in page units).
@@ -2080,6 +2161,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        if phase == .down { dropPicture("pen") }
         defer {
             if (phase == .up || phase == .cancel), inkView.live == nil, !afterPenUp.isEmpty {
                 let actions = afterPenUp
@@ -2750,6 +2832,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dropPicture("scroll")
         overlay.hidePaste()
         FrameLog.shared.begin("スクロール")
     }

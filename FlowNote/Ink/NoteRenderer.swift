@@ -106,6 +106,10 @@ enum RenderCommand {
     case prepare(region: CGRect, level: Int, done: () -> Void)
     /// `done` runs on the main thread after the next frame with everything handed over so far.
     case afterFrame(() -> Void)
+    /// `done` runs on the main thread once a frame showing everything handed over so far is on
+    /// screen with every visible PDF tile at the sharp level (nothing coarse, white or missing)
+    /// and at the view's full resolution.
+    case afterSharpFrame(() -> Void)
     /// The editor appeared (the display link runs) or went away (it stops).
     case running(Bool)
     /// The view is moving (scrolling, flung, bouncing, zooming): every display frame at 120 Hz
@@ -247,6 +251,27 @@ final class NoteRenderer {
         newCommands.append(.afterFrame(done))
         setNeedsRender()
     }
+
+    /// `done` (main thread) once a frame with everything handed over until now, every visible
+    /// PDF tile sharp and at full resolution, is on screen (see `RenderCommand.afterSharpFrame`).
+    func afterSharpFrame(_ done: @escaping () -> Void) {
+        newCommands.append(.afterSharpFrame(done))
+        setNeedsRender()
+    }
+
+    /// Leaving the note's tab: its PDF tiles go to the shelf (`TileShelf`) for when it is shown
+    /// again. Runs on the render thread before it stops.
+    func shelveTiles(noteID: UUID, pageIDs: [UUID]) {
+        thread.async { [core] in core.shelve(noteID: noteID, pageIDs: pageIDs) }
+    }
+
+    /// The note shown again: its shelved tiles back (after the first layout).
+    func restoreTiles(noteID: UUID, pageIDs: [UUID]) {
+        thread.async { [core] in core.restore(noteID: noteID, pageIDs: pageIDs) }
+    }
+
+    /// CI: this renderer's frames are the ones `SwitchWatch` counts.
+    var watchID: ObjectIdentifier { ObjectIdentifier(core) }
 
     /// The editor is on screen (frames are drawn) or not.
     func setRunning(_ running: Bool) {
@@ -418,6 +443,76 @@ final class BlockBox: NSObject {
     init(_ block: @escaping () -> Void) { self.block = block }
 }
 
+/// CI: what the frames after a tab switch showed. For each switch: whether the tab's last
+/// picture was shown first, the tiles taken back from the shelf, the frames drawn under the
+/// picture (until a sharp one), and the frames after it that were not sharp (tiles missing or
+/// coarse, ink not all there, low resolution): those would be seen.
+final class SwitchWatch {
+    static let shared = SwitchWatch()
+    private let lock = UnfairLock()
+    private(set) var isOn = false
+    private var watched: ObjectIdentifier?
+    private var picture = false
+    private var revealed = false
+    private var restoredTiles = 0
+    private var framesUnder = 0
+    private var framesAfter = 0
+    private var notSharpAfter = 0
+
+    /// A switch: frames of `renderer` are counted from now (main thread).
+    func begin(_ renderer: ObjectIdentifier, picture: Bool) {
+        lock.lock()
+        isOn = true
+        watched = renderer
+        self.picture = picture
+        revealed = !picture
+        restoredTiles = 0
+        framesUnder = 0
+        framesAfter = 0
+        notSharpAfter = 0
+        lock.unlock()
+    }
+
+    /// The picture was taken away: frames from now are seen (main thread).
+    func reveal() {
+        lock.lock()
+        revealed = true
+        lock.unlock()
+    }
+
+    func restored(_ count: Int, by renderer: ObjectIdentifier) {
+        lock.lock()
+        if renderer == watched { restoredTiles += count }
+        lock.unlock()
+    }
+
+    func frame(sharp: Bool, by renderer: ObjectIdentifier) {
+        lock.lock()
+        if renderer == watched {
+            if revealed {
+                framesAfter += 1
+                if !sharp { notSharpAfter += 1 }
+            } else {
+                framesUnder += 1
+            }
+        }
+        lock.unlock()
+    }
+
+    var summary: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return "picture \(picture ? "yes" : "no"), tiles back \(restoredTiles), frames under the picture \(framesUnder), "
+            + "frames after \(framesAfter), not sharp after \(notSharpAfter)"
+    }
+
+    var notSharp: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return notSharpAfter + (picture ? 0 : 1)
+    }
+}
+
 /// What the frame log learns about each render-thread frame.
 struct RenderFrameRecord {
     var time: CFTimeInterval
@@ -547,6 +642,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private var lastLinkTime: CFTimeInterval = 0
     private var frameInterval: CFTimeInterval = 1.0 / 120
     private var waitingForFrame: [() -> Void] = []
+    private var waitingForSharp: [() -> Void] = []
+    /// A note shown again: its shelved tiles, taken back once the layout is there (tried for a
+    /// moment: the tab left may still be putting them on the shelf).
+    private var pendingRestore: (id: UUID, pageIDs: [UUID], until: CFTimeInterval)?
     private var selectionBuffer: MTLBuffer?
     private var selectionCount = 0
     private var selectionVersion = -1
@@ -618,15 +717,20 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         for command in taken.commands {
             switch command {
             case .layout(let layout, let pageMap):
+                if self.layout != nil { pendingRestore = nil }
                 self.layout = layout
                 if let pageMap { tiles.update(layout: layout, pageMap: pageMap) } else { tiles.reset(layout: layout) }
             case .stretch(let layout, let pageMap):
+                pendingRestore = nil
                 self.layout = layout
                 tiles.stretch(layout: layout, pageMap: pageMap)
             case .prepare(let region, let level, let done):
                 tiles.prepare(region: region, level: level) { DispatchQueue.main.async(execute: done) }
             case .afterFrame(let done):
                 waitingForFrame.append(done)
+            case .afterSharpFrame(let done):
+                waitingForSharp.append(done)
+                needsDraw = true
             case .moving(let on):
                 moving = on
                 link?.preferredFrameRateRange = NoteRenderer.frameRateRange(moving: on)
@@ -640,6 +744,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 }
             }
         }
+        tryRestore()
         history += taken.samples
         if history.count > 8 { history.removeFirst(history.count - 8) }
         let edited = state.editedStrokes.union(taken.editedStrokes)
@@ -647,6 +752,34 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         state = taken
         state.editedStrokes = edited
         state.fullRebuild = rebuild
+    }
+
+    // MARK: Tiles of notes left and shown again
+
+    func shelve(noteID: UUID, pageIDs: [UUID]) {
+        TileShelf.shared.put(tiles.shelve(pageIDs: pageIDs, limit: TileShelf.maxTilesPerNote), for: noteID)
+    }
+
+    func restore(noteID: UUID, pageIDs: [UUID]) {
+        pendingRestore = (noteID, pageIDs, CACurrentMediaTime() + 0.3)
+        tryRestore()
+        resume()
+    }
+
+    private func tryRestore() {
+        guard let pending = pendingRestore, let layout else { return }
+        guard layout.pages.count == pending.pageIDs.count else {
+            pendingRestore = nil
+            return
+        }
+        if let shelved = TileShelf.shared.take(pending.id) {
+            pendingRestore = nil
+            let count = tiles.restore(shelved, pageIDs: pending.pageIDs)
+            needsDraw = true
+            SwitchWatch.shared.restored(count, by: ObjectIdentifier(self))
+        } else if CACurrentMediaTime() > pending.until {
+            pendingRestore = nil
+        }
     }
 
     /// The scroll / zoom position for a frame displayed at `time`: between the two samples
@@ -694,7 +827,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
         // A note just shown (or someone waiting for the frame with its ink) gets every stroke at
         // once; later, a page arriving while scrolling is spread over frames.
-        let budget = drawnTransform == nil || !waitingForFrame.isEmpty ? 1.0 : 0.003
+        let budget = drawnTransform == nil || !waitingForFrame.isEmpty || !waitingForSharp.isEmpty ? 1.0 : 0.003
         let inkChanged = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
                                     fullRebuild: state.fullRebuild, budget: budget, urgent: urgent)
         state.editedStrokes.removeAll()
@@ -965,6 +1098,19 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 RenderLog.shared.addGPU((buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
             }
         }
+        // Sharp: every visible tile at the level asked for, all the ink, the full resolution.
+        let sharp = tiles.visibleComplete && !store.hasPending
+            && CGFloat(texture.width) == size.width && CGFloat(texture.height) == size.height
+        if !waitingForSharp.isEmpty {
+            if sharp {
+                let done = waitingForSharp
+                waitingForSharp.removeAll()
+                drawable.addPresentedHandler { _ in DispatchQueue.main.async { done.forEach { $0() } } }
+            } else {
+                needsDraw = true  // drawn again until it is (tiles arriving, the drawable's size)
+            }
+        }
+        if SwitchWatch.shared.isOn { SwitchWatch.shared.frame(sharp: sharp, by: ObjectIdentifier(self)) }
         commands.present(drawable)
         commands.commit()
         RenderStats.presented()

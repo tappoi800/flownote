@@ -137,6 +137,83 @@ extension RootViewController {
         }
     }
 
+    // MARK: - Switching tabs: the first frames
+
+    /// CI (`-FlowNoteOpenDemo YES -FlowNoteDemoTabs tab-switch`): the PDF demo note and a
+    /// handwritten note in two tabs, switched 8 times. Switches 1-4 come quickly; for 5-8 the tab's
+    /// last picture stays 3 s (as the very first frame shows it), so CI can screenshot it
+    /// (`tabswitch-held-<k>.txt` is written then) and the canvas after it
+    /// (`tabswitch-live-<k>.txt`). For each switch, `tabswitch.txt` says whether the picture was
+    /// shown first and how many frames after it were not sharp (see `SwitchWatch`); the last line
+    /// is the total (`done, not sharp 0` when every switch was right).
+    func runTabSwitchDemo(pdfNote: URL) {
+        let library = NoteLibrary.shared
+        let docs = ciDocuments
+        for entry in library.list() where entry.title == "CI手書き" { try? library.delete(entry.url) }
+        guard let hand = try? library.createBlank(title: "CI手書き", pages: 3), let note = try? library.open(hand) else {
+            return openNote(at: pdfNote)
+        }
+        var all: [Int: [PageStroke]] = [:]
+        for page in 0..<3 { all[page] = Self.timingStrokes(seed: page) }
+        note.apply(all, origin: nil)
+        try? note.saveNow()
+        library.close(note)
+
+        var log = ""
+        var total = 0
+        func write(_ name: String, _ text: String) {
+            try? text.write(to: docs.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        func step(_ k: Int) {
+            guard k <= 8 else {
+                log += "done, not sharp \(total)\n"
+                write("tabswitch.txt", log)
+                write("tabswitch-done.txt", "done")
+                return
+            }
+            let slow = k >= 5
+            InkNoteViewController.pictureHoldForCI = slow ? 3 : 0
+            let start = CACurrentMediaTime()
+            var finished = false
+            func finish(_ line: String) {
+                guard !finished else { return }
+                finished = true
+                // The frames for a moment after the picture went are counted too.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if slow { write("tabswitch-live-\(k).txt", "live") }
+                    total += SwitchWatch.shared.notSharp
+                    log += "switch \(k): \(line), \(SwitchWatch.shared.summary)\n"
+                    write("tabswitch.txt", log)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (slow ? 2 : 0.3)) { step(k + 1) }
+                }
+            }
+            onTabShownForCI = { editor, shown in
+                SwitchWatch.shared.begin(editor.rendererWatchID, picture: shown)
+                let title = editor.note.title
+                guard shown else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish("to \(title), no picture") }
+                    return
+                }
+                editor.onPictureGone = { reason in
+                    SwitchWatch.shared.reveal()
+                    finish(String(format: "to %@, picture gone after %.0f ms (%@)", title,
+                                  (CACurrentMediaTime() - start) * 1000, reason))
+                }
+                if slow {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { write("tabswitch-held-\(k).txt", "held") }
+                }
+            }
+            selectOtherTab()
+        }
+        openNote(at: pdfNote) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                self.openNote(at: hand, newTab: true) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { step(1) }
+                }
+            }
+        }
+    }
+
     private func appendTimings(_ results: [[String: Any]]) {
         let file = ciDocuments.appendingPathComponent("open-timing.json")
         var all = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
