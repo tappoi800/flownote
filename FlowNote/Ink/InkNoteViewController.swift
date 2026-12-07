@@ -229,9 +229,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     @discardableResult
     func showPicture(_ view: UIView) -> Bool {
         loadViewIfNeeded()
-        guard view.bounds.size == self.view.bounds.size, view.bounds.width > 0 else { return false }
+        self.view.layoutIfNeeded()  // the canvas at its place under the bars
+        guard view.bounds.size == metalView.bounds.size, view.bounds.width > 0 else { return false }
         picture?.removeFromSuperview()
-        view.frame = self.view.bounds
+        view.frame = metalView.frame
         view.autoresizingMask = []
         view.isUserInteractionEnabled = false
         self.view.insertSubview(view, aboveSubview: metalView)
