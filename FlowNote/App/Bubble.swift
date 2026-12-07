@@ -88,12 +88,17 @@ enum Bubble {
             guard let controller = context.viewController(forKey: key) else { return context.completeTransition(false) }
             let container = context.containerView
             // The bubble as a whole (its arrow and card): the popover's own view when there is one.
-            let view = context.view(forKey: opening ? .to : .from) ?? controller.view!
+            // (Some controllers, the colour editor, give only their own view, already inside the
+            // bubble: the outermost view under the container is the one that moves.)
+            let given = context.view(forKey: opening ? .to : .from) ?? controller.view!
+            var view = given
+            while let parent = view.superview, parent !== container { view = parent }
+            if view is UIWindow { view = given }
             if opening {
                 if view.superview == nil {
                     container.addSubview(view)
                     let final = context.finalFrame(for: controller)
-                    if !final.isEmpty { view.frame = final }
+                    if !final.isEmpty, view === controller.view { view.frame = final }
                 }
                 container.layoutIfNeeded()
             }

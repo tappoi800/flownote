@@ -502,10 +502,9 @@ final class PageMenuBubble: UIPopoverBackgroundView {
         arrow.fillColor = Self.color.cgColor
         layer.addSublayer(card)
         layer.addSublayer(arrow)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.2
-        layer.shadowRadius = 40
-        layer.shadowOffset = .zero
+        // No shadow of its own: the system's popover shadow (as every other bubble, and as
+        // Goodnotes: light, about 10 % at the edge) is there already; one more on top of it was
+        // the grey blur darkening the chevron and the pages around it.
     }
 
     @available(*, unavailable)
@@ -543,9 +542,6 @@ final class PageMenuBubble: UIPopoverBackgroundView {
         path.apply(CGAffineTransform(rotationAngle: angle))
         path.apply(CGAffineTransform(translationX: tip.x, y: tip.y))
         arrow.path = path.cgPath
-        let shadow = UIBezierPath(cgPath: card.path!)
-        shadow.append(path)
-        layer.shadowPath = shadow.cgPath
         CATransaction.commit()
     }
 }
