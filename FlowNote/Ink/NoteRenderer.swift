@@ -455,6 +455,8 @@ final class SwitchWatch {
     private var picture = false
     private var revealed = false
     private var restoredTiles = 0
+    /// Tiles taken back, by renderer (they can come back before the switch is counted).
+    private var restoredBy: [ObjectIdentifier: Int] = [:]
     private var framesUnder = 0
     private var framesAfter = 0
     private var notSharpAfter = 0
@@ -466,7 +468,7 @@ final class SwitchWatch {
         watched = renderer
         self.picture = picture
         revealed = !picture
-        restoredTiles = 0
+        restoredTiles = restoredBy[renderer] ?? 0
         framesUnder = 0
         framesAfter = 0
         notSharpAfter = 0
@@ -482,6 +484,7 @@ final class SwitchWatch {
 
     func restored(_ count: Int, by renderer: ObjectIdentifier) {
         lock.lock()
+        restoredBy[renderer, default: 0] += count
         if renderer == watched { restoredTiles += count }
         lock.unlock()
     }
@@ -1106,8 +1109,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         // Sharp: every visible tile at the level asked for, all the ink, the full resolution.
-        let sharp = tiles.visibleComplete && !store.hasPending
-            && CGFloat(texture.width) == size.width && CGFloat(texture.height) == size.height
+        let fullSize = CGFloat(texture.width) == size.width && CGFloat(texture.height) == size.height
+        let sharp = tiles.visibleComplete && !store.hasPending && fullSize
         if !waitingForSharp.isEmpty {
             if sharp {
                 let done = waitingForSharp
@@ -1117,7 +1120,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 needsDraw = true  // drawn again until it is (tiles arriving, the drawable's size)
             }
         }
-        if SwitchWatch.shared.isOn { SwitchWatch.shared.frame(sharp: sharp, by: ObjectIdentifier(self)) }
+        if SwitchWatch.shared.isOn { SwitchWatch.shared.frame(sharp: tiles.visibleComplete && fullSize, by: ObjectIdentifier(self)) }
         commands.present(drawable)
         commands.commit()
         RenderStats.presented()
