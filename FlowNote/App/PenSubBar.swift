@@ -712,8 +712,10 @@ final class WidthSlotButton: UIControl {
         CATransaction.commit()
     }
 
-    /// Smallest gap between dashes or dots in the mark when it is crowded.
+    /// Smallest gap between dots (and between dashes) in the mark when it is crowded.
     static let minGap: CGFloat = 1.5
+    static let dashMinGap: CGFloat = 2.5
+    static let dashLength: CGFloat = 1.75
 
     /// The mark: a line `ChromeStyle.widthMarkLength` long (round ends included) across the
     /// middle; dashed and dotted ones as separate pieces (`pieces`), so none can go missing.
@@ -740,19 +742,30 @@ final class WidthSlotButton: UIControl {
     /// included): n pieces and n - 1 equal gaps fill `length` exactly, a dash or a dot at each
     /// end. Dashed: 3 dashes (dash : gap = 3 : 2, a dash never shorter than the thickness), 2 when
     /// the gaps would be narrower than the line is thick. Dotted: 4 dots, 3 when crowded the same
-    /// way. Never fewer: when even those do not fit, the gaps narrow to `minGap` and the pieces
-    /// (and the line drawing them) get thinner. Nil for a solid line.
+    /// way. Never fewer: when even those do not fit, the gaps narrow (to `minGap`, `dashMinGap`)
+    /// and the pieces (and the line drawing them) get thinner; a dash stays at least
+    /// `dashLength` times as long as it is thick. Nil for a solid line.
     static func pieces(_ style: LineStyle, thickness t: CGFloat,
                        length L: CGFloat) -> (count: Int, piece: CGFloat, gap: CGFloat, width: CGFloat)? {
         func split(_ count: Int) -> (count: Int, piece: CGFloat, gap: CGFloat, width: CGFloat) {
             let n = CGFloat(count)
-            var piece = style == .dotted ? t : max(3 * L / (5 * n - 2), t)
-            var gap = (L - n * piece) / (n - 1)
-            if gap < minGap {
-                gap = minGap
-                piece = (L - (n - 1) * gap) / n
+            if style == .dotted {
+                var piece = t, gap = (L - n * piece) / (n - 1)
+                if gap < minGap {
+                    gap = minGap
+                    piece = (L - (n - 1) * gap) / n
+                }
+                return (count, piece, gap, min(t, piece))
             }
-            return (count, piece, gap, min(t, piece))
+            // A dash stays a dash: at least `dashLength` times as long as it is thick.
+            var piece = max(3 * L / (5 * n - 2), dashLength * t), width = t
+            var gap = (L - n * piece) / (n - 1)
+            if gap < dashMinGap {
+                gap = dashMinGap
+                piece = (L - (n - 1) * gap) / n
+                width = min(t, piece / dashLength)
+            }
+            return (count, piece, gap, width)
         }
         let (many, few) = style == .dotted ? (4, 3) : (3, 2)
         switch style {

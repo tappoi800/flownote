@@ -237,6 +237,9 @@ final class PageListDataTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(p.gap, WidthSlotButton.minGap - 0.0001, "the pieces stay apart")
                 XCTAssertLessThanOrEqual(p.width, t + 0.0001)
                 if style == .dotted { XCTAssertEqual(p.width, p.piece, accuracy: 0.0001, "round dots") }
+                if style == .dashed {
+                    XCTAssertGreaterThanOrEqual(p.piece, WidthSlotButton.dashLength * p.width - 0.0001, "a dash, not a dot")
+                }
                 if p.count == many { XCTAssertGreaterThanOrEqual(p.gap, t - 0.0001, "not crowded") }
                 // Drawn: as many separate pieces as counted.
                 let mark = WidthSlotButton.mark(style, thickness: t, in: CGRect(x: 0, y: 0, width: 37, height: 37))
