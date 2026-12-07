@@ -352,7 +352,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if presentationController.presentedViewController is UIColorPickerViewController { pickerClosed() }
+        if presentationController.presentedViewController is ColorPickerBubble { pickerClosed() }
     }
 
     // MARK: Colours
@@ -374,7 +374,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         adding = index == nil
         heldDot = index.map { dots[$0] }
         heldDot?.holdAtPeak = true
-        present(picker, from: source)
+        present(ColorPickerBubble(picker), from: source)
     }
 
     func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
@@ -387,7 +387,13 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         }
     }
 
-    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) { pickerClosed() }
+    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+        // Its own close button: the bubble around it closes too.
+        if let bubble = viewController.parent, bubble.presentingViewController != nil, !bubble.isBeingDismissed {
+            bubble.dismiss(animated: true)
+        }
+        pickerClosed()
+    }
 
     private func pickerClosed() {
         heldDot?.holdAtPeak = false
@@ -495,6 +501,40 @@ final class ClosingColorPicker: UIColorPickerViewController {
         super.viewWillDisappear(animated)
         onClosing?()
         onClosing = nil
+    }
+}
+
+/// The colour picker inside a bubble of ours. (Presented itself, the system's picker never
+/// showed with the bubbles' own way in: it is drawn by another process, and appears only through
+/// the system's own presentation. Inside a controller of ours it moves as every other bubble.)
+final class ColorPickerBubble: UIViewController {
+    let picker: UIColorPickerViewController
+    /// Its size before the picker has told its own (as measured in build 64).
+    static let defaultSize = CGSize(width: 375, height: 520)
+
+    init(_ picker: UIColorPickerViewController) {
+        self.picker = picker
+        super.init(nibName: nil, bundle: nil)
+        let size = picker.preferredContentSize
+        preferredContentSize = size.width > 0 && size.height > 0 ? size : Self.defaultSize
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(picker)
+        picker.view.frame = view.bounds
+        picker.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(picker.view)
+        picker.didMove(toParent: self)
+    }
+
+    override func preferredContentSizeDidChange(forChildContentContainer container: UIContentContainer) {
+        super.preferredContentSizeDidChange(forChildContentContainer: container)
+        let size = container.preferredContentSize
+        if size.width > 0, size.height > 0 { preferredContentSize = size }
     }
 }
 

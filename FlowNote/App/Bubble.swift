@@ -32,6 +32,32 @@ enum Bubble {
             popover.delegate = delegate ?? StaysABubble.shared
         }
         presenter.present(controller, animated: true)
+        if UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") != nil, let window = presenter.view.window {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { saveViews(of: window) }
+        }
+    }
+
+    /// CI only: the views on screen once a bubble is open (which ones cast shadows, which are
+    /// hidden), saved as Documents/bubble-views.txt.
+    static func saveViews(of window: UIWindow) {
+        var lines: [String] = []
+        func visit(_ view: UIView, _ depth: Int) {
+            let name = String(describing: type(of: view))
+            let layer = view.layer
+            let marks = [layer.shadowOpacity > 0 ? "shadow \(layer.shadowOpacity) r\(layer.shadowRadius) path \(layer.shadowPath != nil)" : nil,
+                         view.alpha < 1 ? "alpha \(view.alpha)" : nil, view.isHidden ? "hidden" : nil,
+                         view.transform.isIdentity ? nil : "transform \(view.transform)"].compactMap { $0 }
+            if depth < 4 || !marks.isEmpty || name.contains("Popover") || name.contains("Color") || name.contains("Bubble") {
+                lines.append(String(repeating: "  ", count: depth) + "\(name) \(view.frame) \(marks.joined(separator: ", "))")
+            }
+            for sub in layer.sublayers ?? [] where !(sub.delegate is UIView) && sub.shadowOpacity > 0 {
+                lines.append(String(repeating: "  ", count: depth + 1) + "layer \(type(of: sub)) \(sub.frame) shadow \(sub.shadowOpacity) r\(sub.shadowRadius)")
+            }
+            if depth < 14 { view.subviews.forEach { visit($0, depth + 1) } }
+        }
+        visit(window, 0)
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("bubble-views.txt")
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Keeps a bubble a bubble (for presenters with no delegate of their own).
@@ -88,12 +114,17 @@ enum Bubble {
             guard let controller = context.viewController(forKey: key) else { return context.completeTransition(false) }
             let container = context.containerView
             // The bubble as a whole (its arrow and card): the popover's own view when there is one.
-            let view = context.view(forKey: opening ? .to : .from) ?? controller.view!
+            // (Some controllers, the colour editor, give only their own view, already inside the
+            // bubble: the outermost view under the container is the one that moves.)
+            let given = context.view(forKey: opening ? .to : .from) ?? controller.view!
+            var view = given
+            while let parent = view.superview, parent !== container { view = parent }
+            if view is UIWindow { view = given }
             if opening {
                 if view.superview == nil {
                     container.addSubview(view)
                     let final = context.finalFrame(for: controller)
-                    if !final.isEmpty { view.frame = final }
+                    if !final.isEmpty, view === controller.view { view.frame = final }
                 }
                 container.layoutIfNeeded()
             }

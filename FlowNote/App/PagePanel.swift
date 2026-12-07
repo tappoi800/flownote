@@ -502,17 +502,27 @@ final class PageMenuBubble: UIPopoverBackgroundView {
         arrow.fillColor = Self.color.cgColor
         layer.addSublayer(card)
         layer.addSublayer(arrow)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.2
-        layer.shadowRadius = 40
-        layer.shadowOffset = .zero
+        // No shadow of its own: the popover's own light shadow (as every other bubble, and as
+        // Goodnotes) is drawn beside it already.
+    }
+
+    // UIKit gives a drawn bubble a dark shadow of its own (fully opaque, 23 across): the grey
+    // blur darkening the chevron and the pages around it. Taken off whenever it is set.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowOpacity = 0
+        drawBubble()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        layer.shadowOpacity = 0
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
+    private func drawBubble() {
         let depth = Self.arrowHeight(), base = Self.arrowBase()
         var body = bounds
         switch direction {
@@ -543,9 +553,6 @@ final class PageMenuBubble: UIPopoverBackgroundView {
         path.apply(CGAffineTransform(rotationAngle: angle))
         path.apply(CGAffineTransform(translationX: tip.x, y: tip.y))
         arrow.path = path.cgPath
-        let shadow = UIBezierPath(cgPath: card.path!)
-        shadow.append(path)
-        layer.shadowPath = shadow.cgPath
         CATransaction.commit()
     }
 }

@@ -202,7 +202,8 @@ final class PagePictures {
 /// move to, export, put in the trash). The round check at the top left starts selection mode,
 /// where pages are chosen and copied, exported, moved or put in the trash together. The trash
 /// is at the end of the list.
-final class PageListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, NoteObserver {
+final class PageListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
+    UIGestureRecognizerDelegate, NoteObserver {
     private let note: NoteDocument
     private let current: Int
     private let onSelect: (Int) -> Void
@@ -309,8 +310,15 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         grid.register(PageTrashFooter.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
                       withReuseIdentifier: PageTrashFooter.id)
         grid.accessibilityIdentifier = "pageGrid"
+        // Only a page's picture is pressed (not its box's margins, the gaps or the labels; the
+        // chevron is a button of its own): the list's own selection is off, a tap is ours.
+        grid.allowsSelection = false
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.delegate = self
+        grid.addGestureRecognizer(tap)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(drag(_:)))
         hold.minimumPressDuration = 0.3
+        hold.delegate = self
         grid.addGestureRecognizer(hold)
         view.addSubview(grid)
 
@@ -566,16 +574,44 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         CGSize(width: collectionView.bounds.width, height: 64)
     }
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        collectionView.deselectItem(at: indexPath, animated: false)
-        let id = note.toc.pages[indexPath.item].id
+    /// The page whose picture (as shown) is at `point` in the grid; nil on a box's margins, the
+    /// gaps between pages, the number and the chevron.
+    func pageIndex(at point: CGPoint) -> Int? {
+        for cell in grid.visibleCells {
+            guard let cell = cell as? PageGridCell, !cell.picture.isHidden,
+                  cell.picture.convert(cell.picture.bounds, to: grid).contains(point),
+                  let path = grid.indexPath(for: cell) else { continue }
+            return path.item
+        }
+        return nil
+    }
+
+    /// A tap at `point` in the grid: on a picture, the page is opened (or, choosing pages,
+    /// chosen or let go); anywhere else, nothing.
+    func tap(at point: CGPoint) {
+        guard let index = pageIndex(at: point), note.toc.pages.indices.contains(index) else { return }
+        let id = note.toc.pages[index].id
         if selecting {
             toggle(id)
-            (collectionView.cellForItem(at: indexPath) as? PageGridCell)?.check.isChecked = chosen.contains(id)
+            (grid.cellForItem(at: IndexPath(item: index, section: 0)) as? PageGridCell)?.check.isChecked = chosen.contains(id)
         } else {
-            onSelect(indexPath.item)
+            onSelect(index)
             dismiss(animated: true)
         }
+    }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        tap(at: gesture.location(in: grid))
+    }
+
+    /// The chevron (and any button in a page's box) keeps its own touches.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var view = touch.view
+        while let v = view, v !== grid {
+            if v is UIControl { return false }
+            view = v.superview
+        }
+        return true
     }
 
     func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool { !selecting }
@@ -588,15 +624,19 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         guard !selecting else { return }
         switch gesture.state {
         case .began:
-            guard let path = grid.indexPathForItem(at: gesture.location(in: grid)) else { return }
-            moving = grid.beginInteractiveMovementForItem(at: path)
+            // Only a press on a picture picks the page up.
+            guard let index = pageIndex(at: gesture.location(in: grid)) else { return }
+            moving = grid.beginInteractiveMovementForItem(at: IndexPath(item: index, section: 0))
         case .changed:
+            guard moving else { return }
             grid.updateInteractiveMovementTargetPosition(gesture.location(in: grid))
         case .ended:
+            guard moving else { return }
             grid.endInteractiveMovement()
             moving = false
             grid.reloadData()  // numbers follow the new order
         default:
+            guard moving else { return }
             grid.cancelInteractiveMovement()
             moving = false
         }
