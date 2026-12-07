@@ -643,6 +643,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private var frameInterval: CFTimeInterval = 1.0 / 120
     private var waitingForFrame: [() -> Void] = []
     private var waitingForSharp: [() -> Void] = []
+    /// A sharp frame was presented: told on the next display frame (it is on screen by then).
+    private var sharpShown: [() -> Void] = []
     /// A note shown again: its shelved tiles, taken back once the layout is there (tried for a
     /// moment: the tab left may still be putting them on the shelf).
     private var pendingRestore: (id: UUID, pageIDs: [UUID], until: CFTimeInterval)?
@@ -823,6 +825,11 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         let gap = lastLinkTime > 0 ? (update.targetTimestamp - lastLinkTime) : 0
         if gap > 0 { frameInterval = min(max(gap, 1.0 / 120), 1.0 / 60) * 0.2 + frameInterval * 0.8 }
         lastLinkTime = update.targetTimestamp
+        if !sharpShown.isEmpty {
+            let done = sharpShown
+            sharpShown.removeAll()
+            DispatchQueue.main.async { done.forEach { $0() } }
+        }
         take()
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
         // A note just shown (or someone waiting for the frame with its ink) gets every stroke at
@@ -1105,7 +1112,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             if sharp {
                 let done = waitingForSharp
                 waitingForSharp.removeAll()
-                drawable.addPresentedHandler { _ in DispatchQueue.main.async { done.forEach { $0() } } }
+                sharpShown += done
             } else {
                 needsDraw = true  // drawn again until it is (tiles arriving, the drawable's size)
             }
