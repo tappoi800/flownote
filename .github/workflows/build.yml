@@ -192,13 +192,24 @@ jobs:
           done
           # The page list (in a 1210 x 834 window, as Goodnotes was measured): as opened, a page's
           # menu, selection mode (pages 2 and 3), the trash question, the trash.
-          for mode in pages-list pages-menu pages-select pages-confirm pages-trash; do
+          for mode in pages-list pages-slides pages-portrait pages-menu pages-select pages-confirm pages-trash; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 11
             assert_running "page list $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-$mode.png"
           done
+          # A page's menu growing out of its chevron (the app slows everything down 50 times
+          # first): three moments on the way.
+          xcrun simctl terminate "$UDID" com.tappoi800.flownote
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs pages-menu-opening
+          sleep 8
+          xcrun simctl io "$UDID" screenshot "shots/7-pages-menu-opening-1.png"
+          sleep 4
+          xcrun simctl io "$UDID" screenshot "shots/7-pages-menu-opening-2.png"
+          sleep 6
+          xcrun simctl io "$UDID" screenshot "shots/7-pages-menu-opening-3.png"
+          assert_running "page menu opening"
           # Each writing tool selected (its coloured icon), and search being closed: the closing is
           # slowed down by the app, which says when it starts; the dark square is already gone.
           for tool in lasso pen eraser textBox image laser; do

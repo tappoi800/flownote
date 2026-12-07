@@ -763,11 +763,35 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// CI (`-FlowNoteDemoTabs pages-slides|pages-portrait`): a note of slides only (4:3 and
+    /// 16:9) or of portrait pages only (A4 and B5), for the page list's pictures; nil otherwise
+    /// (the bundled PDF mixes both).
+    static func demoPagesPDF(_ mode: String?) -> Data? {
+        let sizes: [CGSize]
+        switch mode {
+        case "pages-slides": sizes = [CGSize(width: 1024, height: 768), CGSize(width: 960, height: 540)]
+        case "pages-portrait": sizes = [CGSize(width: 595, height: 842), CGSize(width: 516, height: 729)]
+        default: return nil
+        }
+        return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: sizes[0])).pdfData { context in
+            for i in 0..<7 {
+                let size = sizes[i % sizes.count]
+                context.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+                UIColor(red: 0.12, green: 0.23, blue: 0.45, alpha: 1).setFill()
+                UIRectFill(CGRect(x: 0, y: 0, width: size.width, height: size.height * 0.12))
+                "Page \(i + 1) – \(Int(size.width)) × \(Int(size.height))".draw(
+                    at: CGPoint(x: size.width * 0.05, y: size.height * 0.03),
+                    withAttributes: [.font: UIFont.boldSystemFont(ofSize: size.height * 0.05), .foregroundColor: UIColor.white])
+            }
+        }
+    }
+
     /// A fresh "CIデモ" note made from the bundled test PDF, shown in a single tab.
     private func openDemoNote() {
         let library = NoteLibrary.shared
         for entry in library.list() where entry.title == "CIデモ" { try? library.delete(entry.url) }
-        guard let pdf = NoteLibrary.bundledPDF, let url = try? library.create(title: "CIデモ", pdf: pdf) else {
+        let pdf = Self.demoPagesPDF(UserDefaults.standard.string(forKey: "FlowNoteDemoTabs")) ?? NoteLibrary.bundledPDF
+        guard let pdf, let url = try? library.create(title: "CIデモ", pdf: pdf) else {
             select(nil)
             return
         }

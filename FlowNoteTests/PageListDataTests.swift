@@ -224,6 +224,28 @@ final class PageListDataTests: XCTestCase {
         library.close(to)
     }
 
+    // MARK: - Page grid
+
+    func testEveryPageFillsTheSameBox() {
+        let box = PagePanelStyle.box
+        let slide = PageGridCell.fit(CGSize(width: 1024, height: 768), in: box)
+        XCTAssertEqual(slide.width, box.width, "a slide is as wide as the box")
+        XCTAssertLessThan(slide.height, box.height)
+        let a4 = PageGridCell.fit(CGSize(width: 595, height: 842), in: box)
+        XCTAssertEqual(a4.height, box.height, "a portrait page is as high as the box")
+        XCTAssertLessThan(a4.width, box.width)
+        let square = PageGridCell.fit(CGSize(width: 500, height: 500), in: box)
+        XCTAssertEqual(square.width, box.width)
+
+        // A 580 wide panel: three boxes as measured; narrower: scaled, then two columns.
+        let full = PagePanelStyle.grid(width: 580)
+        XCTAssertEqual(full.count, 3)
+        XCTAssertEqual(full.box, box)
+        XCTAssertEqual(full.rowPitch, 264)
+        XCTAssertEqual(PagePanelStyle.grid(width: 480).count, 3)
+        XCTAssertEqual(PagePanelStyle.grid(width: 380).count, 2)
+    }
+
     // MARK: - Thickness marks
 
     func testThicknessMarksSplitEvenly() {
