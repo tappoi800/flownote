@@ -721,7 +721,9 @@ final class WidthSlotButton: UIControl {
     static func dashes(_ style: LineStyle, thickness t: CGFloat) -> [NSNumber]? {
         guard let p = pieces(style, thickness: t, length: ChromeStyle.widthMarkLength) else { return nil }
         // Along the centre line (round ends add t/2 at each end of a piece).
-        return [NSNumber(value: Double(max(p.piece - t, 0.001))), NSNumber(value: Double(p.gap + t))]
+        // A dot's tiny length comes out of the gap, so the last piece still starts on the line.
+        let on = max(p.piece - t, 0.001)
+        return [NSNumber(value: Double(on)), NSNumber(value: Double(p.piece + p.gap - on))]
     }
 
     /// How many pieces, each piece's length and the gap between them, as seen (round ends
@@ -730,7 +732,9 @@ final class WidthSlotButton: UIControl {
         func split(_ n: Int) -> (count: Int, piece: CGFloat, gap: CGFloat) {
             let n = CGFloat(n)
             let piece = style == .dotted ? t : max(3 * L / (5 * n - 2), t)
-            return (Int(n), piece, max((L - n * piece) / (n - 1), 0))
+            // Very thick dots that do not fit overlap evenly (a negative gap): still symmetric,
+            // the last one still at the end.
+            return (Int(n), piece, (L - n * piece) / (n - 1))
         }
         let (many, few) = style == .dotted ? (4, 3) : (3, 2)
         switch style {

@@ -233,6 +233,7 @@ final class PageListDataTests: XCTestCase {
                 guard let p = WidthSlotButton.pieces(style, thickness: t, length: L) else { return XCTFail("no pieces") }
                 XCTAssertEqual(CGFloat(p.count) * p.piece + CGFloat(p.count - 1) * p.gap, L, accuracy: 0.0001)
                 XCTAssertGreaterThanOrEqual(p.piece, t - 0.0001)
+                XCTAssertGreaterThan(p.gap + t, 0, "the next piece starts after this one")
                 let (many, few) = style == .dotted ? (4, 3) : (3, 2)
                 XCTAssertTrue([many, few].contains(p.count))
                 if p.count == many { XCTAssertGreaterThanOrEqual(p.gap, t - 0.0001, "not crowded") }
