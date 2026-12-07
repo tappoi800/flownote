@@ -625,12 +625,21 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     func demo(_ mode: String) {
         switch mode {
         case "pages-menu", "pages-menu-opening":
-            // Opening: everything slowed down 50 times, so a screenshot catches the menu growing.
-            if mode == "pages-menu-opening" { view.window?.layer.speed = 0.02 }
             let item = min(1, note.pageCount - 1)
             grid.layoutIfNeeded()
             if let cell = grid.cellForItem(at: IndexPath(item: item, section: 0)) as? PageGridCell {
                 showMenu(for: note.toc.pages[item].id, from: cell.chevron)
+            }
+            // Opening: the screen as shown a few moments into the menu's way in (Documents).
+            guard mode == "pages-menu-opening", let window = view.window else { break }
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            for (k, delay) in [0.03, 0.08, 0.15].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                    }
+                    try? image.pngData()?.write(to: documents.appendingPathComponent("menu-opening-\(k).png"))
+                }
             }
         case "pages-select":
             setSelecting(true)
