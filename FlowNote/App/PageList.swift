@@ -58,9 +58,12 @@ final class PageGridCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Measured on Goodnotes: the number's baseline 21 under the picture, its left edge on the
-    /// picture's; the chevron (9.5 × 5.75 as drawn) centred 17.5 under the picture and 7 in from
-    /// its right edge; the current page's frame 2 thick, 1.5 off the picture.
+    /// Measured on Goodnotes: every page fitted in the same box (`PagePanelStyle.box`, as wide
+    /// as a slide is shown and as high as a portrait page), at its bottom, in the middle; the
+    /// number's baseline 21 under the box, its left edge on the picture's; the chevron (9.5 ×
+    /// 5.75 as drawn) centred 17.5 under the box and 7 in from the picture's right edge; the
+    /// current page's frame 2 thick, 1.5 off the picture. So numbers and chevrons line up along
+    /// a row whatever the pages' shapes.
     static let numberFont = UIFont.systemFont(ofSize: 10.5, weight: .medium)
     static let numberBaseline: CGFloat = 21
     static let chevronCentre = CGPoint(x: -7, y: 17.5)
@@ -74,15 +77,22 @@ final class PageGridCell: UICollectionViewCell {
         return path.cgPath
     }()
 
-    /// The box pages are fitted in: as tall as an A4 page is for this width.
-    static func boxHeight(width: CGFloat) -> CGFloat { (width * 842 / 595).rounded() }
+    /// The box's height for a cell this wide.
+    static func boxHeight(width: CGFloat) -> CGFloat {
+        (width * PagePanelStyle.box.height / PagePanelStyle.box.width).rounded()
+    }
+
+    /// A page this size as big as it fits in `box`, its shape kept.
+    static func fit(_ page: CGSize, in box: CGSize) -> CGSize {
+        let aspect = page.height / max(page.width, 1)
+        if box.width * aspect <= box.height { return CGSize(width: box.width, height: (box.width * aspect).rounded()) }
+        return CGSize(width: (box.height / aspect).rounded(), height: box.height)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, box = Self.boxHeight(width: w)
-        let aspect = pageSize.height / max(pageSize.width, 1)
-        var size = CGSize(width: w, height: (w * aspect).rounded())
-        if size.height > box { size = CGSize(width: (box / aspect).rounded(), height: box) }
+        let size = Self.fit(pageSize, in: CGSize(width: w, height: box))
         let frame = CGRect(x: (w - size.width) / 2, y: box - size.height, width: size.width, height: size.height)
         picture.frame = frame
         picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
@@ -140,7 +150,7 @@ final class PageTrashFooter: UICollectionReusableView {
 final class PagePictures {
     private let note: NoteDocument
     private var images: [UUID: UIImage] = [:]
-    private var width: CGFloat = 0
+    private var box: CGSize = .zero
     private static let queue = DispatchQueue(label: "flownote.page-pictures", qos: .userInitiated)
 
     init(note: NoteDocument) { self.note = note }
@@ -149,12 +159,14 @@ final class PagePictures {
         if let ids { ids.forEach { images[$0] = nil } } else { images.removeAll() }
     }
 
-    /// The picture of `page` at `width` (now if kept, otherwise drawn and given to `done`).
-    func picture(of page: NotePage, inTrash: Bool, width: CGFloat, done: @escaping (UIImage?) -> Void) {
-        if width != self.width {
-            self.width = width
+    /// The picture of `page` as big as it is shown, fitted in `box` (now if kept, otherwise drawn
+    /// and given to `done`).
+    func picture(of page: NotePage, inTrash: Bool, box: CGSize, done: @escaping (UIImage?) -> Void) {
+        if box != self.box {
+            self.box = box
             images.removeAll()
         }
+        let width = PageGridCell.fit(CGSize(width: page.width, height: page.height), in: box).width
         if let image = images[page.id] { return done(image) }
         let note = self.note
         let draw: ([PageStroke]) -> Void = { [weak self] ink in
@@ -164,7 +176,7 @@ final class PagePictures {
                 let image = NoteThumbnail.image(page: page, paper: paper, pdf: pdf, fitPDF: fit, overlay: overlay,
                                                 ink: ink, unitWidth: unit, width: width)
                 DispatchQueue.main.async {
-                    guard let self, self.width == width else { return }
+                    guard let self, self.box == box else { return }
                     self.images[page.id] = image
                     done(image)
                 }
@@ -484,7 +496,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
             PageMenu.Item(title: "書き出す", icon: "page-export") { [weak self] in self?.exportPages([id]) },
             PageMenu.Item(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true) { [weak self] in self?.trashPages([id]) },
         ]
-        present(PageMenu(items: items, anchor: chevron.convert(chevron.bounds, to: nil)), animated: true)
+        PageMenu.show(items, from: chevron, by: self)
     }
 
     // MARK: Grid
@@ -510,8 +522,8 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         cell.check.isChecked = chosen.contains(page.id)
         cell.restore.isHidden = true
         cell.setNeedsLayout()
-        let width = PagePanelStyle.grid(width: collectionView.bounds.width).thumb
-        pictures.picture(of: page, inTrash: false, width: width) { [weak cell] image in
+        let box = PagePanelStyle.grid(width: collectionView.bounds.width).box
+        pictures.picture(of: page, inTrash: false, box: box) { [weak cell] image in
             guard let cell, cell.pageID == page.id else { return }
             cell.picture.image = image
         }
@@ -532,7 +544,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         let grid = PagePanelStyle.grid(width: collectionView.bounds.width)
-        return CGSize(width: grid.thumb, height: grid.rowPitch)
+        return CGSize(width: grid.box.width, height: grid.rowPitch)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
@@ -612,7 +624,9 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     /// CI screenshots: selection mode with pages 2 and 3 chosen, the trash question, the trash.
     func demo(_ mode: String) {
         switch mode {
-        case "pages-menu":
+        case "pages-menu", "pages-menu-opening":
+            // Opening: everything slowed down 50 times, so a screenshot catches the menu growing.
+            if mode == "pages-menu-opening" { view.window?.layer.speed = 0.02 }
             let item = min(1, note.pageCount - 1)
             grid.layoutIfNeeded()
             if let cell = grid.cellForItem(at: IndexPath(item: item, section: 0)) as? PageGridCell {
@@ -749,8 +763,8 @@ final class PageTrashViewController: UIViewController, UICollectionViewDataSourc
             self?.note.restoreTrashed([page.id])
         }, for: .touchUpInside)
         cell.setNeedsLayout()
-        let width = PagePanelStyle.grid(width: collectionView.bounds.width).thumb
-        pictures.picture(of: page, inTrash: true, width: width) { [weak cell] image in
+        let box = PagePanelStyle.grid(width: collectionView.bounds.width).box
+        pictures.picture(of: page, inTrash: true, box: box) { [weak cell] image in
             guard let cell, cell.pageID == page.id else { return }
             cell.picture.image = image
         }
@@ -760,7 +774,7 @@ final class PageTrashViewController: UIViewController, UICollectionViewDataSourc
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         let grid = PagePanelStyle.grid(width: collectionView.bounds.width)
-        return CGSize(width: grid.thumb, height: grid.rowPitch)
+        return CGSize(width: grid.box.width, height: grid.rowPitch)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
