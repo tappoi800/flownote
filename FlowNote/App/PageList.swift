@@ -1,0 +1,755 @@
+import UIKit
+
+/// One page in a page grid: its picture (the current page framed in blue), its number and a
+/// chevron that opens the page's menu; in selection mode a circle on the picture instead of the
+/// chevron; in the trash, the days left and "元に戻す".
+final class PageGridCell: UICollectionViewCell {
+    static let id = "page"
+    let picture = UIImageView()
+    private let frameLayer = CAShapeLayer()
+    let number = UILabel()
+    let chevron = UIButton(type: .system)
+    let check = PageCheckCircle()
+    let restore = UIButton(type: .system)
+    /// The page this cell shows (pictures arriving late are dropped if it changed).
+    var pageID: UUID?
+    /// The page's size, for the picture's frame (fitted in the cell, at its bottom).
+    var pageSize = CGSize(width: 595, height: 842)
+
+    var isCurrent = false { didSet { frameLayer.isHidden = !isCurrent } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        picture.backgroundColor = .white
+        picture.contentMode = .scaleToFill
+        picture.layer.borderColor = UIColor(white: 0, alpha: 0.08).cgColor
+        picture.layer.borderWidth = 0.5
+        picture.layer.shadowColor = UIColor.black.cgColor
+        picture.layer.shadowOpacity = 0.08
+        picture.layer.shadowRadius = 3
+        picture.layer.shadowOffset = CGSize(width: 0, height: 1)
+        contentView.addSubview(picture)
+        frameLayer.fillColor = nil
+        frameLayer.strokeColor = PagePanelStyle.frameBlue.cgColor
+        frameLayer.lineWidth = 2
+        frameLayer.isHidden = true
+        contentView.layer.addSublayer(frameLayer)
+        number.font = .systemFont(ofSize: 12)
+        number.textColor = PagePanelStyle.number
+        contentView.addSubview(number)
+        chevron.setImage(UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+                         for: .normal)
+        chevron.tintColor = PagePanelStyle.number
+        chevron.showsMenuAsPrimaryAction = true
+        chevron.accessibilityLabel = "ページのメニュー"
+        contentView.addSubview(chevron)
+        contentView.addSubview(check)
+        restore.setTitle("元に戻す", for: .normal)
+        restore.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        restore.tintColor = PagePanelStyle.toolBlue
+        restore.isHidden = true
+        contentView.addSubview(restore)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    static let labelHeight: CGFloat = 30
+
+    /// The box pages are fitted in: as tall as an A4 page is for this width.
+    static func boxHeight(width: CGFloat) -> CGFloat { (width * 842 / 595).rounded() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, box = Self.boxHeight(width: w)
+        let aspect = pageSize.height / max(pageSize.width, 1)
+        var size = CGSize(width: w, height: (w * aspect).rounded())
+        if size.height > box { size = CGSize(width: (box / aspect).rounded(), height: box) }
+        let frame = CGRect(x: (w - size.width) / 2, y: box - size.height, width: size.width, height: size.height)
+        picture.frame = frame
+        picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
+        frameLayer.path = UIBezierPath(rect: frame.insetBy(dx: -2, dy: -2)).cgPath
+        number.frame = CGRect(x: frame.minX, y: box + 6, width: w / 2, height: 20)
+        chevron.frame = CGRect(x: frame.maxX - 30, y: box + 2, width: 36, height: 28)
+        restore.sizeToFit()
+        restore.frame = CGRect(x: frame.maxX - restore.bounds.width, y: box + 2, width: restore.bounds.width, height: 28)
+        check.center = CGPoint(x: frame.midX, y: frame.maxY - 18)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        picture.image = nil
+        pageID = nil
+        chevron.menu = nil
+    }
+}
+
+/// Footer of the page grid: the trash, with how many pages are in it.
+final class PageTrashFooter: UICollectionReusableView {
+    static let id = "trash"
+    let button = UIButton(type: .system)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var config = UIButton.Configuration.plain()
+        config.image = PagePanelStyle.icon("page-trash")
+        config.imagePadding = 6
+        config.baseForegroundColor = UIColor(white: 0.35, alpha: 1)
+        button.configuration = config
+        button.accessibilityIdentifier = "pageTrash"
+        addSubview(button)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func set(count: Int) {
+        button.configuration?.attributedTitle = AttributedString("ゴミ箱（\(count)）", attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 15)]))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        button.sizeToFit()
+        button.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+}
+
+/// Draws pages' pictures off the main thread, keeps them, and hands them to the cells.
+final class PagePictures {
+    private let note: NoteDocument
+    private var images: [UUID: UIImage] = [:]
+    private var width: CGFloat = 0
+    private static let queue = DispatchQueue(label: "flownote.page-pictures", qos: .userInitiated)
+
+    init(note: NoteDocument) { self.note = note }
+
+    func forget(_ ids: Set<UUID>? = nil) {
+        if let ids { ids.forEach { images[$0] = nil } } else { images.removeAll() }
+    }
+
+    /// The picture of `page` at `width` (now if kept, otherwise drawn and given to `done`).
+    func picture(of page: NotePage, inTrash: Bool, width: CGFloat, done: @escaping (UIImage?) -> Void) {
+        if width != self.width {
+            self.width = width
+            images.removeAll()
+        }
+        if let image = images[page.id] { return done(image) }
+        let note = self.note
+        let draw: ([PageStroke]) -> Void = { [weak self] ink in
+            let paper = note.paper(of: page), pdf = note.pdfPage(of: page), overlay = note.overlayPage(of: page)
+            let fit = page.background.kind == .template, unit = note.toc.unitWidth
+            Self.queue.async {
+                let image = NoteThumbnail.image(page: page, paper: paper, pdf: pdf, fitPDF: fit, overlay: overlay,
+                                                ink: ink, unitWidth: unit, width: width)
+                DispatchQueue.main.async {
+                    guard let self, self.width == width else { return }
+                    self.images[page.id] = image
+                    done(image)
+                }
+            }
+        }
+        if inTrash {
+            note.loadTrashedInk(page.id, done: draw)
+        } else if let index = note.toc.pages.firstIndex(where: { $0.id == page.id }) {
+            if let ink = note.cachedInk(index) { return draw(ink) }
+            note.loadInk(index) { [weak note] in
+                guard let note, let index = note.toc.pages.firstIndex(where: { $0.id == page.id }) else { return }
+                draw(note.cachedInk(index) ?? [])
+            }
+        }
+    }
+}
+
+// MARK: - The page list
+
+/// The page list (Goodnotes' layout, measured): a panel in the middle of the window with the
+/// pages three to a row (two when the window is narrow), the current one framed in blue. Tap a
+/// page to go there; hold and drag to move it; its chevron opens its menu (copy, duplicate,
+/// move to, export, put in the trash). The round check at the top left starts selection mode,
+/// where pages are chosen and copied, exported, moved or put in the trash together. The trash
+/// is at the end of the list.
+final class PageListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, NoteObserver {
+    private let note: NoteDocument
+    private let current: Int
+    private let onSelect: (Int) -> Void
+    /// Exporting pages: the export screen is shown over this one.
+    var onExport: (([Int], UIViewController) -> Void)?
+
+    private let header = UIView()
+    private let selectButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
+    private let closeButton = UIButton(type: .system)
+    private let selectAllButton = UIButton(type: .system)
+    private let countLabel = UILabel()
+    private let doneButton = DoneCircleButton()
+    private let toolbar = UIView()
+    private let toolbarLine = UIView()
+    private var toolButtons: [UIButton] = []
+    private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    private let toast = UILabel()
+    private lazy var pictures = PagePictures(note: note)
+
+    private(set) var selecting = false
+    private(set) var chosen: [UUID] = []
+    /// A drag is moving a page: the list is laid out by the drag, not by the note's notice.
+    private var moving = false
+
+    init(note: NoteDocument, current: Int, onSelect: @escaping (Int) -> Void) {
+        self.note = note
+        self.current = current
+        self.onSelect = onSelect
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    deinit { note.removeObserver(self) }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = PagePanelStyle.background
+        note.addObserver(self)
+
+        selectButton.setImage(PagePanelStyle.icon("page-select"), for: .normal)
+        selectButton.tintColor = .black
+        selectButton.accessibilityLabel = "ページを選択"
+        selectButton.accessibilityIdentifier = "pageSelect"
+        selectButton.addAction(UIAction { [weak self] _ in self?.setSelecting(true) }, for: .touchUpInside)
+        titleLabel.text = "ページ"
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textAlignment = .center
+        closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
+                             for: .normal)
+        closeButton.tintColor = .black
+        closeButton.accessibilityLabel = "閉じる"
+        closeButton.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+
+        var all = UIButton.Configuration.filled()
+        all.baseBackgroundColor = .white
+        all.baseForegroundColor = .black
+        all.cornerStyle = .capsule
+        selectAllButton.configuration = all
+        selectAllButton.layer.shadowColor = UIColor.black.cgColor
+        selectAllButton.layer.shadowOpacity = 0.1
+        selectAllButton.layer.shadowRadius = 2
+        selectAllButton.layer.shadowOffset = CGSize(width: 0, height: 0.5)
+        selectAllButton.addAction(UIAction { [weak self] _ in self?.selectAll() }, for: .touchUpInside)
+        countLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        countLabel.textAlignment = .center
+        doneButton.addAction(UIAction { [weak self] _ in self?.setSelecting(false) }, for: .touchUpInside)
+        for part in [selectButton, titleLabel, closeButton, selectAllButton, countLabel, doneButton] as [UIView] { header.addSubview(part) }
+        view.addSubview(header)
+
+        // Selection mode's buttons: copy, export, move, trash (the same icons as the page menu).
+        let tools: [(String, String, UIColor, () -> Void)] = [
+            ("コピー", "page-copy", PagePanelStyle.toolBlue, { [weak self] in self?.copyPages(self?.chosen ?? []) }),
+            ("書き出す", "page-export", PagePanelStyle.toolBlue, { [weak self] in self?.exportPages(self?.chosen ?? []) }),
+            ("移動", "page-move", PagePanelStyle.toolBlue, {}),
+            ("ゴミ箱", "page-trash", PagePanelStyle.trashRed, { [weak self] in self?.trashPages(self?.chosen ?? []) }),
+        ]
+        for (title, icon, colour, run) in tools {
+            var config = UIButton.Configuration.plain()
+            config.image = PagePanelStyle.icon(icon)
+            config.imagePlacement = .top
+            config.imagePadding = 4
+            config.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 15)]))
+            let button = UIButton(configuration: config)
+            button.configurationUpdateHandler = { button in
+                button.configuration?.baseForegroundColor = button.isEnabled ? colour : PagePanelStyle.disabled
+            }
+            button.accessibilityIdentifier = "pageTool-\(icon)"
+            button.addAction(UIAction { _ in run() }, for: .touchUpInside)
+            toolButtons.append(button)
+            toolbar.addSubview(button)
+        }
+        toolbarLine.backgroundColor = PagePanelStyle.separator
+        toolbar.addSubview(toolbarLine)
+        view.addSubview(toolbar)
+
+        grid.backgroundColor = .clear
+        grid.dataSource = self
+        grid.delegate = self
+        grid.alwaysBounceVertical = true
+        grid.register(PageGridCell.self, forCellWithReuseIdentifier: PageGridCell.id)
+        grid.register(PageTrashFooter.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
+                      withReuseIdentifier: PageTrashFooter.id)
+        grid.accessibilityIdentifier = "pageGrid"
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(drag(_:)))
+        hold.minimumPressDuration = 0.3
+        grid.addGestureRecognizer(hold)
+        view.addSubview(grid)
+
+        toast.font = .systemFont(ofSize: 15, weight: .medium)
+        toast.textColor = .white
+        toast.backgroundColor = UIColor(white: 0.15, alpha: 0.85)
+        toast.textAlignment = .center
+        toast.layer.cornerRadius = 18
+        toast.clipsToBounds = true
+        toast.alpha = 0
+        view.addSubview(toast)
+        updateMode()
+    }
+
+    private var scrolledToCurrent = false
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let side = PagePanelStyle.headerSide, mid = PagePanelStyle.headerHeight / 2
+        header.frame = CGRect(x: 0, y: 0, width: w, height: PagePanelStyle.headerHeight)
+        selectButton.frame = CGRect(x: side - 22, y: mid - 22, width: 44, height: 44)
+        closeButton.frame = CGRect(x: w - side - 22, y: mid - 22, width: 44, height: 44)
+        titleLabel.frame = CGRect(x: 90, y: mid - 12, width: w - 180, height: 24)
+        selectAllButton.sizeToFit()
+        selectAllButton.frame = CGRect(x: 16, y: 18.5, width: max(127.5, selectAllButton.bounds.width), height: 43.5)
+        countLabel.frame = CGRect(x: 150, y: mid - 12, width: w - 300, height: 24)
+        doneButton.frame = CGRect(x: w - side - 24, y: 40 - 24, width: 48, height: 48)
+        // Selection mode: the buttons' icons 31 below the header, their names 25 under those,
+        // a line 81 below the header (as Goodnotes).
+        let toolHeight: CGFloat = selecting ? 81 : 0
+        toolbar.frame = CGRect(x: 0, y: PagePanelStyle.headerHeight, width: w, height: toolHeight)
+        let pitch = min(125, (w - 40) / CGFloat(toolButtons.count))
+        for (i, button) in toolButtons.enumerated() {
+            let cx = w / 2 + (CGFloat(i) - CGFloat(toolButtons.count - 1) / 2) * pitch
+            button.frame = CGRect(x: cx - pitch / 2, y: 6, width: pitch, height: 62)
+        }
+        toolbarLine.frame = CGRect(x: 0, y: toolHeight - 0.5, width: w, height: 0.5)
+        let top = PagePanelStyle.headerHeight + toolHeight
+        let gridFrame = CGRect(x: 0, y: top, width: w, height: view.bounds.height - top)
+        if grid.frame != gridFrame {
+            grid.frame = gridFrame
+            grid.collectionViewLayout.invalidateLayout()
+        }
+        toast.frame = CGRect(x: w / 2 - 130, y: view.bounds.height - 70, width: 260, height: 36)
+        if !scrolledToCurrent, grid.bounds.width > 0, note.pageCount > 0 {
+            scrolledToCurrent = true
+            grid.layoutIfNeeded()
+            grid.scrollToItem(at: IndexPath(item: min(current, note.pageCount - 1), section: 0), at: .centeredVertically, animated: false)
+        }
+    }
+
+    // MARK: Modes
+
+    func setSelecting(_ on: Bool) {
+        selecting = on
+        chosen = []
+        updateMode()
+        view.setNeedsLayout()
+        UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() }
+        grid.reloadData()
+    }
+
+    private func updateMode() {
+        selectButton.isHidden = selecting
+        titleLabel.isHidden = selecting
+        closeButton.isHidden = selecting
+        selectAllButton.isHidden = !selecting
+        countLabel.isHidden = !selecting
+        doneButton.isHidden = !selecting
+        toolbar.isHidden = !selecting
+        updateChosen()
+    }
+
+    private func updateChosen() {
+        countLabel.text = "\(chosen.count) 件選択中"
+        let everything = !chosen.isEmpty && chosen.count == note.pageCount
+        selectAllButton.configuration?.attributedTitle = AttributedString(everything ? "選択を解除" : "すべてを選択",
+                                                                          attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 17, weight: .medium)]))
+        for button in toolButtons { button.isEnabled = !chosen.isEmpty }
+    }
+
+    private func selectAll() {
+        chosen = chosen.count == note.pageCount ? [] : note.toc.pages.map(\.id)
+        updateChosen()
+        for case let cell as PageGridCell in grid.visibleCells {
+            cell.check.isChecked = cell.pageID.map(chosen.contains) ?? false
+        }
+    }
+
+    private func toggle(_ id: UUID) {
+        if let i = chosen.firstIndex(of: id) { chosen.remove(at: i) } else { chosen.append(id) }
+        updateChosen()
+    }
+
+    /// Indices (in page order) of these pages.
+    private func indices(_ ids: [UUID]) -> [Int] {
+        let wanted = Set(ids)
+        return note.toc.pages.indices.filter { wanted.contains(note.toc.pages[$0].id) }
+    }
+
+    // MARK: Actions
+
+    func copyPages(_ ids: [UUID]) {
+        let indices = indices(ids)
+        guard !indices.isEmpty else { return }
+        PageClipboard.shared.copy(note.clipSource(indices)) { [weak self] error in
+            if let error {
+                self?.present(ConfirmDialog(title: "コピーできませんでした", message: error.localizedDescription, action: nil), animated: true)
+            } else {
+                self?.showToast("\(indices.count)ページをコピーしました")
+            }
+        }
+    }
+
+    func duplicatePage(_ id: UUID) {
+        guard let index = indices([id]).first else { return }
+        note.loadInk(index) { [weak self] in
+            guard let self, let index = self.indices([id]).first else { return }
+            self.note.duplicatePage(index)
+        }
+    }
+
+    func exportPages(_ ids: [UUID]) {
+        let indices = indices(ids)
+        guard !indices.isEmpty else { return }
+        onExport?(indices, self)
+    }
+
+    /// Asks first (the shared dialog); at least one page always stays in the note.
+    func trashPages(_ ids: [UUID]) {
+        let indices = indices(ids)
+        guard !indices.isEmpty else { return }
+        guard indices.count < note.pageCount else {
+            present(ConfirmDialog(title: "すべてのページはゴミ箱に入れられません", message: "ノートには1ページ以上が必要です。", action: nil),
+                    animated: true)
+            return
+        }
+        let message = indices.count == 1 ? "このページはゴミ箱に移動します。" : "選んだ\(indices.count)ページはゴミ箱に移動します。"
+        let dialog = ConfirmDialog(title: "ページをゴミ箱に移動しますか？", message: message, action: "ゴミ箱") { [weak self] in
+            self?.moveToTrash(ids)
+        }
+        present(dialog, animated: true)
+    }
+
+    /// Their ink is read first (kept for undo), then they go.
+    private func moveToTrash(_ ids: [UUID]) {
+        let group = DispatchGroup()
+        for index in indices(ids) {
+            group.enter()
+            note.loadInk(index) { group.leave() }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+            if self.note.trashPages(self.indices(ids)) {
+                self.chosen.removeAll { ids.contains($0) }
+                self.updateChosen()
+                self.showToast(ids.count == 1 ? "ゴミ箱に移動しました" : "\(ids.count)ページをゴミ箱に移動しました")
+            }
+        }
+    }
+
+    func openTrash() {
+        let trash = PageTrashViewController(note: note)
+        navigationController?.pushViewController(trash, animated: true)
+    }
+
+    private func showToast(_ text: String) {
+        toast.text = text
+        view.bringSubviewToFront(toast)
+        UIView.animate(withDuration: 0.2) { self.toast.alpha = 1 } completion: { _ in
+            UIView.animate(withDuration: 0.3, delay: 1.4) { self.toast.alpha = 0 }
+        }
+    }
+
+    /// The page's menu (its chevron).
+    private func menu(for id: UUID) -> UIMenu {
+        func item(_ title: String, _ icon: String, red: Bool = false, _ run: @escaping () -> Void) -> UIAction {
+            let image = red ? PagePanelStyle.icon(icon)?.withTintColor(PagePanelStyle.trashRed, renderingMode: .alwaysOriginal)
+                : PagePanelStyle.icon(icon)
+            return UIAction(title: title, image: image, attributes: red ? .destructive : []) { _ in run() }
+        }
+        return UIMenu(children: [
+            item("コピー", "page-copy") { [weak self] in self?.copyPages([id]) },
+            item("複製", "page-duplicate") { [weak self] in self?.duplicatePage(id) },
+            item("移動先…", "page-move") {},
+            item("書き出す", "page-export") { [weak self] in self?.exportPages([id]) },
+            item("ゴミ箱に入れる", "page-trash", red: true) { [weak self] in self?.trashPages([id]) },
+        ])
+    }
+
+    // MARK: Grid
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int { 1 }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { note.pageCount }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PageGridCell.id, for: indexPath) as! PageGridCell
+        let page = note.toc.pages[indexPath.item]
+        cell.pageID = page.id
+        cell.pageSize = CGSize(width: page.width, height: page.height)
+        cell.isCurrent = indexPath.item == current
+        cell.number.text = "\(indexPath.item + 1)"
+        cell.chevron.isHidden = selecting
+        cell.chevron.menu = menu(for: page.id)
+        cell.check.isHidden = !selecting
+        cell.check.isChecked = chosen.contains(page.id)
+        cell.restore.isHidden = true
+        cell.setNeedsLayout()
+        let width = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        pictures.picture(of: page, inTrash: false, width: width) { [weak cell] image in
+            guard let cell, cell.pageID == page.id else { return }
+            cell.picture.image = image
+        }
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String,
+                        at indexPath: IndexPath) -> UICollectionReusableView {
+        let footer = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: PageTrashFooter.id,
+                                                                     for: indexPath) as! PageTrashFooter
+        footer.set(count: note.trash.count)
+        // Same identifier: replaces the one a reused footer had.
+        footer.button.addAction(UIAction(identifier: UIAction.Identifier("openTrash")) { [weak self] _ in self?.openTrash() },
+                                for: .touchUpInside)
+        return footer
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let w = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        return CGSize(width: w, height: PageGridCell.boxHeight(width: w) + PageGridCell.labelHeight)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        insetForSectionAt section: Int) -> UIEdgeInsets {
+        let columns = PagePanelStyle.columns(width: collectionView.bounds.width)
+        let used = CGFloat(columns.count) * columns.thumb + CGFloat(columns.count - 1) * PagePanelStyle.columnGap
+        let side = max(PagePanelStyle.gridSide, (collectionView.bounds.width - used) / 2)
+        return UIEdgeInsets(top: 12, left: side, bottom: 8, right: side)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.columnGap - 1 }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.rowGap }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        referenceSizeForFooterInSection section: Int) -> CGSize {
+        CGSize(width: collectionView.bounds.width, height: 64)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        let id = note.toc.pages[indexPath.item].id
+        if selecting {
+            toggle(id)
+            (collectionView.cellForItem(at: indexPath) as? PageGridCell)?.check.isChecked = chosen.contains(id)
+        } else {
+            onSelect(indexPath.item)
+            dismiss(animated: true)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool { !selecting }
+
+    func collectionView(_ collectionView: UICollectionView, moveItemAt source: IndexPath, to destination: IndexPath) {
+        note.movePage(from: source.item, to: destination.item)
+    }
+
+    @objc private func drag(_ gesture: UILongPressGestureRecognizer) {
+        guard !selecting else { return }
+        switch gesture.state {
+        case .began:
+            guard let path = grid.indexPathForItem(at: gesture.location(in: grid)) else { return }
+            moving = grid.beginInteractiveMovementForItem(at: path)
+        case .changed:
+            grid.updateInteractiveMovementTargetPosition(gesture.location(in: grid))
+        case .ended:
+            grid.endInteractiveMovement()
+            moving = false
+            grid.reloadData()  // numbers follow the new order
+        default:
+            grid.cancelInteractiveMovement()
+            moving = false
+        }
+    }
+
+    // MARK: Note changes
+
+    func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {
+        pictures.forget(Set(pages.compactMap { note.toc.pages.indices.contains($0) ? note.toc.pages[$0].id : nil }))
+        if !moving { grid.reloadData() }
+    }
+
+    func noteHistoryDidChange(_ note: NoteDocument) {}
+    func noteWillChangeStructure(_ note: NoteDocument) {}
+
+    func noteDidChangeStructure(_ note: NoteDocument) {
+        let ids = Set(note.toc.pages.map(\.id))
+        chosen.removeAll { !ids.contains($0) }
+        updateChosen()
+        if !moving { grid.reloadData() }
+    }
+
+    // MARK: CI
+
+    /// CI screenshots: selection mode with pages 2 and 3 chosen, the trash question, the trash.
+    func demo(_ mode: String) {
+        switch mode {
+        case "pages-select":
+            setSelecting(true)
+            chosen = note.toc.pages.dropFirst().prefix(2).map(\.id)
+            updateChosen()
+            grid.reloadData()
+        case "pages-confirm":
+            trashPages([note.toc.pages[min(1, note.pageCount - 1)].id])
+        case "pages-trash":
+            if note.trash.isEmpty, note.pageCount > 1 {
+                note.trashPages(Array(1..<min(3, note.pageCount)))
+            }
+            openTrash()
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - The trash
+
+/// The note's trash: pages put there, newest first, each with the days it has left and
+/// "元に戻す" (back where it was); "空にする" deletes them all for good, after asking.
+final class PageTrashViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, NoteObserver {
+    private let note: NoteDocument
+    private let header = UIView()
+    private let backButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
+    private let emptyButton = UIButton(type: .system)
+    private let emptyLabel = UILabel()
+    private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    private lazy var pictures = PagePictures(note: note)
+
+    init(note: NoteDocument) {
+        self.note = note
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    deinit { note.removeObserver(self) }
+
+    private var entries: [TrashedPage] { note.trash.reversed() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = PagePanelStyle.background
+        note.addObserver(self)
+        backButton.setImage(UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)),
+                            for: .normal)
+        backButton.tintColor = .black
+        backButton.accessibilityLabel = "戻る"
+        backButton.addAction(UIAction { [weak self] _ in self?.navigationController?.popViewController(animated: true) }, for: .touchUpInside)
+        titleLabel.text = "ゴミ箱"
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textAlignment = .center
+        emptyButton.setTitle("空にする", for: .normal)
+        emptyButton.titleLabel?.font = .systemFont(ofSize: 17)
+        emptyButton.setTitleColor(.systemRed, for: .normal)
+        emptyButton.setTitleColor(PagePanelStyle.disabled, for: .disabled)
+        emptyButton.accessibilityIdentifier = "emptyTrash"
+        emptyButton.addAction(UIAction { [weak self] _ in self?.askToEmpty() }, for: .touchUpInside)
+        for part in [backButton, titleLabel, emptyButton] as [UIView] { header.addSubview(part) }
+        view.addSubview(header)
+        emptyLabel.text = "ゴミ箱は空です"
+        emptyLabel.textColor = .secondaryLabel
+        emptyLabel.textAlignment = .center
+        grid.backgroundColor = .clear
+        grid.dataSource = self
+        grid.delegate = self
+        grid.register(PageGridCell.self, forCellWithReuseIdentifier: PageGridCell.id)
+        view.addSubview(grid)
+        view.addSubview(emptyLabel)
+        update()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width, side = PagePanelStyle.headerSide, mid = PagePanelStyle.headerHeight / 2
+        header.frame = CGRect(x: 0, y: 0, width: w, height: PagePanelStyle.headerHeight)
+        backButton.frame = CGRect(x: side - 22, y: mid - 22, width: 44, height: 44)
+        titleLabel.frame = CGRect(x: 120, y: mid - 12, width: w - 240, height: 24)
+        emptyButton.sizeToFit()
+        emptyButton.frame = CGRect(x: w - 24 - emptyButton.bounds.width, y: mid - 22, width: emptyButton.bounds.width, height: 44)
+        let gridFrame = CGRect(x: 0, y: PagePanelStyle.headerHeight, width: w, height: view.bounds.height - PagePanelStyle.headerHeight)
+        if grid.frame != gridFrame {
+            grid.frame = gridFrame
+            grid.collectionViewLayout.invalidateLayout()
+        }
+        emptyLabel.frame = CGRect(x: 0, y: view.bounds.midY - 12, width: w, height: 24)
+    }
+
+    private func update() {
+        emptyButton.isEnabled = !note.trash.isEmpty
+        emptyLabel.isHidden = !note.trash.isEmpty
+        grid.reloadData()
+    }
+
+    private func askToEmpty() {
+        let count = note.trash.count
+        guard count > 0 else { return }
+        let dialog = ConfirmDialog(title: "ゴミ箱を空にしますか？", message: "ゴミ箱の\(count)ページを完全に削除します。元に戻せません。",
+                                   action: "空にする") { [weak self] in
+            self?.note.emptyTrash()
+        }
+        present(dialog, animated: true)
+    }
+
+    /// Days left before a page in the trash goes for good.
+    static func daysLeft(_ entry: TrashedPage, now: Date = Date()) -> Int {
+        max(0, Int(ceil(NoteDocument.trashDays - now.timeIntervalSince(entry.trashed) / 86_400)))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { entries.count }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PageGridCell.id, for: indexPath) as! PageGridCell
+        let entry = entries[indexPath.item]
+        let page = entry.page
+        cell.pageID = page.id
+        cell.pageSize = CGSize(width: page.width, height: page.height)
+        cell.isCurrent = false
+        cell.number.text = "あと\(Self.daysLeft(entry))日"
+        cell.chevron.isHidden = true
+        cell.check.isHidden = true
+        cell.restore.isHidden = false
+        // Same identifier: replaces the one a reused cell had.
+        cell.restore.addAction(UIAction(identifier: UIAction.Identifier("restore")) { [weak self] _ in
+            self?.note.restoreTrashed([page.id])
+        }, for: .touchUpInside)
+        cell.setNeedsLayout()
+        let width = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        pictures.picture(of: page, inTrash: true, width: width) { [weak cell] image in
+            guard let cell, cell.pageID == page.id else { return }
+            cell.picture.image = image
+        }
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let w = PagePanelStyle.columns(width: collectionView.bounds.width).thumb
+        return CGSize(width: w, height: PageGridCell.boxHeight(width: w) + PageGridCell.labelHeight)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        insetForSectionAt section: Int) -> UIEdgeInsets {
+        let columns = PagePanelStyle.columns(width: collectionView.bounds.width)
+        let used = CGFloat(columns.count) * columns.thumb + CGFloat(columns.count - 1) * PagePanelStyle.columnGap
+        let side = max(PagePanelStyle.gridSide, (collectionView.bounds.width - used) / 2)
+        return UIEdgeInsets(top: 12, left: side, bottom: 24, right: side)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.columnGap - 1 }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { PagePanelStyle.rowGap }
+
+    func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {}
+    func noteHistoryDidChange(_ note: NoteDocument) {}
+    func noteWillChangeStructure(_ note: NoteDocument) {}
+    func noteDidChangeStructure(_ note: NoteDocument) { update() }
+}

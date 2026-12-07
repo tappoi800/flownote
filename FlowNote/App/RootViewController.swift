@@ -277,12 +277,15 @@ final class RootViewController: UIViewController {
         guard on, loadingCount == 1 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self, self.loadingCount > 0 else { return }
-            if self.spinner.superview == nil {
-                self.view.addSubview(self.spinner)
-                NSLayoutConstraint.activate([self.spinner.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
-                                             self.spinner.centerYAnchor.constraint(equalTo: self.view.centerYAnchor)])
+            // On the window: above the page list too, when the export started there.
+            let host: UIView = self.view.window ?? self.view
+            if self.spinner.superview !== host {
+                self.spinner.removeFromSuperview()
+                host.addSubview(self.spinner)
+                NSLayoutConstraint.activate([self.spinner.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                                             self.spinner.centerYAnchor.constraint(equalTo: host.centerYAnchor)])
             }
-            self.view.bringSubviewToFront(self.spinner)
+            host.bringSubviewToFront(self.spinner)
             self.spinner.startAnimating()
         }
     }
@@ -397,7 +400,8 @@ final class RootViewController: UIViewController {
     }
 
     /// "Same size" is the default: every page the same width (A4, the widest page or the first page).
-    private func chooseWidth(_ editor: InkNoteViewController, pages: [Int]?) {
+    /// `presenter`: where the questions and the share sheet show (the page list, when it started there).
+    private func chooseWidth(_ editor: InkNoteViewController, pages: [Int]?, from presenter: UIViewController? = nil) {
         let alert = UIAlertController(title: "ページの大きさ", message: "標準は「同じサイズ（A4幅）」です。", preferredStyle: .alert)
         let choices: [(String, NoteExport.Width)] = [("同じサイズ（A4幅）", .a4), ("同じサイズ（いちばん広いページ）", .widest),
                                                      ("同じサイズ（最初のページ）", .first), ("元のページサイズのまま", .original)]
@@ -418,7 +422,7 @@ final class RootViewController: UIViewController {
                         DispatchQueue.main.async { [weak self] in
                             self?.showLoading(false)
                             switch written {
-                            case .success: self?.share(file, from: nil)
+                            case .success: self?.share(file, from: nil, presenter: presenter)
                             case .failure(let error): self?.showError(error)
                             }
                         }
@@ -427,17 +431,18 @@ final class RootViewController: UIViewController {
             })
         }
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        present(alert, animated: true)
+        (presenter ?? self).present(alert, animated: true)
     }
 
     /// The share sheet (save to Files, AirDrop, other apps).
-    func share(_ file: URL, from source: UIView?) {
+    func share(_ file: URL, from source: UIView?, presenter: UIViewController? = nil) {
+        let host = presenter.flatMap { $0.viewIfLoaded?.window == nil ? nil : $0 } ?? self
         let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = source ?? view
+        activity.popoverPresentationController?.sourceView = source ?? host.view
         if source == nil {
-            activity.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 80, width: 1, height: 1)
+            activity.popoverPresentationController?.sourceRect = CGRect(x: host.view.bounds.midX, y: 80, width: 1, height: 1)
         }
-        present(activity, animated: true)
+        host.present(activity, animated: true)
     }
 
     // MARK: - PDF picker for "PDFを挿入"
@@ -480,8 +485,18 @@ final class RootViewController: UIViewController {
             }
             editor.onShowPageList = { [weak self, weak editor] in
                 guard let self, let editor else { return }
-                let list = PageListViewController(note: editor.note) { [weak editor] page in editor?.showPage(page) }
+                editor.flushEdits()
+                let list = PageListViewController(note: editor.note, current: editor.currentPageIndex) { [weak editor] page in
+                    editor?.showPage(page)
+                }
+                list.onExport = { [weak self, weak editor] pages, from in
+                    guard let self, let editor else { return }
+                    self.chooseWidth(editor, pages: pages, from: from)
+                }
                 let nav = ClosingNavigationController(rootViewController: list)
+                nav.setNavigationBarHidden(true, animated: false)
+                nav.modalPresentationStyle = .custom
+                nav.transitioningDelegate = PagePanelTransition.shared
                 nav.onClose = { [weak editor] in editor?.sideMenuClosed(.pageList) }
                 self.present(nav, animated: true)
             }
