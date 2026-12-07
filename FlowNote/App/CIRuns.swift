@@ -191,7 +191,7 @@ extension RootViewController {
                 SwitchWatch.shared.begin(editor.rendererWatchID, picture: shown)
                 let title = editor.note.title
                 guard shown else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish("to \(title), no picture") }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish("to \(title), no picture: \(self.pictureNoteForCI)") }
                     return
                 }
                 editor.onPictureGone = { reason in

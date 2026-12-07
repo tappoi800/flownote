@@ -510,8 +510,15 @@ final class RootViewController: UIViewController {
             // The tab's last picture from the very first frame, until the canvas draws it sharply.
             let noteID = tabs[index].noteID, state = tabs[index].state
             var shown = false
-            if let i = pictures.firstIndex(where: { $0.noteID == noteID && $0.state == state }) {
-                shown = editor.showPicture(pictures.remove(at: i).view)
+            pictureNoteForCI = "none kept (\(pictures.count) kept)"
+            if let i = pictures.firstIndex(where: { $0.noteID == noteID }) {
+                let kept = pictures.remove(at: i)
+                if kept.state == state {
+                    shown = editor.showPicture(kept.view)
+                    pictureNoteForCI = shown ? "shown" : "size \(kept.view.bounds.size) vs \(editor.view.bounds.size)"
+                } else {
+                    pictureNoteForCI = "state \(String(describing: kept.state)) vs \(String(describing: state))"
+                }
             }
             if Self.isDemoLaunch { onTabShownForCI?(editor, shown) }
         } else {
@@ -576,6 +583,8 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// CI: why the last picture was or was not shown.
+    var pictureNoteForCI = ""
     /// CI: a tab was shown (and whether its last picture was shown first).
     var onTabShownForCI: ((InkNoteViewController, Bool) -> Void)?
 
