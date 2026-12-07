@@ -57,8 +57,7 @@ enum Bubble {
         }
         visit(window, 0)
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("bubble-views.txt")
-        try? lines.joined(separator: "
-").write(to: url, atomically: true, encoding: .utf8)
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Keeps a bubble a bubble (for presenters with no delegate of their own).
