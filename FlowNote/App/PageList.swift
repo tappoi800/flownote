@@ -625,22 +625,14 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     func demo(_ mode: String) {
         switch mode {
         case "pages-menu", "pages-menu-opening":
+            if mode == "pages-menu-opening" { view.window?.layer.speed = 0.04 }
             let item = min(1, note.pageCount - 1)
             grid.layoutIfNeeded()
             if let cell = grid.cellForItem(at: IndexPath(item: item, section: 0)) as? PageGridCell {
                 showMenu(for: note.toc.pages[item].id, from: cell.chevron)
             }
-            // Opening: the screen as shown a few moments into the menu's way in (Documents).
-            guard mode == "pages-menu-opening", let window = view.window else { break }
-            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            for (k, delay) in [0.03, 0.08, 0.15].enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-                    }
-                    try? image.pngData()?.write(to: documents.appendingPathComponent("menu-opening-\(k).png"))
-                }
-            }
+            // (Opening: everything slowed down 25 times above, so screenshots catch the menu
+            // growing out of the chevron; the bubbles' motion is the app's own.)
         case "pages-select":
             setSelecting(true)
             chosen = note.toc.pages.dropFirst().prefix(2).map(\.id)
