@@ -143,4 +143,142 @@ final class AddPageTests: XCTestCase {
         try to.saveNow()
         library.close(to)
     }
+
+    // MARK: - The place on screen when pages are added
+
+    private func waitAMoment(_ seconds: TimeInterval = 0.9) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Every way of adding pages: before / after / at the end with a template, "現在のテンプレート",
+    /// pasted pages, pictures or a file (both a PDF going in), and pulling past the last page.
+    private func addPagesEveryWay(_ editor: InkNoteViewController, _ note: NoteDocument, check: (String) -> Void) throws {
+        let current = editor.currentPageIndex
+        editor.insertPage(TemplateLibrary.builtIn[1], at: AddPagePosition.before.index(current: current, pageCount: note.pageCount))
+        check("template before")
+        waitAMoment()
+        check("template before, scrolled")
+        editor.insertPage(TemplateLibrary.builtIn[2], at: AddPagePosition.end.index(current: current, pageCount: note.pageCount))
+        waitAMoment()
+        check("template at the end")
+        editor.insertPaperCopy(at: AddPagePosition.after.index(current: editor.currentPageIndex, pageCount: note.pageCount))
+        waitAMoment()
+        check("current template")
+        let clip = PageClip(unitWidth: note.toc.unitWidth, pages: [.init(page: note.toc.pages[0], strokes: strokes(3))],
+                            templates: note.toc.templates, attachments: [], copied: Date())
+        let pasted = note.paste(clip, pdfs: [:], at: 1)
+        XCTAssertEqual(pasted, 1)
+        editor.showPage(1, animated: true)
+        waitAMoment()
+        check("paste")
+        try note.insertPDF(pdf(width: 600, height: 300, pages: 2), at: note.pageCount)
+        editor.showPage(note.pageCount - 2, animated: true)
+        waitAMoment()
+        check("pictures / file")
+        editor.showPage(note.pageCount - 1)
+        editor.setPullArmed(true)
+        editor.addPageFromPull()
+        waitAMoment()
+        check("pull at the end")
+    }
+
+    private func editor(pages: Int) throws -> (InkNoteViewController, NoteDocument) {
+        let note = try library.open(try library.createBlank(title: "位置", pages: pages))
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        editor.settleForTesting()
+        return (editor, note)
+    }
+
+    func testZoomedOutAddingPagesKeepsTheZoomAndThePagesCentred() throws {
+        let (editor, note) = try editor(pages: 4)
+        let zoom = (editor.minimumZoomForTesting + 1) / 2
+        XCTAssertLessThan(zoom, 1)
+        editor.setZoomForTesting(zoom)
+        editor.showPage(1)
+        let width = editor.scrollBoundsForTesting.width
+        XCTAssertEqual(editor.contentFrameForTesting.midX, width / 2, accuracy: 0.5)
+        try addPagesEveryWay(editor, note) { way in
+            XCTAssertEqual(editor.zoomScaleNowForTesting, zoom, accuracy: 0.0001, "\(way): the zoom stays")
+            XCTAssertEqual(editor.contentFrameForTesting.midX, width / 2, accuracy: 0.5, "\(way): the pages stay in the middle")
+            XCTAssertEqual(editor.contentOffsetForTesting.x, 0, accuracy: 0.001, "\(way): no sideways scroll")
+        }
+        library.close(note)
+    }
+
+    func testZoomedInAddingPagesKeepsTheZoomAndTheSidewaysPlace() throws {
+        let (editor, note) = try editor(pages: 4)
+        editor.zoomForTesting(2)
+        editor.showPage(1)
+        let x = editor.contentOffsetForTesting.x
+        XCTAssertGreaterThan(x, 100, "scrolled sideways")
+        try addPagesEveryWay(editor, note) { way in
+            XCTAssertEqual(editor.zoomScaleNowForTesting, 2, accuracy: 0.01, "\(way): the zoom stays")
+            XCTAssertEqual(editor.contentOffsetForTesting.x, x, accuracy: 1, "\(way): the sideways place stays")
+        }
+        library.close(note)
+    }
+
+    func testAtFitWidthAddedPagesScrollOnlyDownToTheNewPage() throws {
+        let (editor, note) = try editor(pages: 3)
+        editor.insertPage(TemplateLibrary.builtIn[0], at: 2)
+        waitAMoment()
+        XCTAssertEqual(editor.contentOffsetForTesting.x, 0)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.pageFramesForTesting[2].minY, accuracy: 1, "the new page at the top")
+        library.close(note)
+    }
+
+    // MARK: - Copied pages are kept 24 hours
+
+    func testCopiedPagesGoAfter24HoursEvenIfTheAppWasClosed() throws {
+        let suite = "AddPageTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = root.appendingPathComponent("clip")
+        let copiedAt = Date(timeIntervalSince1970: 2_000_000_000)
+        let clipboard = PageClipboard(folder: folder, defaults: defaults)
+        clipboard.now = { copiedAt }
+
+        let note = try library.open(try library.createBlank(title: "コピー元", pages: 2))
+        let copied = expectation(description: "copied")
+        clipboard.copy(note.clipSource([0])) { error in
+            XCTAssertNil(error)
+            copied.fulfill()
+        }
+        wait(for: [copied], timeout: 10)
+        XCTAssertEqual(clipboard.count, 1)
+
+        // The app closed and opened again 23 hours later: still there, and it pastes.
+        let later = PageClipboard(folder: folder, defaults: defaults)
+        later.now = { copiedAt.addingTimeInterval(23 * 3600) }
+        XCTAssertEqual(later.count, 1)
+        XCTAssertEqual(AddPageViewController.listItems(pasteShown: later.count > 0).count, 4)
+        let read = expectation(description: "read")
+        later.read(known: []) { result in
+            if case .failure = result { XCTFail("not read before 24 hours") }
+            read.fulfill()
+        }
+        wait(for: [read], timeout: 10)
+
+        // Opened again 24 hours after copying: gone, folder and all; nothing to paste.
+        let dayLater = PageClipboard(folder: folder, defaults: defaults)
+        dayLater.now = { copiedAt.addingTimeInterval(24 * 3600) }
+        dayLater.removeIfExpired()
+        dayLater.waitForWork()
+        XCTAssertEqual(dayLater.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(AddPageViewController.listItems(pasteShown: dayLater.count > 0).count, 3)
+        let gone = expectation(description: "gone")
+        dayLater.read(known: []) { result in
+            if case .success = result { XCTFail("read after 24 hours") }
+            gone.fulfill()
+        }
+        wait(for: [gone], timeout: 10)
+
+        // While the app stays open, the same.
+        clipboard.now = { copiedAt.addingTimeInterval(25 * 3600) }
+        XCTAssertEqual(clipboard.count, 0)
+        library.close(note)
+    }
 }
