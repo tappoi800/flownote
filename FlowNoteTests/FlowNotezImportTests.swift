@@ -213,6 +213,18 @@ final class FlowNotezImportTests: XCTestCase {
 
     // MARK: - Pages added to a note ("読み込む" in add page)
 
+    private func assertScaled(_ got: [PageStroke], _ original: [PageStroke], _ scale: Float, _ what: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(got.count, original.count, what, file: file, line: line)
+        for (g, o) in zip(got, original) {
+            XCTAssertEqual(g.style, o.style, what, file: file, line: line)
+            XCTAssertEqual(g.c, o.c, what, file: file, line: line)
+            XCTAssertEqual(g.w, o.w * scale, accuracy: 0.01, what, file: file, line: line)
+            XCTAssertEqual(g.p.count, o.p.count, what, file: file, line: line)
+            for (a, b) in zip(g.p, o.p) { XCTAssertEqual(a, b * scale, accuracy: 0.01, what, file: file, line: line) }
+        }
+    }
+
     func testAddingPagesFromAFlownotezPutsEveryPageAtThePlaceChosen() throws {
         let (source, _, file) = try makeArchive()
         let ghost = NoteFormat.pageInkFile(page: source.toc.pages[0].id, revision: 1, device: "deadbeef")
@@ -228,7 +240,9 @@ final class FlowNotezImportTests: XCTestCase {
         XCTAssertEqual(target.paste(clip, pdfs: pdfs, at: 1), 3)
         XCTAssertEqual(target.pageCount, 5)
         XCTAssertEqual(target.ink(0), strokes(20))
-        for i in 0..<3 { XCTAssertEqual(target.ink(1 + i), source.ink(i), "page \(i + 1) at \(2 + i)") }
+        // Ink units follow each note's width (1000 = its unit width): the pasted ink is scaled.
+        let scale = Float(source.toc.unitWidth / target.toc.unitWidth)
+        for i in 0..<3 { assertScaled(target.ink(1 + i), source.ink(i), scale, "page \(i + 1) at \(2 + i)") }
         XCTAssertEqual(target.ink(4), strokes(21))
         XCTAssertEqual(target.toc.pages[1].background.kind, .pdf)
         XCTAssertEqual(target.toc.pages[2].background.kind, .template)
