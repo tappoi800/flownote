@@ -50,7 +50,7 @@ final class AddPageViewController: UIViewController {
     /// The templates shown after the page's own paper.
     private let recent: [TemplateLibrary.Item]
 
-    var chosenPosition: AddPagePosition { AddPagePosition(rawValue: position.selected) ?? .after }
+    var chosenPosition: AddPagePosition { AddPagePosition(rawValue: position.chosen) ?? .after }
 
     init(host: AddPageHost) {
         self.host = host
@@ -179,13 +179,13 @@ final class AddPageViewController: UIViewController {
 /// Before / after / last page: a grey pill with the chosen part in white (Goodnotes' look:
 /// track 229, the white pill 2 in).
 final class PositionSwitch: UIControl {
-    private(set) var selected: Int
+    private(set) var chosen: Int
     private let knob = UIView()
     private var labels: [UILabel] = []
     static let track = UIColor(white: 229 / 255, alpha: 1)
 
     init(titles: [String], selected: Int) {
-        self.selected = selected
+        self.chosen = selected
         super.init(frame: .zero)
         backgroundColor = Self.track
         knob.backgroundColor = .white
@@ -213,8 +213,8 @@ final class PositionSwitch: UIControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func select(_ index: Int, animated: Bool) {
-        guard labels.indices.contains(index), index != selected else { return }
-        selected = index
+        guard labels.indices.contains(index), index != chosen else { return }
+        chosen = index
         UIView.animate(withDuration: animated ? 0.25 : 0, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) {
             self.layoutKnob()
         }
@@ -228,7 +228,7 @@ final class PositionSwitch: UIControl {
 
     private func layoutKnob() {
         let part = bounds.width / CGFloat(max(labels.count, 1))
-        knob.frame = CGRect(x: CGFloat(selected) * part + 2, y: 2, width: part - 4, height: bounds.height - 4)
+        knob.frame = CGRect(x: CGFloat(chosen) * part + 2, y: 2, width: part - 4, height: bounds.height - 4)
         knob.layer.cornerRadius = knob.bounds.height / 2
     }
 
