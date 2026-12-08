@@ -76,8 +76,12 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      # The build number goes on from the old repository's last TestFlight build (70): the
+      # repository was made again on 2026-12-08 and its run numbers started from 1.
       - name: Archive (unsigned)
         run: |
+          BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 70))
+          echo "Build number: $BUILD_NUMBER"
           xcodebuild archive -project FlowNote.xcodeproj \
                      -scheme FlowNote \
                      -sdk iphoneos \
@@ -85,7 +89,7 @@ jobs:
                      -configuration Release \
                      -archivePath build/app.xcarchive \
                      -derivedDataPath build/DerivedData \
-                     CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+                     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
                      CODE_SIGNING_ALLOWED=NO
 
       # The unsigned app has no entitlements, and the export keeps only those the app already
