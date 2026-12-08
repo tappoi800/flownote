@@ -9,7 +9,7 @@ final class PageGridCell: UICollectionViewCell {
     private let frameLayer = CAShapeLayer()
     let number = UILabel()
     let chevron = UIButton(type: .custom)
-    private let chevronMark = CAShapeLayer()
+    private let chevronMark = UIImageView()
     let check = PageCheckCircle()
     let restore = UIButton(type: .system)
     /// The page this cell shows (pictures arriving late are dropped if it changed).
@@ -41,13 +41,13 @@ final class PageGridCell: UICollectionViewCell {
         number.font = Self.numberFont
         number.textColor = .black
         contentView.addSubview(number)
-        chevronMark.path = Self.chevronPath
-        chevronMark.strokeColor = UIColor.black.cgColor
-        chevronMark.fillColor = nil
-        chevronMark.lineWidth = 1.7
-        chevronMark.lineCap = .round
-        chevronMark.lineJoin = .round
-        chevron.layer.addSublayer(chevronMark)
+        // The theme's chevron (drawn on the whole button), else an SF Symbol.
+        chevronMark.image = Theme.shared.icon("chevron-page", size: Self.chevronSize)
+        chevronMark.tintColor = .black
+        chevronMark.contentMode = .center
+        chevronMark.isUserInteractionEnabled = false
+        chevronMark.frame = CGRect(origin: .zero, size: Self.chevronSize)
+        chevron.addSubview(chevronMark)
         chevron.accessibilityLabel = "ページのメニュー"
         contentView.addSubview(chevron)
         contentView.addSubview(check)
@@ -71,14 +71,6 @@ final class PageGridCell: UICollectionViewCell {
     static let numberBaseline: CGFloat = 21
     static let chevronCentre = CGPoint(x: -7, y: 17.5)
     static let chevronSize = CGSize(width: 28, height: 30)
-    static let chevronPath: CGPath = {
-        let path = UIBezierPath()
-        let c = CGPoint(x: chevronSize.width / 2, y: chevronSize.height / 2)
-        path.move(to: CGPoint(x: c.x - 3.9, y: c.y - 2))
-        path.addLine(to: CGPoint(x: c.x, y: c.y + 2))
-        path.addLine(to: CGPoint(x: c.x + 3.9, y: c.y - 2))
-        return path.cgPath
-    }()
 
     /// The box's height for a cell this wide.
     static func boxHeight(width: CGFloat) -> CGFloat {

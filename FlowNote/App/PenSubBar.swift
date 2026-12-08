@@ -44,8 +44,9 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     var onFullWidthChange: (() -> Void)?
 
     private let penType = UIButton(type: .custom)
-    private let inkIcon = UIImageView(image: UIImage(named: "chrome-pentype-ink")?.withRenderingMode(.alwaysTemplate))
-    private let fixedIcon = UIImageView(image: UIImage(named: "chrome-pentype")?.withRenderingMode(.alwaysOriginal))
+    /// The pen type's icon: the theme's layers (in the pen's colour / their own colours), or an
+    /// SF Symbol in the pen's colour.
+    private var penLayers: [(view: UIImageView, render: Theme.Render)] = []
     private let penChevron = UIImageView(image: ChromeStyle.barChevron)
     private let options = UIButton(type: .system)
     private let line = UIView()
@@ -94,10 +95,10 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         penType.layer.cornerCurve = .continuous
         penType.accessibilityLabel = "ペンの種類"
         penType.accessibilityIdentifier = "penType"
-        for v in [inkIcon, fixedIcon, penChevron] as [UIView] {
-            v.isUserInteractionEnabled = false
-            penType.addSubview(v)
-        }
+        penChevron.isUserInteractionEnabled = false
+        penType.addSubview(penChevron)
+        buildPenIcon()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
         penChevron.tintColor = UIColor(red: 103 / 255, green: 124 / 255, blue: 130 / 255, alpha: 1)
         penType.addAction(UIAction { [weak self] _ in self?.openPlaceholder("ペンの種類（準備中）", from: self?.penType) }, for: .touchUpInside)
 
@@ -162,12 +163,38 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
     @objc private func settingsChanged() { reload(animated: window != nil) }
 
     /// Shows the settings (the widths, their styles, the colours and which are selected).
+    private func buildPenIcon() {
+        penLayers.forEach { $0.view.removeFromSuperview() }
+        penLayers = Theme.shared.layers("pen-type", size: CGSize(width: 24, height: 24)).map { layer in
+            let view = UIImageView(image: layer.image)
+            view.contentMode = .center
+            view.isUserInteractionEnabled = false
+            penType.insertSubview(view, belowSubview: penChevron)
+            return (view, layer.render)
+        }
+        tintPenIcon()
+        setNeedsLayout()
+    }
+
+    private func tintPenIcon() {
+        for layer in penLayers {
+            layer.view.tintColor = layer.render == .accent ? settings.color.uiColor : UIColor(white: 0.2, alpha: 1)
+        }
+    }
+
+    /// A theme was read in or taken away: the pen type's icon and the chevrons again.
+    @objc private func themeChanged() {
+        buildPenIcon()
+        penChevron.image = ChromeStyle.barChevron
+        options.setImage(ChromeStyle.barChevron, for: .normal)
+    }
+
     private func reload(animated: Bool) {
         for (i, button) in widthButtons.enumerated() {
             button.configure(slot: settings.slots[i], selected: i == settings.selectedSlot)
         }
         stack.selectedIndex = settings.selectedSlot
-        inkIcon.tintColor = settings.color.uiColor
+        tintPenIcon()
         if dots.count != settings.colors.count {
             // A colour added or deleted: the dots are made again.
             dots.forEach { $0.removeFromSuperview() }
@@ -267,8 +294,9 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         let pitch = M.pitch
         penType.frame = CGRect(x: 0, y: cy - M.penType.height / 2, width: M.penType.width, height: M.penType.height)
         // The icon is 24 x 24; its pen's centre is at (11.9, 12) in it.
-        inkIcon.frame = CGRect(x: M.iconCentre - 11.9, y: (M.penType.height - 24) / 2, width: 24, height: 24)
-        fixedIcon.frame = inkIcon.frame
+        for layer in penLayers {
+            layer.view.frame = CGRect(x: M.iconCentre - 11.9, y: (M.penType.height - 24) / 2, width: 24, height: 24)
+        }
         penChevron.sizeToFit()
         penChevron.center = CGPoint(x: M.chevronCentre, y: M.penType.height / 2 + 1)
         options.frame = CGRect(x: M.optionsCentre - M.options / 2, y: cy - M.options / 2, width: M.options, height: M.options)
@@ -546,6 +574,13 @@ final class ColorPickerBubble: UIViewController {
 /// still grows all the way first; held, it stays large. The colour is chosen when the finger
 /// lifts. The colour no longer selected loses its ring a moment later (0.04 s, in 0.16 s).
 final class ColorDotView: UIControl {
+    /// A theme was read in or taken away: the chevron again.
+    @objc private func themeChanged() {
+        chevron.image = ChromeStyle.dotChevron
+        chevron.sizeToFit()
+        setNeedsLayout()
+    }
+
     static let peak = (ring: CGFloat(40), dot: CGFloat(28))
     static let selected = (ring: CGFloat(30), dot: CGFloat(20))
     static let plain = (ring: CGFloat(20), dot: CGFloat(20))
@@ -589,6 +624,7 @@ final class ColorDotView: UIControl {
         chevron.isUserInteractionEnabled = false
         chevron.isHidden = true
         addSubview(chevron)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
         apply(Self.plain)
     }
 

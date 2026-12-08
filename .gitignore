@@ -13,3 +13,10 @@ __pycache__/
 .env
 # Reference notes from other apps (personal data): never commit
 *.goodnotes
+# Icon themes (MODs) and icon work live outside the repo: never commit
+FlowNote-icons/
+theme-private/
+tools/chrome-icons/
+tools/export-icons/
+FlowNote-theme.zip
+*.flownote-theme.zip
