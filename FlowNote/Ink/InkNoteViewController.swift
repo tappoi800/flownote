@@ -1445,12 +1445,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         layoutGeneration += 1
         convertedPages.removeAll()
         renderer.setLayout(newLayout, pageMap: pageMap)
-        // A taller (or shorter) column; the zoom and the spot on screen stay.
+        // A taller (or shorter) column; the zoom and the spot on screen stay. Zoomed out, the
+        // pages stay in the middle (`centerContent`), not at the left edge.
         let zoom = scrollView.zoomScale
         let offset = scrollView.contentOffset
         contentView.bounds = CGRect(origin: .zero, size: newLayout.contentSize)
         contentView.center = CGPoint(x: newLayout.contentSize.width * zoom / 2, y: newLayout.contentSize.height * zoom / 2)
         scrollView.contentSize = CGSize(width: newLayout.contentSize.width * zoom, height: newLayout.contentSize.height * zoom)
+        centerContent()
         scrollView.contentOffset = snapped(offset)
         renderer.setNeedsRender()
         updateLoadedPages()
