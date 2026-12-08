@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 protocol LibraryViewControllerDelegate: AnyObject {
     func library(_ library: LibraryViewController, open url: URL, newTab: Bool)
@@ -48,7 +49,37 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let goodnotes = urls.filter { $0.pathExtension.lowercased() == "goodnotes" }
         GoodnotesImporter.shared.importFiles(goodnotes)
-        for url in urls where url.pathExtension.lowercased() != "goodnotes" { delegate?.library(self, importPDFAsNewNote: url) }
+        let notes = urls.filter { $0.pathExtension.lowercased() == NoteFormat.archiveExtension }
+        importNotes(notes, failures: [])
+        for url in urls where url.pathExtension.lowercased() == "pdf" { delegate?.library(self, importPDFAsNewNote: url) }
+    }
+
+    /// FlowNote notes (`.flownotez`, several at once): each becomes a new note in the library
+    /// (named as the note inside, a number after it when the name is taken), one after another.
+    private func importNotes(_ urls: [URL], failures: [String]) {
+        guard let url = urls.first else {
+            if !failures.isEmpty { alert("読み込めませんでした", failures.joined(separator: "\n")) }
+            return
+        }
+        NoteLibrary.shared.importFile(url) { [weak self] result in
+            var failures = failures
+            if case .failure(let error) = result {
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+            self?.reload()
+            self?.importNotes(Array(urls.dropFirst()), failures: failures)
+        }
+    }
+
+    /// The `.flownotez` file type (declared by the app).
+    static let archiveType = UTType(NoteFormat.archiveTypeIdentifier)
+        ?? UTType(filenameExtension: NoteFormat.archiveExtension) ?? .data
+
+    private func pickNotes() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        present(picker, animated: true)
     }
 
     /// Goodnotes notes (several at once): copied in by the picker, then imported in the background.
@@ -82,6 +113,7 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
             UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
             UIBarButtonItem(title: "PDFを取り込む", primaryAction: UIAction { [weak self] _ in self?.pickPDF() }),
             UIBarButtonItem(title: "Goodnotesから取り込む", primaryAction: UIAction { [weak self] _ in self?.pickGoodnotes() }),
+            UIBarButtonItem(title: "FlowNoteを読み込む", primaryAction: UIAction { [weak self] _ in self?.pickNotes() }),
             UIBarButtonItem(title: "テンプレート", primaryAction: UIAction { [weak self] _ in
                 self?.navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
             }),

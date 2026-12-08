@@ -228,9 +228,9 @@ final class AddPageFlow: NSObject, PHPickerViewControllerDelegate, UIDocumentPic
                                           into: package, device: device)
             return try PageClip.read(package: package)
         case NoteFormat.archiveExtension:
-            let files = try Zip.extract(Data(contentsOf: url), to: temporary)
-            guard let top = files.first?.split(separator: "/").first.map(String.init) else { throw NoteFileError.notANote }
-            return try PageClip.read(package: temporary.appendingPathComponent(top))
+            // Checked and tidied as for a new note (missing earlier versions do not stop it).
+            let unpacked = try NoteArchiveImport.unpack(Data(contentsOf: url), into: temporary)
+            return try PageClip.read(package: unpacked.package)
         default:
             return try PageClip.read(package: url)
         }
