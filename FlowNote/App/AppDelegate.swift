@@ -6,7 +6,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        true
+        // Pages copied 24 hours ago or more are thrown away (also checked whenever they are
+        // looked at, and when the app comes back).
+        PageClipboard.shared.removeIfExpired()
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            PageClipboard.shared.removeIfExpired()
+        }
+        return true
     }
 
     func application(
