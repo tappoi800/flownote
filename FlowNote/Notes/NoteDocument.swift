@@ -611,12 +611,6 @@ final class NoteDocument: NSObject {
         }
     }
 
-    /// A new page like page `index` (same size) with the template `template`, ready to insert.
-    func preparePage(template: NoteTemplate, like index: Int) -> NotePage {
-        let model = toc.pages[min(max(index, 0), toc.pages.count - 1)]
-        return NotePage(id: UUID(), width: model.width, height: model.height, background: .template(adopt(template)), ink: nil)
-    }
-
     /// A new page with the template `template` and the given size.
     func insertPage(template: NoteTemplate, size: CGSize, at index: Int) {
         let id = adopt(template)

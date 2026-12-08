@@ -30,9 +30,9 @@ enum ChromeStyle {
     /// Sub bar (245) and the line under it (210).
     static let subBar = UIColor(white: 245 / 255, alpha: 1)
     static let subBarLine = UIColor(white: 210 / 255, alpha: 1)
-    /// Undo / redo: their box (226) and marks (150).
-    static let historyBox = UIColor(white: 226 / 255, alpha: 1)
+    /// Undo / redo marks: black when they can be pressed, pale grey (150) when not.
     static let historyMark = UIColor(white: 150 / 255, alpha: 1)
+    static let historyMarkEnabled = UIColor.black
     /// The pen kind button #A9DAE5, the round options button (224), the width marks (74) and
     /// the selected width's box (217), the ring around the selected colour #D8D8D9.
     static let penKind = UIColor(red: 169 / 255, green: 218 / 255, blue: 229 / 255, alpha: 1)
@@ -712,7 +712,7 @@ final class SubBarView: UIView {
     private let scroll = UIScrollView()
     /// The options shown (a new view each time the tool changes; the old one leaves).
     private(set) var content: UIView?
-    /// Undo and redo's box: 88 wide, 44 with undo only; 8 from the left, 12 before the options.
+    /// Undo and redo's place (nothing drawn): 88 wide, 44 with undo only; 8 from the left, 12 before the options.
     static let boxWidth: CGFloat = 88
     static let gap: CGFloat = 12
 
@@ -722,15 +722,12 @@ final class SubBarView: UIView {
         super.init(frame: .zero)
         backgroundColor = ChromeStyle.subBar
         line.backgroundColor = ChromeStyle.subBarLine
-        // Undo and redo in their rounded box, as Goodnotes.
-        box.backgroundColor = ChromeStyle.historyBox
-        box.layer.cornerRadius = 10
-        box.layer.cornerCurve = .continuous
+        // Undo and redo, the marks only (no box drawn behind them; `box` only places them).
         let symbol = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
         undo.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbol), for: .normal)
         redo.setImage(UIImage(systemName: "arrow.uturn.forward", withConfiguration: symbol), for: .normal)
         for b in [undo, redo] {
-            b.tintColor = ChromeStyle.historyMark
+            b.tintColor = b.isEnabled ? ChromeStyle.historyMarkEnabled : ChromeStyle.historyMark
             // Placed here by frame (the old floating bar's width constraints do not apply).
             b.removeFromSuperview()
             b.translatesAutoresizingMaskIntoConstraints = true

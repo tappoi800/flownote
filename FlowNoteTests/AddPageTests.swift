@@ -229,6 +229,68 @@ final class AddPageTests: XCTestCase {
         library.close(note)
     }
 
+    // MARK: - Pulling past the last page adds its paper, as "現在のテンプレート"
+
+    /// Pulls past the last page (which has ink) and checks one page went in at the end with the
+    /// same paper and size and no ink, the same page "現在のテンプレート" would add.
+    private func checkPullAddsThePaperOnly(_ note: NoteDocument, _ kind: String, file: StaticString = #filePath, line: UInt = #line) {
+        let editor = InkNoteViewController(note: note)
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        editor.settleForTesting()
+        let last = note.pageCount - 1
+        note.apply([last: strokes(5)], origin: nil)
+        let model = note.toc.pages[last]
+        let expected = note.paperCopy(of: last)
+        editor.showPage(last)
+        editor.setPullArmed(true)
+        editor.addPageFromPull()
+
+        XCTAssertEqual(note.pageCount, last + 2, "\(kind): one page added", file: file, line: line)
+        let added = note.toc.pages[last + 1]
+        XCTAssertNotEqual(added.id, model.id, "\(kind): a new page", file: file, line: line)
+        XCTAssertEqual(added.background, model.background, "\(kind): the same paper", file: file, line: line)
+        XCTAssertEqual(added.background, expected.background, "\(kind): as 現在のテンプレート", file: file, line: line)
+        XCTAssertEqual(added.width, model.width, "\(kind): the same width", file: file, line: line)
+        XCTAssertEqual(added.height, model.height, "\(kind): the same height", file: file, line: line)
+        XCTAssertNil(added.overlay, "\(kind): nothing pasted over it", file: file, line: line)
+        XCTAssertTrue(note.ink(last + 1).isEmpty, "\(kind): no ink", file: file, line: line)
+        XCTAssertEqual(note.ink(last).count, 2, "\(kind): the last page keeps its ink", file: file, line: line)
+        waitAMoment()
+        library.close(note)
+    }
+
+    func testPullingPastARuledLastPageAddsARuledPageWithoutInk() throws {
+        let note = try library.open(try library.createBlank(title: "罫線", pages: 1))
+        // Sideways, to see the size and direction are the last page's.
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(TemplateLibrary.builtIn[1]),
+                        size: CGSize(width: 842, height: 595), at: 1)
+        let ruled = note.toc.pages[1].background
+        XCTAssertEqual(ruled.kind, .template)
+        XCTAssertEqual(note.toc.template(ruled.template)?.paper, TemplateLibrary.builtIn[1].paper)
+        checkPullAddsThePaperOnly(note, "ruled")
+    }
+
+    func testPullingPastAPDFLastPageAddsThatPDFPageWithoutInk() throws {
+        let note = try library.open(try library.create(title: "PDF", pdf: pdf(width: 500, height: 700, pages: 2)))
+        XCTAssertEqual(note.toc.pages[1].background.kind, .pdf)
+        checkPullAddsThePaperOnly(note, "PDF page")
+        XCTAssertEqual(note.toc.pages[2].background.page, 1, "the last PDF page again")
+    }
+
+    func testPullingPastAUserTemplateLastPageAddsThatTemplateWithoutInk() throws {
+        let loaded = expectation(description: "loaded")
+        let templates = TemplateLibrary(root: root.appendingPathComponent("Templates")) { loaded.fulfill() }
+        wait(for: [loaded], timeout: 10)
+        let item = try templates.importPDF(pdf(width: 595, height: 842), name: "自分の")
+        let note = try library.open(try library.createBlank(title: "自分の", pages: 1))
+        note.insertPage(template: templates.noteTemplate(item), size: templates.pageSize(of: item, current: .zero), at: 1)
+        let mine = try XCTUnwrap(note.toc.template(note.toc.pages[1].background.template))
+        XCTAssertTrue(mine.isPDF)
+        XCTAssertEqual(mine.source, item.id)
+        checkPullAddsThePaperOnly(note, "user template")
+    }
+
     // MARK: - Copied pages are kept 24 hours
 
     func testCopiedPagesGoAfter24HoursEvenIfTheAppWasClosed() throws {

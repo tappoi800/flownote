@@ -80,11 +80,17 @@ extension NoteDocument {
     /// it. Returns where it went.
     @discardableResult
     func insertPaperCopy(of index: Int, at target: Int) -> Int {
-        let model = toc.pages[min(max(index, 0), toc.pages.count - 1)]
-        let page = NotePage(id: UUID(), width: model.width, height: model.height, background: model.background, ink: nil)
+        let page = paperCopy(of: index)
         let at = min(max(target, 0), toc.pages.count)
         insertPages([page], at: at)
         return at
+    }
+
+    /// The page "現在のテンプレート" and pulling past the last page both add: page `index`'s
+    /// paper only, at its size, not yet in the note.
+    func paperCopy(of index: Int) -> NotePage {
+        let model = toc.pages[min(max(index, 0), toc.pages.count - 1)]
+        return NotePage(id: UUID(), width: model.width, height: model.height, background: model.background, ink: nil)
     }
 
     /// The size page `index` is shown at (points).
