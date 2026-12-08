@@ -312,7 +312,7 @@ extension RootViewController {
                             contentWindow = (now + 0.02, now + 0.28)
                             editor.onInsertScrollStart = nil
                         }
-                        editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
+                        editor.insertPage(TemplateLibrary.builtIn[1], at: editor.currentPageIndex + 1)
                     } else {
                         editor.setPullArmed(true)
                         editor.addPageFromPull()
@@ -720,7 +720,7 @@ extension RootViewController {
                             }.start()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
                                 FrameLog.shared.begin("ページ追加")
-                                editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)
+                                editor.insertPage(TemplateLibrary.builtIn[1], at: editor.currentPageIndex + 1)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                                     watching = false
                                     self.finishSearchTiming(editor, sha: sha, importSeconds: importSeconds,

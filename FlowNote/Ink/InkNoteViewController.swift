@@ -314,14 +314,28 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return TemplateLibrary.builtInPlain
     }
 
-    /// Inserts a page with the template `item` before (offset 0) or after (offset 1) the current page.
+    /// Inserts a page with the template `item` at `index` (a paper at the current page's size, a
+    /// PDF or picture template at its own; see `TemplateLibrary.pageSize`).
     /// The new page's tiles (ruled lines, PDF) are drawn first, for everything the scroll will
     /// pass over and stop on; only then does the smooth scroll start, so nothing appears late
     /// during the animation. (Stops waiting after 0.6 s whatever happens.)
-    func insertPage(_ item: TemplateLibrary.Item, offset: Int) {
+    func insertPage(_ item: TemplateLibrary.Item, at target: Int) {
         FrameLog.shared.begin("メニューからページを挿入")
-        let index = currentPageIndex + offset
-        note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: currentPageSize(), at: index)
+        let index = min(max(target, 0), note.pageCount)
+        let size = TemplateLibrary.shared.pageSize(of: item, current: currentPageSize())
+        note.insertPage(template: TemplateLibrary.shared.noteTemplate(item), size: size, at: index)
+        scrollToInserted(index)
+    }
+
+    /// "現在のテンプレート": a page with the current page's paper only, at `target`.
+    func insertPaperCopy(at target: Int) {
+        FrameLog.shared.begin("今のページの紙でページを挿入")
+        let index = note.insertPaperCopy(of: currentPageIndex, at: target)
+        scrollToInserted(index)
+    }
+
+    /// Goes to the page just put in at `index`, once its tiles are drawn (see `insertPage`).
+    func scrollToInserted(_ index: Int) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         let zoom = max(scrollView.zoomScale, 0.0001)
         let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
@@ -341,14 +355,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { start(false) }
     }
 
-    /// "ページをペースト": the copied pages go in before / after the current page, in their order.
-    func pastePages(offset: Int) {
+    /// "ページをペースト": the copied pages go in at `target`, in their order.
+    func pastePages(at target: Int) {
         flushEdits()
         PageClipboard.shared.read(known: note.attachmentHashes) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let copied):
-                let index = min(self.currentPageIndex + offset, self.note.pageCount)
+                let index = min(max(target, 0), self.note.pageCount)
                 guard self.note.paste(copied.clip, pdfs: copied.pdfs, at: index) > 0 else { return }
                 self.showPage(index, animated: true)
             case .failure:
@@ -362,39 +376,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Tests: called when the scroll to an inserted page starts (true: its tiles were ready).
     var onInsertScrollStart: ((Bool) -> Void)?
 
-    /// "ページ" menu: insert a page (choosing a template) before / after the current page,
-    /// insert a PDF, the page list.
-    private func makePageMenu() -> UIMenu {
-        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            guard let self else { return completion([]) }
-            func templates(_ offset: Int) -> [UIMenuElement] {
-                let items: [UIMenuElement] = TemplateLibrary.shared.items.map { item in
-                    UIAction(title: item.name) { [weak self] _ in self?.insertPage(item, offset: offset) }
-                }
-                // Copied pages (from this note or another one) first, when there are some.
-                let count = PageClipboard.shared.count
-                guard count > 0 else { return items }
-                let paste = UIAction(title: count > 1 ? "ページをペースト（\(count)）" : "ページをペースト",
-                                     image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
-                    self?.pastePages(offset: offset)
-                }
-                return [UIMenu(options: .displayInline, children: [paste])] + items
-            }
-            completion([
-                UIMenu(title: "前にページを挿入", image: UIImage(systemName: "arrow.up.doc"), children: templates(0)),
-                UIMenu(title: "後にページを挿入", image: UIImage(systemName: "arrow.down.doc"), children: templates(1)),
-                UIAction(title: "PDFを挿入…", image: UIImage(systemName: "doc.badge.plus")) { [weak self] _ in
-                    guard let self else { return }
-                    self.flushEdits()
-                    self.onInsertPDF?(self.currentPageIndex + 1)
-                },
-                UIAction(title: "ページ一覧", image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
-                    self?.flushEdits()
-                    self?.onShowPageList?()
-                },
-            ])
-        }])
-    }
     private let scrollView = UIScrollView()
     private let contentView = UIView()
     private lazy var renderer: NoteRenderer = {
@@ -432,7 +413,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - Goodnotes-like bars (iPad): tool bar and sub bar over the pages
 
     /// The tool bar and the sub bar (iPad); the iPhone keeps its small floating bar.
-    private let toolBarView = ToolBarView()
+    let toolBarView = ToolBarView()
     private var subBarView: SubBarView?
     private var usesChrome: Bool { !viewingOnly }
     /// The eraser's three sizes (page units), set from the sub bar. The pen's widths and
@@ -518,7 +499,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
-    private func chromeTapped(_ item: ChromeTool) {
+    func chromeTapped(_ item: ChromeTool) {
         switch item {
         case .pen: setTool(.pen)
         case .eraser: setTool(.eraser)
@@ -544,7 +525,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             case .export:
                 flushEdits()
                 onExport?()
-            default: break  // add page: its menu opens on the tap
+            case .addPage: showAddPagePanel()
+            default: break
             }
         }
     }
@@ -1099,11 +1081,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             b.addAction(UIAction { [weak self] _ in self?.selectPenColor(index) }, for: .touchUpInside)
             colorButtons.append(b)
         }
-        let pageButton = UIButton(type: .system)
-        pageButton.setTitle("ページ", for: .normal)
-        pageButton.menu = makePageMenu()
-        pageButton.showsMenuAsPrimaryAction = true
-        pageButton.accessibilityIdentifier = "pageMenu"
         let exportButton = UIButton(type: .system)
         exportButton.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
         exportButton.accessibilityLabel = "書き出し"
@@ -1119,7 +1096,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Goodnotes-like tool bar and sub bar (undo and redo in the sub bar).
         let toolbar = makePanel(viewingOnly ? [searchButton] : [], axis: .horizontal)
         toolbar.isHidden = !viewingOnly
-        _ = (pageButton, exportButton)
+        _ = exportButton
         if usesChrome {
             let subBar = SubBarView(undo: undoButton, redo: redoButton)
             subBarView = subBar
@@ -1130,6 +1107,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     if demo.hasPrefix("pen-") {
                         self?.runPenDemo(demo)
+                        return
+                    }
+                    if demo.hasPrefix("addpage") {
+                        self?.runAddPageDemo(demo)
                         return
                     }
                     if demo.hasPrefix("pages-") {
@@ -1192,12 +1173,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                         }
                     }
                 }
-            }
-            if let add = toolBarView.buttons[.addPage] as? MenuToolButton {
-                add.menu = makePageMenu()
-                add.showsMenuAsPrimaryAction = true
-                add.addAction(UIAction { [weak self] _ in self?.toolBarView.sideTool = .addPage }, for: .menuActionTriggered)
-                add.onMenuEnd = { [weak self] in self?.sideMenuClosed(.addPage) }
             }
             for bar in [toolBarView, subBar] as [UIView] {
                 bar.translatesAutoresizingMaskIntoConstraints = false

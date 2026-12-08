@@ -448,7 +448,7 @@ final class NoteDataTests: XCTestCase {
             ready = tilesReady
             started.fulfill()
         }
-        editor.insertPage(TemplateLibrary.builtIn[1], offset: 1)  // ruled: needs tiles
+        editor.insertPage(TemplateLibrary.builtIn[1], at: editor.currentPageIndex + 1)  // ruled: needs tiles
         wait(for: [started], timeout: 3)
         XCTAssertTrue(ready, "the ruled page's tiles were drawn before the scroll began")
         XCTAssertEqual(note.pageCount, 3)
