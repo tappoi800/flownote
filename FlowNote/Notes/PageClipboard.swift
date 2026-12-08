@@ -136,6 +136,14 @@ final class PageClipboard {
         }
     }
 
+    /// Nothing copied any more (CI: the add-page panel without "ページをペースト").
+    func clear() {
+        defaults.removeObject(forKey: countKey)
+        let folder = self.folder
+        queue.async { try? FileManager.default.removeItem(at: folder) }
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
     /// Tests: waits until copies and reads in progress have finished.
     func waitForWork() { queue.sync {} }
 }

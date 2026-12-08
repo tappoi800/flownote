@@ -69,6 +69,11 @@ final class TemplateLibrary {
 
     var plain: NoteTemplate { noteTemplate(Self.builtIn[0]) }
 
+    /// A user template's PDF (nil for a built-in paper, or until the collection has been read).
+    func pdfData(of item: Item) -> Data? { item.file.flatMap { pdfData[$0] } }
+
+    func item(_ id: UUID) -> Item? { items.first { $0.id == id } }
+
     /// Writes the list in the background (in order with the other writes).
     private func store() throws {
         let data = try JSONEncoder().encode(userItems)
