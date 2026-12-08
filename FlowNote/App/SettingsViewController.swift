@@ -1,8 +1,11 @@
 import UIKit
 
-/// Settings (prototype): the version, and — after tapping the version 5 times — a hidden
-/// developer section: the frame log switch and its export.
-final class SettingsViewController: UITableViewController {
+import UniformTypeIdentifiers
+
+/// Settings (prototype): the version; the theme (icons read in from a zip, or the standard
+/// ones); and — after tapping the version 5 times — a hidden developer section: the frame log
+/// switch and its export.
+final class SettingsViewController: UITableViewController, UIDocumentPickerDelegate {
     private var versionTaps = 0
     private var showDeveloper = UserDefaults.standard.bool(forKey: FrameLog.defaultsKey)
 
@@ -12,15 +15,31 @@ final class SettingsViewController: UITableViewController {
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 2 : 1 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 4 : 3 }
+    static let themeSection = 1
+    static let developerSection = 2
+
+    override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: return 4
+        case Self.themeSection: return 2
+        default: return 3
+        }
+    }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 1 ? "開発者向け" : nil
+        switch section {
+        case Self.themeSection: return "テーマ（アイコン）"
+        case Self.developerSection: return "開発者向け"
+        default: return nil
+        }
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 1 else { return nil }
+        if section == Self.themeSection {
+            return "アイコンのテーマ（SVGと theme.json を入れたzip）を読み込みます。読み込んだテーマはアプリの中に保存され、アプリを更新しても残ります。テーマにないアイコンは標準（SF Symbols）で表示します。"
+        }
+        guard section == Self.developerSection else { return nil }
         return "記録をオンにすると、ページ追加とスクロールのたびに、前0.5秒から後2秒までの1コマごとの時刻・長さ・止まった時間・処理と描画の時間・スクロール位置と、何が起きたかを記録します（ノートを開き直すと有効になります）。"
     }
 
@@ -49,6 +68,15 @@ final class SettingsViewController: UITableViewController {
                 NotificationCenter.default.post(name: .flowNotePageLayoutChanged, object: nil)
             }, for: .valueChanged)
             cell.accessoryView = toggle
+        } else if indexPath.section == Self.themeSection, indexPath.row == 0 {
+            content.text = "テーマを読み込む"
+            content.secondaryText = Theme.shared.name.map { "使用中：\($0)" } ?? "使用中：標準（SF Symbols）"
+            content.textProperties.color = .systemBlue
+            cell.accessibilityIdentifier = "theme.import"
+        } else if indexPath.section == Self.themeSection {
+            content.text = "標準に戻す"
+            content.textProperties.color = Theme.shared.isLoaded ? .systemRed : .secondaryLabel
+            cell.accessibilityIdentifier = "theme.reset"
         } else if indexPath.section == 0 {
             let info = Bundle.main.infoDictionary
             content.text = "バージョン"
@@ -82,7 +110,18 @@ final class SettingsViewController: UITableViewController {
             versionTaps += 1
             if versionTaps >= 5 {
                 showDeveloper = true
-                tableView.insertSections(IndexSet(integer: 1), with: .automatic)
+                tableView.insertSections(IndexSet(integer: Self.developerSection), with: .automatic)
+            }
+            return
+        }
+        if indexPath.section == Self.themeSection {
+            if indexPath.row == 0 {
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip], asCopy: true)
+                picker.delegate = self
+                present(picker, animated: true)
+            } else if Theme.shared.isLoaded {
+                Theme.shared.reset()
+                tableView.reloadSections(IndexSet(integer: Self.themeSection), with: .none)
             }
             return
         }
@@ -103,5 +142,26 @@ final class SettingsViewController: UITableViewController {
         default:
             break
         }
+    }
+
+    // MARK: Theme
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        let result = Result { () throws -> Theme.Report in
+            try Theme.shared.install(zip: Data(contentsOf: url))
+        }
+        tableView.reloadSections(IndexSet(integer: Self.themeSection), with: .none)
+        let alert: UIAlertController
+        switch result {
+        case .success(let report):
+            let skipped = report.skipped.isEmpty ? "" : "\n読めなかったアイコン（標準で表示）：\(report.skipped.joined(separator: "、"))"
+            alert = UIAlertController(title: "テーマを読み込みました",
+                                      message: "「\(report.name)」：\(report.icons)個のアイコン\(skipped)", preferredStyle: .alert)
+        case .failure(let error):
+            alert = UIAlertController(title: "テーマを読み込めませんでした", message: error.localizedDescription, preferredStyle: .alert)
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
     }
 }

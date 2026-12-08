@@ -56,7 +56,7 @@ final class ExportFormatBlock: UIControl {
         label.text = look.title
         label.font = .systemFont(ofSize: 17, weight: .semibold)
         mark.image = PagePanelStyle.icon(look.icon)
-        mark.contentMode = .scaleAspectFit
+        mark.contentMode = .center
         addSubview(label)
         addSubview(mark)
         accessibilityIdentifier = "export.\(["pdf", "image", "flownote"][format.rawValue])"

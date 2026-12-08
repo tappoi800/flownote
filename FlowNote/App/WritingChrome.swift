@@ -102,27 +102,10 @@ enum ChromeStyle {
     static let pitch: CGFloat = 44
     static let widthMarkLength: CGFloat = 17
 
-    /// A downward chevron (template image), measured on Goodnotes: the bars' chevrons are 20 x 12
-    /// px with anti-aliasing (10 x 6 pt): a centre line 7.5 wide and 3.75 high, the line 1.4 with
-    /// round ends. On a selected colour dot: 3.5 x 1.75, line 1.
-    static func chevron(width: CGFloat = 7.5, height: CGFloat = 3.75, line: CGFloat = 1.4) -> UIImage {
-        let size = CGSize(width: (width + line).rounded(.up), height: (height + line).rounded(.up))
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
-            let path = UIBezierPath()
-            let x0 = (size.width - width) / 2, y0 = (size.height - height) / 2
-            path.move(to: CGPoint(x: x0, y: y0))
-            path.addLine(to: CGPoint(x: x0 + width / 2, y: y0 + height))
-            path.addLine(to: CGPoint(x: x0 + width, y: y0))
-            path.lineWidth = line
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            UIColor.black.setStroke()
-            path.stroke()
-        }
-        return image.withRenderingMode(.alwaysTemplate)
-    }
-    static let barChevron = chevron()
-    static let dotChevron = chevron(width: 3.5, height: 1.75, line: 1)
+    /// The bars' small downward chevron, and the one on a selected colour dot (template images:
+    /// the theme's, else SF Symbols).
+    static var barChevron: UIImage { Theme.shared.icon("chevron-bar") ?? UIImage() }
+    static var dotChevron: UIImage { Theme.shared.icon("chevron-dot") ?? UIImage() }
     static let widthBox: CGFloat = 37
     /// The width marks' thickness: the pen's width (page units) times this (the tuning panel's
     /// slider; 1 at first).
@@ -149,15 +132,15 @@ enum ChromeStyle {
     /// Total height of the tool bar and the sub bar (the pages start under them).
     static var barsHeight: CGFloat { toolBarHeight + subBarHeight + 1 }
 
-    /// One of the drawn icons (Assets: ChromeIcons, 30 x 30 vector templates: any size, any colour).
+    /// A tab strip / tool bar icon (`chrome-<name>`: the theme's, else an SF Symbol; a template).
     static func icon(_ name: String) -> UIImage? {
-        UIImage(named: "chrome-\(name)")?.withRenderingMode(.alwaysTemplate)
+        Theme.shared.icon("chrome-\(name)")
     }
 
-    /// A selected middle tool's coloured icon (Assets: ChromeIcons, `chrome-<name>-selected`,
-    /// 30 x 30 vectors in their own colours), for the tools that have one.
+    /// A selected middle tool's coloured icon (`chrome-<name>-selected`, in its own colours): only
+    /// from a theme (without one, the selected tool's line icon is shown in blue).
     static func selectedIcon(_ name: String) -> UIImage? {
-        UIImage(named: "chrome-\(name)-selected")?.withRenderingMode(.alwaysOriginal)
+        Theme.shared.themed("chrome-\(name)-selected")
     }
 
     /// The tab's close mark (a template: any colour).
@@ -243,6 +226,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         backgroundColor = ChromeStyle.band
         directionalLayoutMargins = .zero  // the window controls' guide below then adds only them
         homeButton.setImage(ChromeStyle.icon("home"), for: .normal)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
         homeButton.tintColor = ChromeStyle.home
         homeButton.accessibilityLabel = "ライブラリ"
         homeButton.accessibilityIdentifier = "tab-library"
@@ -447,7 +431,7 @@ enum ChromeTool: String, CaseIterable {
         default: return .middle
         }
     }
-    /// The drawn icon's name (Assets: ChromeIcons).
+    /// The icon's name (theme id "chrome-<name>", else an SF Symbol).
     var icon: String {
         switch self {
         case .pageList: return "pagelist"
@@ -591,6 +575,32 @@ final class ToolBarView: UIView {
             }
         }
         updateSelection()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
+    }
+
+    /// A theme was read in or taken away: every icon again (the coloured ones come and go).
+    @objc private func themeChanged() {
+        for tool in ChromeTool.allCases {
+            buttons[tool]?.setImage(ChromeStyle.icon(tool.icon), for: .normal)
+            guard tool.group == .middle, let button = buttons[tool] else { continue }
+            let image = ChromeStyle.selectedIcon(tool.icon)
+            if let image, let coloured = colouredIcons[tool] {
+                coloured.image = image
+                coloured.sizeToFit()
+            } else if let image {
+                let coloured = UIImageView(image: image)
+                coloured.alpha = 0
+                coloured.isUserInteractionEnabled = false
+                button.superview?.insertSubview(coloured, aboveSubview: button)
+                coloured.center = button.center
+                colouredIcons[tool] = coloured
+            } else {
+                colouredIcons[tool]?.removeFromSuperview()
+                colouredIcons[tool] = nil
+            }
+        }
+        updateSelection()
+        setNeedsLayout()
     }
 
     @available(*, unavailable)
@@ -919,5 +929,12 @@ enum SubBarItems {
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action?() })
         button.isUserInteractionEnabled = action != nil
         return [button]
+    }
+}
+
+extension TabStripView {
+    /// A theme was read in or taken away: the home icon again.
+    @objc fileprivate func themeChanged() {
+        homeButton.setImage(ChromeStyle.icon("home"), for: .normal)
     }
 }

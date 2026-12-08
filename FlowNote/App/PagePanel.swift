@@ -26,14 +26,11 @@ enum PagePanelStyle {
     static let rowPitch: CGFloat = 264
     static let minBoxWidth: CGFloat = 114
 
+    /// A page list / menu / panel icon: the theme's (one colour, or its own colours), else the
+    /// SF Symbol for it (a name that is not one of ours is a system symbol).
     static func icon(_ name: String) -> UIImage? {
-        // The paste icon is black with white inside (the page in front of the clipboard): drawn
-        // in its own colours, on the white card.
-        // (A name that is not ours is a system symbol.)
-        (UIImage(named: name) ?? UIImage(systemName: name))?
-            .withRenderingMode(originalColours.contains(name) ? .alwaysOriginal : .alwaysTemplate)
+        Theme.shared.icon(name)
     }
-    static let originalColours: Set<String> = ["add-paste"]
 
     struct Grid {
         var count: Int
@@ -342,7 +339,7 @@ final class PageCheckCircle: UIView {
     private let tint = UIView()
     private let ring = CAShapeLayer()
     private let disc = CAShapeLayer()
-    private let check = CAShapeLayer()
+    private let check = UIImageView()
 
     var isChecked = false { didSet { update() } }
 
@@ -362,17 +359,12 @@ final class PageCheckCircle: UIView {
         disc.path = UIBezierPath(ovalIn: CGRect(x: 2, y: 2, width: 28, height: 28)).cgPath
         disc.fillColor = Self.blue.cgColor
         layer.addSublayer(disc)
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: 0, y: 0))
-        path.addLine(to: CGPoint(x: 0, y: 0))
-        path.addLine(to: CGPoint(x: 0, y: 0))
-        check.path = path.cgPath
-        check.strokeColor = UIColor.white.cgColor
-        check.fillColor = nil
-        check.lineWidth = 1.95
-        check.lineCap = .round
-        check.lineJoin = .round
-        layer.addSublayer(check)
+        // The check: the theme's (drawn on the whole 32 × 32 circle), else an SF Symbol.
+        check.frame = bounds
+        check.contentMode = .center
+        check.tintColor = .white
+        check.image = Theme.shared.icon("check-mark", size: bounds.size)
+        addSubview(check)
         ring.path = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 30, height: 30)).cgPath
         update()
     }
@@ -438,6 +430,7 @@ final class MenuCardView: UIView {
             row.accessibilityIdentifier = item.id ?? "pageMenu.\(item.icon)"
             let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
             icon.tintColor = color
+            icon.contentMode = .center  // a theme's 24 pt icon fills it; an SF Symbol keeps its size
             icon.frame = CGRect(x: Self.iconCentre - 12, y: (rowHeight - 1) / 2 - 12, width: 24, height: 24)
             icon.isUserInteractionEnabled = false
             row.addSubview(icon)

@@ -59,6 +59,9 @@ targets:
     platform: iOS
     sources:
       - path: FlowNoteTests
+      - path: samples/theme-sample
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: FlowNote
     settings:

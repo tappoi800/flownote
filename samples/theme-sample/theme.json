@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "name": "見本（SF Symbols）",
+  "icons": {
+    "chrome-home": { "symbol": "house.fill", "render": "fill" },
+    "chrome-search": { "symbol": "magnifyingglass", "render": "fill", "weight": "semibold" },
+    "chrome-more": { "symbol": "ellipsis", "render": "fill", "size": [28, 28], "scale": 1.2 },
+    "chrome-pen-selected": { "symbol": "pencil.tip.crop.circle.fill", "render": "original", "color": "#E0533D", "pointSize": 22 },
+    "chrome-eraser-selected": { "symbol": "eraser.fill", "render": "original", "color": "#45BFDA", "pointSize": 22 },
+    "pen-type": {
+      "size": [24, 24],
+      "layers": [
+        { "symbol": "circle.fill", "render": "accent", "pointSize": 10, "offset": [0, 6] },
+        { "symbol": "pencil", "render": "original", "color": "#333333", "pointSize": 18 }
+      ]
+    },
+    "page-trash": { "symbol": "trash.fill", "render": "fill", "pointSize": 16 },
+    "add-paste": { "symbol": "doc.on.clipboard.fill", "render": "original", "color": "#294C7F", "pointSize": 16 },
+    "export-pdf": { "symbol": "doc.fill", "render": "original", "color": "#C9302C", "pointSize": 21 }
+  },
+  "colors": {}
+}
