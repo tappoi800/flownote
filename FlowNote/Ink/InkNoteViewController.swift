@@ -1407,6 +1407,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func updateHistoryButtons() {
         undoButton.isEnabled = note.canUndo && !readingMode
         redoButton.isEnabled = note.canRedo && !readingMode
+        // Black when there is something to undo or redo; the pale grey as before when not.
+        for button in [undoButton, redoButton] {
+            button.tintColor = button.isEnabled ? ChromeStyle.historyMarkEnabled : ChromeStyle.historyMark
+        }
     }
 
     // MARK: - Note (pages in the scene, sync, changes from elsewhere)
