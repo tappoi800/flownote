@@ -458,10 +458,15 @@ final class NoteDocument: NSObject {
             widest: CGFloat(toc.pages.map(\.width).max() ?? 595), first: CGFloat(toc.pages.first?.width ?? 595),
             pages: indices.map { index in
                 let page = toc.pages[index]
-                return NoteExport.Page(size: CGSize(width: page.width, height: page.height), paper: paper(index),
-                                       pdf: pdfPage(index), fitPDF: fitsPDF(index), overlay: overlayPage(index), ink: cache[page.id],
-                                       inkFile: cache[page.id] == nil ? page.ink : nil)
-            })
+                var export = NoteExport.Page(size: CGSize(width: page.width, height: page.height), paper: paper(index),
+                                             pdf: pdfPage(index), fitPDF: fitsPDF(index), overlay: overlayPage(index),
+                                             ink: cache[page.id], inkFile: cache[page.id] == nil ? page.ink : nil)
+                // An imported PDF page: its links and bookmarks go into the export too.
+                if page.background.kind == .pdf, let source = pdfSource(index) {
+                    export.original = NoteExport.Original(file: source.url, data: source.data, page: source.page)
+                }
+                return export
+            }, policy: policy)
     }
 
     /// Drops cached ink of pages nobody shows (unsaved pages are kept until saved).

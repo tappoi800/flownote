@@ -213,8 +213,6 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     private let note: NoteDocument
     private let current: Int
     private let onSelect: (Int) -> Void
-    /// Exporting pages: the export screen is shown over this one.
-    var onExport: (([Int], UIViewController) -> Void)?
 
     private let header = UIView()
     private let selectButton = UIButton(type: .system)
@@ -222,7 +220,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     private let closeButton = UIButton(type: .system)
     private let selectAllButton = UIButton(type: .system)
     private let countLabel = UILabel()
-    private let doneButton = DoneCircleButton()
+    private let doneButton = GlassButton(.done)
     private let toolbar = UIView()
     private let toolbarLine = UIView()
     private var toolButtons: [UIButton] = []
@@ -278,6 +276,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         selectAllButton.addAction(UIAction { [weak self] _ in self?.selectAll() }, for: .touchUpInside)
         countLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         countLabel.textAlignment = .center
+        doneButton.accessibilityLabel = "選択を終える"
         doneButton.addAction(UIAction { [weak self] _ in self?.setSelecting(false) }, for: .touchUpInside)
         for part in [selectButton, titleLabel, closeButton, selectAllButton, countLabel, doneButton] as [UIView] { header.addSubview(part) }
         view.addSubview(header)
@@ -352,7 +351,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         selectAllButton.sizeToFit()
         selectAllButton.frame = CGRect(x: 16, y: 18.5, width: max(127.5, selectAllButton.bounds.width), height: 43.5)
         countLabel.frame = CGRect(x: 150, y: mid - 12, width: w - 300, height: 24)
-        doneButton.frame = CGRect(x: w - side - 24, y: 40 - 24, width: 48, height: 48)
+        doneButton.frame = CGRect(x: w - side - 22, y: mid - 22, width: 44, height: 44)
         // Selection mode: the buttons' icons 31 below the header, their names 25 under those,
         // a line 81 below the header (as Goodnotes).
         let toolHeight: CGFloat = selecting ? 81 : 0
@@ -451,7 +450,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     func exportPages(_ ids: [UUID]) {
         let indices = indices(ids)
         guard !indices.isEmpty else { return }
-        onExport?(indices, self)
+        present(ExportViewController(note: note, pages: indices), animated: true)
     }
 
     /// Asks first (the shared dialog); at least one page always stays in the note.
@@ -679,11 +678,18 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
             }
             // (Opening: everything slowed down 25 times above, so screenshots catch the menu
             // growing out of the chevron; the bubbles' motion is the app's own.)
-        case "pages-select":
+        case "pages-select", "pages-export":
             setSelecting(true)
             chosen = note.toc.pages.dropFirst().prefix(2).map(\.id)
             updateChosen()
             grid.reloadData()
+            if mode == "pages-export" {
+                // Selection mode's "書き出す": the export screen for the chosen pages.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self else { return }
+                    self.exportPages(self.chosen)
+                }
+            }
         case "pages-confirm":
             trashPages([note.toc.pages[min(1, note.pageCount - 1)].id])
         case "pages-trash":
@@ -704,7 +710,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
 final class PageTrashViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, NoteObserver {
     private let note: NoteDocument
     private let header = UIView()
-    private let backButton = UIButton(type: .system)
+    private let backButton = GlassButton(.back)
     private let titleLabel = UILabel()
     private let emptyButton = UIButton(type: .system)
     private let emptyLabel = UILabel()
@@ -727,10 +733,6 @@ final class PageTrashViewController: UIViewController, UICollectionViewDataSourc
         super.viewDidLoad()
         view.backgroundColor = PagePanelStyle.background
         note.addObserver(self)
-        backButton.setImage(UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)),
-                            for: .normal)
-        backButton.tintColor = .black
-        backButton.accessibilityLabel = "戻る"
         backButton.addAction(UIAction { [weak self] _ in self?.navigationController?.popViewController(animated: true) }, for: .touchUpInside)
         titleLabel.text = "ゴミ箱"
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)

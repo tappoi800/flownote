@@ -14,7 +14,7 @@ final class TemplateGalleryViewController: UIViewController, UICollectionViewDat
     private let header = UIView()
     private let importButton = UIButton(type: .system)
     private let titleLabel = UILabel()
-    private let closeButton = UIButton(type: .system)
+    private let closeButton = GlassButton(.close)
     private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private var pictures: [UUID: UIImage] = [:]
     private var pictureWidth: CGFloat = 0
@@ -50,10 +50,6 @@ final class TemplateGalleryViewController: UIViewController, UICollectionViewDat
         titleLabel.text = "テンプレート"
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         titleLabel.textAlignment = .center
-        closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
-                             for: .normal)
-        closeButton.tintColor = .black
-        closeButton.accessibilityLabel = "閉じる"
         closeButton.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
         for part in [importButton, titleLabel, closeButton] as [UIView] { header.addSubview(part) }
         view.addSubview(header)

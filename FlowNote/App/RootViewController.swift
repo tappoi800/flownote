@@ -366,74 +366,6 @@ final class RootViewController: UIViewController {
 
     // MARK: - Export
 
-    private func export(_ editor: InkNoteViewController) {
-        let sheet = ClosingAlertController(title: "書き出し", message: nil, preferredStyle: .actionSheet)
-        sheet.onClose = { [weak editor] in editor?.sideMenuClosed(.export) }
-        sheet.addAction(UIAlertAction(title: "PDF（ノート全体）", style: .default) { [weak self] _ in
-            self?.chooseWidth(editor, pages: nil)
-        })
-        sheet.addAction(UIAlertAction(title: "PDF（ページを選ぶ）", style: .default) { [weak self] _ in
-            let alert = UIAlertController(title: "書き出すページ", message: "例: 1-3, 5", preferredStyle: .alert)
-            alert.addTextField { $0.text = "\(editor.currentPageIndex + 1)" }
-            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-            alert.addAction(UIAlertAction(title: "次へ", style: .default) { [weak alert] _ in
-                let pages = Self.parsePages(alert?.textFields?.first?.text ?? "", count: editor.note.pageCount)
-                self?.chooseWidth(editor, pages: pages)
-            })
-            self?.present(alert, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "ノート（.flownotez）", style: .default) { [weak self] _ in
-            guard let self else { return }
-            self.showLoading(true)
-            NoteLibrary.shared.exportArchive(editor.note.url) { [weak self] result in
-                self?.showLoading(false)
-                switch result {
-                case .success(let file): self?.share(file, from: nil)
-                case .failure(let error): self?.showError(error)
-                }
-            }
-        })
-        sheet.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: 380, y: 60, width: 1, height: 1)
-        present(sheet, animated: true)
-    }
-
-    /// "Same size" is the default: every page the same width (A4, the widest page or the first page).
-    /// `presenter`: where the questions and the share sheet show (the page list, when it started there).
-    private func chooseWidth(_ editor: InkNoteViewController, pages: [Int]?, from presenter: UIViewController? = nil) {
-        let alert = UIAlertController(title: "ページの大きさ", message: "標準は「同じサイズ（A4幅）」です。", preferredStyle: .alert)
-        let choices: [(String, NoteExport.Width)] = [("同じサイズ（A4幅）", .a4), ("同じサイズ（いちばん広いページ）", .widest),
-                                                     ("同じサイズ（最初のページ）", .first), ("元のページサイズのまま", .original)]
-        for (title, width) in choices {
-            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                guard let self else { return }
-                editor.flushEdits()
-                self.showLoading(true)
-                let title = editor.note.title
-                NoteExport.pdf(editor.note, pages: pages, width: width) { data in
-                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
-                    let file = folder.appendingPathComponent("\(title).pdf")
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let written = Result {
-                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            try data.write(to: file)
-                        }
-                        DispatchQueue.main.async { [weak self] in
-                            self?.showLoading(false)
-                            switch written {
-                            case .success: self?.share(file, from: nil, presenter: presenter)
-                            case .failure(let error): self?.showError(error)
-                            }
-                        }
-                    }
-                }
-            })
-        }
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        (presenter ?? self).present(alert, animated: true)
-    }
-
     /// The share sheet (save to Files, AirDrop, other apps).
     func share(_ file: URL, from source: UIView?, presenter: UIViewController? = nil) {
         let host = presenter.flatMap { $0.viewIfLoaded?.window == nil ? nil : $0 } ?? self
@@ -489,10 +421,6 @@ final class RootViewController: UIViewController {
                 let list = PageListViewController(note: editor.note, current: editor.currentPageIndex) { [weak editor] page in
                     editor?.showPage(page)
                 }
-                list.onExport = { [weak self, weak editor] pages, from in
-                    guard let self, let editor else { return }
-                    self.chooseWidth(editor, pages: pages, from: from)
-                }
                 let nav = ClosingNavigationController(rootViewController: list)
                 nav.setNavigationBarHidden(true, animated: false)
                 nav.modalPresentationStyle = .custom
@@ -503,10 +431,6 @@ final class RootViewController: UIViewController {
             editor.onInsertPDF = { [weak self, weak editor] index in
                 guard let self, let editor else { return }
                 self.pickPDF(into: editor, at: index)
-            }
-            editor.onExport = { [weak self, weak editor] in
-                guard let self, let editor else { return }
-                self.export(editor)
             }
             editor.onSearch = { [weak self, weak editor] in
                 guard let self, let editor else { return }

@@ -242,6 +242,15 @@ jobs:
             assert_running "add page $mode"
             xcrun simctl io "$UDID" screenshot "shots/15-$mode.png"
           done
+          # Export: the tool bar's export menu, the export screen with each format chosen (its
+          # options), and the screen opened from selection mode (two pages chosen).
+          for mode in export-menu export-pdf export-image export-flownote pages-export; do
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
+            sleep 11
+            assert_running "export $mode"
+            xcrun simctl io "$UDID" screenshot "shots/16-$mode.png"
+          done
           # The pen's sub bar: dashed / dotted widths and added colours, the stroke settings, the
           # colour picker, and narrow (colours scrolling, widths in one button and its dropdown).
           for mode in pen-styles pen-stroke pen-stroke-short pen-picker pen-draw pen-narrow-560 pen-narrow-470 pen-narrow-400 pen-narrow-400-dropdown pen-narrow-330 pen-thick-dotted pen-thick-dashed; do

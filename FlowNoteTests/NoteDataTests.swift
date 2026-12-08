@@ -210,6 +210,171 @@ final class NoteDataTests: XCTestCase {
         library.close(note)
     }
 
+    /// The test PDF of `makePDF`, with bookmarks (one inside another) and links: on page 1 one
+    /// to page 3, one to page 2 and one to a web page.
+    private func makeLinkedPDF() throws -> Data {
+        let document = try XCTUnwrap(PDFDocument(data: makePDF(pages: 3)))
+        let pages = (0..<3).map { document.page(at: $0)! }
+        func bookmark(_ label: String, _ page: Int, y: CGFloat = 300) -> PDFOutline {
+            let item = PDFOutline()
+            item.label = label
+            item.destination = PDFDestination(page: pages[page], at: CGPoint(x: 0, y: y))
+            return item
+        }
+        let root = PDFOutline()
+        let a = bookmark("A", 0)
+        a.insertChild(bookmark("A1", 1), at: 0)
+        let c = bookmark("C", 2, y: 500)
+        c.insertChild(bookmark("C1", 2, y: 200), at: 0)
+        root.insertChild(a, at: 0)
+        root.insertChild(bookmark("B", 1), at: 1)
+        root.insertChild(c, at: 2)
+        document.outlineRoot = root
+        let toThree = PDFAnnotation(bounds: CGRect(x: 40, y: 100, width: 100, height: 20), forType: .link, withProperties: nil)
+        toThree.destination = PDFDestination(page: pages[2], at: CGPoint(x: 0, y: 500))
+        pages[0].addAnnotation(toThree)
+        let toTwo = PDFAnnotation(bounds: CGRect(x: 40, y: 200, width: 100, height: 20), forType: .link, withProperties: nil)
+        toTwo.destination = PDFDestination(page: pages[1], at: CGPoint(x: 0, y: 400))
+        pages[0].addAnnotation(toTwo)
+        let web = PDFAnnotation(bounds: CGRect(x: 40, y: 300, width: 100, height: 20), forType: .link, withProperties: nil)
+        web.url = URL(string: "https://example.com/flownote")
+        pages[0].addAnnotation(web)
+        return try XCTUnwrap(document.dataRepresentation())
+    }
+
+    private func destination(_ annotation: PDFAnnotation) -> PDFDestination? {
+        annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
+    }
+
+    func testExportedPDFKeepsTheTextAndPutsBackBookmarksAndLinks() throws {
+        let url = try library.create(title: "目次", pdf: makeLinkedPDF())
+        let note = try library.open(url)
+        // Pages 1 and 3, as wide as the widest page (600): page 1 (400 wide) is scaled 1.5 times.
+        let data = NoteExport.pdf(note.exportSource(pages: [0, 2]), width: .widest)
+        let out = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(out.pageCount, 2)
+        let text = out.string ?? ""
+        XCTAssertTrue(text.contains("FlowNoteSearchToken 1"), "the original text stays text")
+        XCTAssertTrue(text.contains("FlowNoteSearchToken 3"))
+        XCTAssertFalse(text.contains("FlowNoteSearchToken 2"))
+
+        // Bookmarks: B (page 2) goes; A stays without A1 (page 2); C keeps C1.
+        let root = try XCTUnwrap(out.outlineRoot)
+        let top = (0..<root.numberOfChildren).compactMap { root.child(at: $0) }
+        XCTAssertEqual(top.map(\.label), ["A", "C"])
+        XCTAssertEqual(top[0].numberOfChildren, 0)
+        XCTAssertEqual(top[1].child(at: 0)?.label, "C1")
+        XCTAssertEqual(top[0].destination?.page.map { out.index(for: $0) }, 0)
+        XCTAssertEqual(top[1].destination?.page.map { out.index(for: $0) }, 1)
+        XCTAssertEqual(try XCTUnwrap(top[1].destination?.point.y), 500, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(top[0].destination?.point.y), 450, accuracy: 0.5, "scaled with the page")
+
+        // Links: to page 3 (now page 2) and the web page stay, scaled with the page; to page 2 goes.
+        let links = try XCTUnwrap(out.page(at: 0)).annotations.filter { $0.type == "Link" }
+        XCTAssertEqual(links.count, 2)
+        let inside = try XCTUnwrap(links.first { destination($0) != nil })
+        XCTAssertEqual(destination(inside)?.page.map { out.index(for: $0) }, 1)
+        XCTAssertEqual(try XCTUnwrap(destination(inside)?.point.y), 500, accuracy: 0.5)
+        XCTAssertEqual(inside.bounds.minX, 60, accuracy: 0.5)
+        XCTAssertEqual(inside.bounds.minY, 150, accuracy: 0.5)
+        XCTAssertEqual(inside.bounds.width, 150, accuracy: 0.5)
+        XCTAssertEqual(inside.bounds.height, 30, accuracy: 0.5)
+        let web = try XCTUnwrap(links.first { destination($0) == nil })
+        XCTAssertEqual((web.url ?? (web.action as? PDFActionURL)?.url)?.absoluteString, "https://example.com/flownote")
+        XCTAssertEqual(web.bounds.minY, 450, accuracy: 0.5)
+
+        // At each page's own size nothing is scaled.
+        let original = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note.exportSource(pages: [0, 2]), width: .original)))
+        let link = try XCTUnwrap(original.page(at: 0)?.annotations.first { destination($0) != nil })
+        XCTAssertEqual(link.bounds.minY, 100, accuracy: 0.5)
+        library.close(note)
+    }
+
+    func testExportedPDFKeepsDashedAndDottedLinesAsLines() throws {
+        let url = try library.create(title: "破線", pdf: makePDF(pages: 1))
+        let note = try library.open(url)
+        func line(_ y: Float, _ style: LineStyle) -> PageStroke {
+            let p: [Float] = stride(from: Float(40), through: 360, by: 8).flatMap { [$0, y] }
+            return PageStroke(p: p, w: 2, c: [0, 0, 0], s: style == .solid ? nil : style.rawValue, ph: 0)
+        }
+        note.apply([0: [line(100, .dashed), line(160, .dotted)]], origin: nil)
+        let out = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, width: .original)))
+        let page = try XCTUnwrap(out.documentRef?.page(at: 1))
+        XCTAssertFalse(hasImages(page), "no bitmaps")
+        XCTAssertGreaterThanOrEqual(operatorCount("S", in: page), 2, "stroked as lines")
+        XCTAssertGreaterThan(operatorCount("m", in: page), 10, "each dash and dot its own piece")
+
+        // Without the handwriting: the paper only.
+        let paper = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note.exportSource(pages: nil), width: .original, ink: false)))
+        let bare = try XCTUnwrap(paper.documentRef?.page(at: 1))
+        XCTAssertEqual(operatorCount("S", in: bare), 0)
+        XCTAssertTrue(paper.string?.contains("FlowNoteSearchToken") == true)
+        library.close(note)
+    }
+
+    func testImagesAndPartOfANoteExport() throws {
+        let url = try library.create(title: "イメージ", pdf: makePDF(pages: 3))
+        let note = try library.open(url)
+        note.apply([0: strokes(1), 1: strokes(2, count: 6), 2: strokes(3)], origin: nil)
+
+        func make(_ request: ExportRequest) throws -> [URL] {
+            let made = expectation(description: "made")
+            var files: Result<[URL], Error>?
+            NoteExporter.make(request, note: note) { files = $0; made.fulfill() }
+            wait(for: [made], timeout: 60)
+            return try XCTUnwrap(files).get()
+        }
+
+        let images = try make(ExportRequest(format: .image, name: "講義", pages: [0, 2]))
+        XCTAssertEqual(images.map(\.lastPathComponent), ["講義 1.jpg", "講義 2.jpg"])
+        let first = try XCTUnwrap(UIImage(contentsOfFile: images[0].path))
+        XCTAssertEqual(first.size.width * first.scale, 1500, accuracy: 1)
+        let high = try make(ExportRequest(format: .image, name: "講義", pages: [1], highQuality: true))
+        let big = try XCTUnwrap(UIImage(contentsOfFile: high[0].path))
+        XCTAssertEqual(big.size.width * big.scale, 3000, accuracy: 1)
+        let zipped = try make(ExportRequest(format: .image, name: "講義", pages: nil, zip: true))
+        XCTAssertEqual(zipped.map(\.lastPathComponent), ["講義.zip"])
+        XCTAssertEqual(try Zip.entries(Data(contentsOf: zipped[0])).map(\.name), ["講義 1.jpg", "講義 2.jpg", "講義 3.jpg"])
+
+        // FlowNote, page 2 only: a note of its own with that page and its ink; the note is unchanged.
+        let part = try make(ExportRequest(format: .flownote, name: "一部", pages: [1]))
+        XCTAssertEqual(part.map(\.lastPathComponent), ["一部.flownotez"])
+        let other = NoteLibrary(root: root.appendingPathComponent("other"))
+        let imported = try reread(other.importArchive(Data(contentsOf: part[0]), name: "一部"))
+        XCTAssertEqual(imported.pageCount, 1)
+        XCTAssertEqual(imported.ink(0), note.ink(1))
+        XCTAssertTrue(imported.trash.isEmpty)
+        XCTAssertEqual(note.pageCount, 3)
+        XCTAssertEqual(note.ink(0), strokes(1))
+        library.close(note)
+    }
+
+    func testExportScreenTitleSizeAndDoneButton() throws {
+        let url = try library.create(title: "画面", pdf: makePDF(pages: 3))
+        let note = try library.open(url)
+        let all = ExportViewController(note: note, pages: nil)
+        XCTAssertEqual(all.titleText, "すべてを書き出す")
+        XCTAssertEqual(all.request.name, "画面")
+        XCTAssertEqual(all.request.format, .pdf)
+        XCTAssertEqual(ExportViewController(note: note, pages: [0, 1, 2]).titleText, "すべてを書き出す")
+        let some = ExportViewController(note: note, pages: [2, 0])
+        XCTAssertEqual(some.titleText, "選択中のページを書き出す")
+        XCTAssertEqual(some.request.pages, [0, 2])
+        some.loadViewIfNeeded()
+        let pdfHeight = some.panelSize.height
+        some.chooseForTesting(.flownote)
+        XCTAssertLessThan(some.panelSize.height, pdfHeight, "no options for FlowNote")
+        some.chooseForTesting(.image)
+        XCTAssertEqual(some.panelSize.height, pdfHeight)
+        XCTAssertTrue(some.doneEnabledForTesting)
+        some.setNameForTesting("  ")
+        XCTAssertFalse(some.doneEnabledForTesting, "no file name: ✓ cannot be pressed")
+        some.setNameForTesting("別名")
+        XCTAssertTrue(some.doneEnabledForTesting)
+        XCTAssertEqual(note.title, "画面", "the note keeps its name")
+        library.close(note)
+    }
+
     func testArchiveRoundTripIsIdentical() throws {
         let url = try library.create(title: "アーカイブ", pdf: makePDF(pages: 2))
         let note = try library.open(url)
