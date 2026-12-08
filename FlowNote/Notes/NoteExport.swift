@@ -1,6 +1,8 @@
 import Compression
 import CoreGraphics
 import Foundation
+import PDFKit
+import UIKit
 
 /// Exporting notes: a PDF with the ink burnt in as vector paths, and `.flownotez` (the note
 /// package in one zip file).
@@ -33,6 +35,15 @@ enum NoteExport {
         var overlay: CGPDFPage? = nil
         let ink: [PageStroke]?
         let inkFile: String?
+        /// An imported PDF page: where its PDF is (for its links and bookmarks).
+        var original: Original? = nil
+    }
+
+    /// An imported page's PDF file (or its data, not saved yet) and its page (from 0).
+    struct Original {
+        let file: URL
+        let data: Data?
+        let page: Int
     }
 
     struct Source {
@@ -41,6 +52,7 @@ enum NoteExport {
         let widest: CGFloat
         let first: CGFloat
         let pages: [Page]
+        var policy: StoragePolicy = .local
     }
 
     /// Makes the PDF without the main thread waiting: on the save queue (after any save in
@@ -53,7 +65,10 @@ enum NoteExport {
         }
     }
 
-    static func pdf(_ source: Source, width: Width) -> Data {
+    /// `ink` false: the paper only (no handwriting, nor the pictures pasted over the page).
+    /// The original PDFs' links and bookmarks are put back, pointing at the exported pages (and
+    /// dropped where they point at pages not exported).
+    static func pdf(_ source: Source, width: Width, ink withInk: Bool = true) -> Data {
         let target: CGFloat?
         switch width {
         case .original: target = nil
@@ -67,6 +82,8 @@ enum NoteExport {
               let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox,
                                   [kCGPDFContextCreator as String: "FlowNote"] as CFDictionary) else { return Data() }
         let unit = CGFloat(source.unitWidth) / 1000  // page points per ink unit
+        // Each exported page: from its original PDF page's space to the exported page's.
+        var placed: [Placed?] = []
         for page in source.pages {
             let size = page.size
             let s = target.map { $0 / size.width } ?? 1
@@ -77,14 +94,128 @@ enum NoteExport {
             // Page points, y down.
             ctx.translateBy(x: 0, y: media.height)
             ctx.scaleBy(x: s, y: -s)
-            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, overlay: page.overlay, in: ctx)
-            let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
-            InkDrawing.draw(ink, unit: unit, in: ctx)
+            PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size,
+                         overlay: withInk ? page.overlay : nil, in: ctx)
+            if withInk {
+                let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
+                InkDrawing.draw(ink, unit: unit, in: ctx)
+            }
             ctx.restoreGState()
             ctx.endPDFPage()
+            let toExported = CGAffineTransform(scaleX: s, y: -s).concatenating(CGAffineTransform(translationX: 0, y: media.height))
+            placed.append(page.original.flatMap { original in
+                page.pdf.flatMap { PageArt.pdfTransform($0, fitPDF: page.fitPDF, size: size) }
+                    .map { Placed(original: original, transform: $0.concatenating(toExported)) }
+            })
         }
         ctx.closePDF()
-        return data as Data
+        return relink(data as Data, placed: placed, policy: source.policy)
+    }
+
+    /// An exported page made from an imported PDF page, and how that page was placed on it.
+    struct Placed {
+        let original: Original
+        let transform: CGAffineTransform
+    }
+
+    /// Puts the original PDFs' links (on the exported pages, moved and scaled as the page was)
+    /// and bookmarks (in their order and nesting) into the exported PDF. Links and bookmarks to
+    /// pages not exported are left out (a bookmark stays if one inside it is kept).
+    static func relink(_ data: Data, placed: [Placed?], policy: StoragePolicy) -> Data {
+        guard placed.contains(where: { $0 != nil }) else { return data }
+        // The original PDFs, each read once.
+        var originals: [URL: PDFDocument] = [:]
+        var order: [URL] = []
+        for case let item? in placed where originals[item.original.file] == nil {
+            let bytes = item.original.data ?? (try? NoteFileStore.read(item.original.file, policy: policy))
+            guard let bytes, let document = PDFDocument(data: bytes) else { continue }
+            originals[item.original.file] = document
+            order.append(item.original.file)
+        }
+        guard !originals.isEmpty, let output = PDFDocument(data: data) else { return data }
+        // Where an original page went (the first time it was exported).
+        var target: [URL: [Int: Int]] = [:]
+        for (index, item) in placed.enumerated() {
+            guard let item, target[item.original.file]?[item.original.page] == nil else { continue }
+            target[item.original.file, default: [:]][item.original.page] = index
+        }
+        let hasLinks = placed.contains { item in
+            guard let item, let page = originals[item.original.file]?.page(at: item.original.page) else { return false }
+            return page.annotations.contains { $0.type == "Link" }
+        }
+        let hasOutline = originals.values.contains { ($0.outlineRoot?.numberOfChildren ?? 0) > 0 }
+        guard hasLinks || hasOutline else { return data }
+
+        /// A place in an original PDF, as a place in the export (nil: that page was not exported).
+        func move(_ destination: PDFDestination?, in file: URL) -> PDFDestination? {
+            guard let destination, let document = originals[file], let page = destination.page else { return nil }
+            let number = document.index(for: page)
+            guard let index = target[file]?[number], let item = placed[index], let exported = output.page(at: index) else { return nil }
+            let unspecified = CGFloat(kPDFDestinationUnspecifiedValue)
+            let box = page.bounds(for: .cropBox)
+            let point = destination.point
+            let from = CGPoint(x: point.x == unspecified ? box.minX : point.x, y: point.y == unspecified ? box.maxY : point.y)
+            let to = from.applying(item.transform)
+            let moved = PDFDestination(page: exported, at: CGPoint(x: point.x == unspecified ? unspecified : to.x,
+                                                                   y: point.y == unspecified ? unspecified : to.y))
+            moved.zoom = destination.zoom
+            return moved
+        }
+        func destination(of annotation: PDFAnnotation) -> PDFDestination? {
+            annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
+        }
+
+        for (index, item) in placed.enumerated() {
+            guard let item, let document = originals[item.original.file], let page = document.page(at: item.original.page),
+                  let exported = output.page(at: index) else { continue }
+            for link in page.annotations where link.type == "Link" {
+                let bounds = link.bounds.applying(item.transform).standardized
+                let copy = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
+                let border = PDFBorder()
+                border.lineWidth = 0
+                copy.border = border
+                if let url = link.url ?? (link.action as? PDFActionURL)?.url {
+                    copy.url = url
+                } else if let moved = move(destination(of: link), in: item.original.file) {
+                    copy.destination = moved
+                } else {
+                    continue  // a link to a page not exported (or one we cannot follow)
+                }
+                exported.addAnnotation(copy)
+            }
+        }
+
+        func keep(_ item: PDFOutline, in file: URL) -> PDFOutline? {
+            let copy = PDFOutline()
+            copy.label = item.label
+            copy.isOpen = item.isOpen
+            var children: [PDFOutline] = []
+            for i in 0..<item.numberOfChildren {
+                if let child = item.child(at: i), let kept = keep(child, in: file) { children.append(kept) }
+            }
+            let to = move(item.destination ?? (item.action as? PDFActionGoTo)?.destination, in: file)
+            if let to {
+                copy.destination = to
+            } else if let url = (item.action as? PDFActionURL)?.url {
+                copy.action = PDFActionURL(url: url)
+            } else if children.isEmpty {
+                return nil
+            }
+            for (i, child) in children.enumerated() { copy.insertChild(child, at: i) }
+            return copy
+        }
+        let root = PDFOutline()
+        var count = 0
+        for file in order {
+            guard let outline = originals[file]?.outlineRoot else { continue }
+            for i in 0..<outline.numberOfChildren {
+                guard let child = outline.child(at: i), let kept = keep(child, in: file) else { continue }
+                root.insertChild(kept, at: count)
+                count += 1
+            }
+        }
+        if count > 0 { output.outlineRoot = root }
+        return output.dataRepresentation() ?? data
     }
 
     /// The note package as one zip file (`<title>.flownotez` content).

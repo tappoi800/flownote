@@ -59,9 +59,18 @@ enum PageArt {
         if let paper, !paper.isPlainWhite {
             drawPaper(paper, size: size, in: ctx)
         }
-        guard let ref else { return }
+        guard let ref, let transform = pdfTransform(ref, fitPDF: fitPDF, size: size) else { return }
+        ctx.saveGState()
+        ctx.concatenate(transform)
+        ctx.drawPDFPage(ref)
+        ctx.restoreGState()
+    }
+
+    /// Where the PDF page is drawn: from its own space (PDF points, y up, as its links and
+    /// bookmarks give places) to the page's points (y down, top-left at the origin).
+    static func pdfTransform(_ ref: CGPDFPage, fitPDF: Bool, size: CGSize) -> CGAffineTransform? {
         let pdf = pdfSize(ref)
-        guard pdf.width > 0, pdf.height > 0 else { return }
+        guard pdf.width > 0, pdf.height > 0 else { return nil }
         var sx = size.width / pdf.width, sy = size.height / pdf.height
         var offset = CGPoint.zero
         if fitPDF {
@@ -70,13 +79,10 @@ enum PageArt {
             sy = s
             offset = CGPoint(x: (size.width - pdf.width * s) / 2, y: (size.height - pdf.height * s) / 2)
         }
-        ctx.saveGState()
         // PDF space: y up, in PDF points.
-        ctx.translateBy(x: offset.x, y: offset.y + pdf.height * sy)
-        ctx.scaleBy(x: sx, y: -sy)
-        ctx.concatenate(ref.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: pdf), rotate: 0, preserveAspectRatio: true))
-        ctx.drawPDFPage(ref)
-        ctx.restoreGState()
+        return ref.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: pdf), rotate: 0, preserveAspectRatio: true)
+            .concatenating(CGAffineTransform(scaleX: sx, y: -sy))
+            .concatenating(CGAffineTransform(translationX: offset.x, y: offset.y + pdf.height * sy))
     }
 
     private static func color(_ c: [Double]) -> CGColor {
