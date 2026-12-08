@@ -117,7 +117,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The tab / window asks for: the page list, inserting a PDF at a position, exporting.
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
-    var onExport: (() -> Void)?
     var onSearch: (() -> Void)?
 
     // Search results shown in the note: highlighted on the page, stepped through with ◀︎ ▶︎.
@@ -522,9 +521,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             switch item {
             case .pageList: onShowPageList?()
             case .search: onSearch?()
-            case .export:
-                flushEdits()
-                onExport?()
+            case .export: showExportMenu()
             case .addPage: showAddPagePanel()
             default: break
             }
@@ -679,6 +676,41 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             default:
                 if demo.hasSuffix("-dropdown") { bar.demoOpenDropdown() }
             }
+        }
+    }
+
+    // MARK: - Export
+
+    /// The tool bar's export button: a bubble with "このページを書き出す" and "すべてを書き出す",
+    /// either of which opens the export screen. The button stays selected until both are gone.
+    func showExportMenu() {
+        flushEdits()
+        guard let button = toolBarView.buttons[.export], presentedViewController == nil else { return sideMenuClosed(.export) }
+        let menu = ExportMenu.show(from: button, by: self, page: { [weak self] in
+            guard let self else { return }
+            self.showExport(pages: [self.currentPageIndex])
+        }, all: { [weak self] in
+            self?.showExport(pages: nil)
+        })
+        AddPageFlow.closing(menu) { [weak self] in self?.exportClosed() }
+    }
+
+    /// The export screen for these pages (nil: all of them), in the middle of the window.
+    @discardableResult
+    func showExport(pages: [Int]?) -> ExportViewController? {
+        flushEdits()
+        guard presentedViewController == nil else { return nil }
+        let screen = ExportViewController(note: note, pages: pages)
+        AddPageFlow.closing(screen) { [weak self] in self?.exportClosed() }
+        present(screen, animated: true)
+        return screen
+    }
+
+    private func exportClosed() {
+        // The menu's choice opens the screen: the button stays selected until it is gone.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            self.sideMenuClosed(.export)
         }
     }
 
@@ -1085,8 +1117,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         exportButton.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
         exportButton.accessibilityLabel = "書き出し"
         exportButton.addAction(UIAction { [weak self] _ in
-            self?.flushEdits()
-            self?.onExport?()
+            self?.showExport(pages: nil)
         }, for: .touchUpInside)
         let searchButton = UIButton(type: .system)
         searchButton.setImage(UIImage(systemName: "magnifyingglass"), for: .normal)
@@ -1111,6 +1142,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     }
                     if demo.hasPrefix("addpage") {
                         self?.runAddPageDemo(demo)
+                        return
+                    }
+                    if demo.hasPrefix("export-") {
+                        self?.runExportDemo(demo)
                         return
                     }
                     if demo.hasPrefix("pages-") {

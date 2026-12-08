@@ -83,24 +83,82 @@ final class PagePanelTransition: NSObject, UIViewControllerTransitioningDelegate
     }
 }
 
+/// A panel screen with a size of its own (its `preferredContentSize` changes resize it, animated).
+protocol SizedPanel: UIViewController {
+    var panelSize: CGSize { get }
+}
+
 final class PagePanelPresentation: UIPresentationController {
     private let dimming = UIView()
 
-    /// The panel's frame in a container of this size (its safe area insets given).
-    static func frame(in bounds: CGRect, safe: UIEdgeInsets) -> CGRect {
+    /// Where the keyboard's top is in the container (nil: no keyboard).
+    private var keyboardTop: CGFloat?
+
+    /// The panel's frame in a container of this size (its safe area insets given): `size` (the
+    /// screen's own, or the page list's), in the middle; lifted above the keyboard if it would
+    /// be under it (never above the top).
+    static func frame(in bounds: CGRect, safe: UIEdgeInsets, size: CGSize = PagePanelStyle.size,
+                      keyboardTop: CGFloat? = nil) -> CGRect {
         let area = bounds.inset(by: safe)
         let margin: CGFloat = 24
-        let size = PagePanelStyle.size
+        var frame: CGRect
         if area.width >= size.width + 2 * margin, area.height >= size.height + 2 * margin {
-            return CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height).integral
+            frame = CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height).integral
+        } else {
+            // A small window: nearly all of it (as tall as it needs, if it says).
+            frame = area.insetBy(dx: 12, dy: 12)
+            if size != PagePanelStyle.size, size.height < frame.height {
+                frame = CGRect(x: frame.minX, y: area.midY - size.height / 2, width: frame.width, height: size.height).integral
+            }
         }
-        // A small window: nearly all of it.
-        return area.insetBy(dx: 12, dy: 12)
+        if let keyboardTop, frame.maxY > keyboardTop - margin {
+            frame.origin.y = max(area.minY + 12, keyboardTop - margin - frame.height)
+        }
+        return frame
     }
 
     override var frameOfPresentedViewInContainerView: CGRect {
         guard let container = containerView else { return .zero }
-        return Self.frame(in: container.bounds, safe: container.safeAreaInsets)
+        // A screen that says its own size (the export screen) gets it; the others the page list's.
+        let wanted = (presentedViewController as? SizedPanel)?.panelSize ?? PagePanelStyle.size
+        return Self.frame(in: container.bounds, safe: container.safeAreaInsets, size: wanted, keyboardTop: keyboardTop)
+    }
+
+    override init(presentedViewController: UIViewController, presenting presentingViewController: UIViewController?) {
+        super.init(presentedViewController: presentedViewController, presenting: presentingViewController)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)),
+                                               name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)),
+                                               name: UIResponder.keyboardWillHideNotification, object: nil)
+    }
+
+    /// The screen's size changed (the export screen's options): the panel follows, animated.
+    override func preferredContentSizeDidChange(forChildContentContainer container: UIContentContainer) {
+        super.preferredContentSizeDidChange(forChildContentContainer: container)
+        guard presentedViewController.isBeingPresented == false else { return }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.presentedView?.frame = self.frameOfPresentedViewInContainerView
+            self.presentedView?.layoutIfNeeded()
+        }
+    }
+
+    @objc private func keyboardChanged(_ note: Notification) {
+        guard let container = containerView, let window = container.window else { return }
+        var top: CGFloat?
+        if note.name != UIResponder.keyboardWillHideNotification,
+           let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+            // The keyboard's frame is in screen coordinates.
+            let inWindow = window.convert(end, from: window.screen.coordinateSpace)
+            let inContainer = container.convert(inWindow, from: window)
+            if inContainer.minY < container.bounds.maxY, inContainer.width > 0 { top = inContainer.minY }
+        }
+        guard top != keyboardTop else { return }
+        keyboardTop = top
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState]) {
+            self.presentedView?.frame = self.frameOfPresentedViewInContainerView
+            self.presentedView?.layoutIfNeeded()
+        }
     }
 
     override func presentationTransitionWillBegin() {
@@ -334,46 +392,6 @@ final class PageCheckCircle: UIView {
     }
 }
 
-/// Goodnotes' round blue "done" button (45 across, a white check), which ends selection mode.
-final class DoneCircleButton: UIControl {
-    private let disc = CAShapeLayer()
-    private let check = CAShapeLayer()
-    static let blue = UIColor(red: 16 / 255, green: 121 / 255, blue: 195 / 255, alpha: 1)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        disc.fillColor = Self.blue.cgColor
-        disc.shadowColor = UIColor.black.cgColor
-        disc.shadowOpacity = 0.12
-        disc.shadowRadius = 4
-        disc.shadowOffset = CGSize(width: 0, height: 1)
-        layer.addSublayer(disc)
-        check.strokeColor = UIColor.white.cgColor
-        check.fillColor = nil
-        check.lineWidth = 2.17
-        check.lineCap = .round
-        check.lineJoin = .round
-        layer.addSublayer(check)
-        accessibilityLabel = "選択を終える"
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let c = CGPoint(x: bounds.midX, y: bounds.midY), r: CGFloat = 22.52
-        disc.path = UIBezierPath(ovalIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)).cgPath
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: c.x, y: c.y))
-        path.addLine(to: CGPoint(x: c.x, y: c.y))
-        path.addLine(to: CGPoint(x: c.x, y: c.y))
-        check.path = path.cgPath
-    }
-
-    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.7 : 1 } }
-}
-
 // MARK: - A page's menu (its chevron)
 
 /// The menu a page's chevron opens, as Goodnotes draws it: a light grey card (34 round) with an
@@ -495,6 +513,14 @@ final class PageMenu: UIViewController {
         let rect = CGRect(x: chevron.bounds.midX - reach, y: chevron.bounds.midY - 0.5, width: 2 * reach, height: 1)
         Bubble.present(menu, from: chevron, rect: rect, by: presenter, arrows: [.left, .right],
                        background: PageMenuBubble.self)
+    }
+
+    /// Shows the menu under `button` (a tool bar button), its arrow pointing up at it.
+    @discardableResult
+    static func show(_ items: [Item], below button: UIView, by presenter: UIViewController) -> UIViewController {
+        let menu = PageMenu(items: items)
+        Bubble.present(menu, from: button, by: presenter, arrows: [.up], background: PageMenuBubble.self)
+        return menu
     }
 
     override func viewDidLoad() {
