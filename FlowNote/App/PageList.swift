@@ -18,6 +18,9 @@ final class PageGridCell: UICollectionViewCell {
     var pageSize = CGSize(width: 595, height: 842)
 
     var isCurrent = false { didSet { frameLayer.isHidden = !isCurrent } }
+    /// The label under the picture as wide as the picture less the chevron (a template's name),
+    /// not half the cell (a page number).
+    var wideLabel = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -98,8 +101,9 @@ final class PageGridCell: UICollectionViewCell {
         picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
         frameLayer.path = UIBezierPath(rect: frame.insetBy(dx: -2.5, dy: -2.5)).cgPath
         let font = Self.numberFont
-        number.frame = CGRect(x: frame.minX, y: (box + Self.numberBaseline - font.ascender).rounded(),
-                              width: w / 2, height: ceil(font.lineHeight))
+        let labelFont = number.font ?? font
+        number.frame = CGRect(x: frame.minX, y: (box + Self.numberBaseline - labelFont.ascender).rounded(),
+                              width: wideLabel ? frame.width - 24 : w / 2, height: ceil(labelFont.lineHeight))
         let mark = CGPoint(x: frame.maxX + Self.chevronCentre.x, y: box + Self.chevronCentre.y)
         chevron.frame = CGRect(x: mark.x - Self.chevronSize.width / 2, y: mark.y - Self.chevronSize.height / 2,
                                width: Self.chevronSize.width, height: Self.chevronSize.height)
@@ -113,6 +117,8 @@ final class PageGridCell: UICollectionViewCell {
         super.prepareForReuse()
         picture.image = nil
         pageID = nil
+        wideLabel = false
+        number.font = Self.numberFont
     }
 }
 

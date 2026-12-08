@@ -27,8 +27,13 @@ enum PagePanelStyle {
     static let minBoxWidth: CGFloat = 114
 
     static func icon(_ name: String) -> UIImage? {
-        UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
+        // The paste icon is black with white inside (the page in front of the clipboard): drawn
+        // in its own colours, on the white card.
+        // (A name that is not ours is a system symbol.)
+        (UIImage(named: name) ?? UIImage(systemName: name))?
+            .withRenderingMode(originalColours.contains(name) ? .alwaysOriginal : .alwaysTemplate)
     }
+    static let originalColours: Set<String> = ["add-paste"]
 
     struct Grid {
         var count: Int
@@ -376,31 +381,108 @@ final class DoneCircleButton: UIControl {
 /// rows 52 high with a 24 pt icon centred 29.5 from the inner card's left, the title (17 pt)
 /// 56.5 from it, and a line between rows from the title to 20 from the right. Shown as a bubble
 /// (`Bubble`): it grows out of the chevron and shrinks back into it.
-final class PageMenu: UIViewController {
+/// A white card of rows (icon and title, hairlines between): the page menu's look, shared by
+/// every list of actions in a bubble (the page menu, the add-page panel).
+final class MenuCardView: UIView {
     struct Item {
         var title: String
         var icon: String
         var destructive = false
+        var id: String? = nil
         var run: () -> Void
     }
+
+    static let innerRadius: CGFloat = 25
+    static let lineColor = UIColor(red: 231 / 255, green: 231 / 255, blue: 232 / 255, alpha: 1)
+    /// Measured on Goodnotes: icon centre 29.5 in, title from 56.5, hairline from 56 to 20 short
+    /// of the right edge.
+    static let iconCentre: CGFloat = 29.5
+    static let titleX: CGFloat = 56.5
+
+    let items: [Item]
+    let rowHeight: CGFloat
+    /// A row was tapped (its index).
+    var onChoose: ((Int) -> Void)?
+    private var rows: [UIButton] = []
+    private var lines: [UIView] = []
+
+    init(items: [Item], rowHeight: CGFloat) {
+        self.items = items
+        self.rowHeight = rowHeight
+        super.init(frame: .zero)
+        backgroundColor = .white
+        layer.cornerRadius = Self.innerRadius
+        clipsToBounds = true
+        for (i, item) in items.enumerated() {
+            let color = item.destructive ? PagePanelStyle.trashRed : UIColor.black
+            let row = UIButton(type: .custom)
+            row.accessibilityLabel = item.title
+            row.accessibilityIdentifier = item.id ?? "pageMenu.\(item.icon)"
+            let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
+            icon.tintColor = color
+            icon.frame = CGRect(x: Self.iconCentre - 12, y: (rowHeight - 1) / 2 - 12, width: 24, height: 24)
+            icon.isUserInteractionEnabled = false
+            row.addSubview(icon)
+            let title = UILabel()
+            title.text = item.title
+            title.font = .systemFont(ofSize: 17)
+            title.textColor = color
+            title.isUserInteractionEnabled = false
+            title.tag = 1
+            row.addSubview(title)
+            row.addAction(UIAction { [weak self] _ in self?.onChoose?(i) }, for: .touchUpInside)
+            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = UIColor(white: 0, alpha: 0.06) },
+                          for: [.touchDown, .touchDragEnter])
+            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = .clear },
+                          for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+            addSubview(row)
+            rows.append(row)
+            if i < items.count - 1 {
+                let line = UIView()
+                line.backgroundColor = Self.lineColor
+                addSubview(line)
+                lines.append(line)
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Rows and the hairlines between them, without the card's padding.
+    static func height(rows: Int, rowHeight: CGFloat) -> CGFloat { CGFloat(rows) * rowHeight - 1 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for (i, row) in rows.enumerated() {
+            row.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: bounds.width, height: rowHeight - 1)
+            row.viewWithTag(1)?.frame = CGRect(x: Self.titleX, y: 0, width: bounds.width - Self.titleX - 20, height: rowHeight - 1)
+        }
+        for (i, line) in lines.enumerated() {
+            line.frame = CGRect(x: 56, y: CGFloat(i + 1) * rowHeight - 1, width: bounds.width - 56 - 20, height: 1)
+        }
+    }
+}
+
+/// A page's menu (its chevron in the page list): the shared card of rows in a bubble beside the
+/// chevron. A row closes the menu, then does its thing.
+final class PageMenu: UIViewController {
+    typealias Item = MenuCardView.Item
 
     static let width: CGFloat = 280
     static let padding: CGFloat = 16
     static let rowHeight: CGFloat = 52
-    static let innerRadius: CGFloat = 25
     /// From the chevron's centre to the arrow's tip.
     static let reach: CGFloat = 22.5
-    static let lineColor = UIColor(red: 231 / 255, green: 231 / 255, blue: 232 / 255, alpha: 1)
 
     private let items: [Item]
-    private let inner = UIView()
-    private var rows: [UIButton] = []
-    private var lines: [UIView] = []
+    private lazy var card = MenuCardView(items: items, rowHeight: Self.rowHeight)
 
     init(items: [Item]) {
         self.items = items
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: Self.width, height: CGFloat(items.count) * Self.rowHeight - 1 + 2 * Self.padding)
+        preferredContentSize = CGSize(width: Self.width,
+                                      height: MenuCardView.height(rows: items.count, rowHeight: Self.rowHeight) + 2 * Self.padding)
     }
 
     @available(*, unavailable)
@@ -418,56 +500,17 @@ final class PageMenu: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        inner.backgroundColor = .white
-        inner.layer.cornerRadius = Self.innerRadius
-        inner.clipsToBounds = true
-        view.addSubview(inner)
-        for (i, item) in items.enumerated() {
-            let color = item.destructive ? PagePanelStyle.trashRed : UIColor.black
-            let row = UIButton(type: .custom)
-            row.accessibilityLabel = item.title
-            row.accessibilityIdentifier = "pageMenu.\(item.icon)"
-            let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
-            icon.tintColor = color
-            icon.frame = CGRect(x: 29.5 - 12, y: (Self.rowHeight - 1) / 2 - 12, width: 24, height: 24)
-            icon.isUserInteractionEnabled = false
-            row.addSubview(icon)
-            let title = UILabel()
-            title.text = item.title
-            title.font = .systemFont(ofSize: 17)
-            title.textColor = color
-            title.isUserInteractionEnabled = false
-            title.frame = CGRect(x: 56.5, y: 0, width: Self.width - 2 * Self.padding - 56.5 - 20, height: Self.rowHeight - 1)
-            row.addSubview(title)
-            row.addAction(UIAction { [weak self] _ in
-                guard let self else { return }
-                let run = self.items[i].run
-                self.dismiss(animated: true) { run() }
-            }, for: .touchUpInside)
-            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = UIColor(white: 0, alpha: 0.06) },
-                          for: [.touchDown, .touchDragEnter])
-            row.addAction(UIAction { [weak row] _ in row?.backgroundColor = .clear },
-                          for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
-            inner.addSubview(row)
-            rows.append(row)
-            if i < items.count - 1 {
-                let line = UIView()
-                line.backgroundColor = Self.lineColor
-                inner.addSubview(line)
-                lines.append(line)
-            }
+        view.addSubview(card)
+        card.onChoose = { [weak self] i in
+            guard let self else { return }
+            let run = self.items[i].run
+            self.dismiss(animated: true) { run() }
         }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        inner.frame = view.bounds.insetBy(dx: Self.padding, dy: Self.padding)
-        for (i, row) in rows.enumerated() {
-            row.frame = CGRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: inner.bounds.width, height: Self.rowHeight - 1)
-        }
-        for (i, line) in lines.enumerated() {
-            line.frame = CGRect(x: 56, y: CGFloat(i + 1) * Self.rowHeight - 1, width: inner.bounds.width - 56 - 20, height: 1)
-        }
+        card.frame = view.bounds.insetBy(dx: Self.padding, dy: Self.padding)
     }
 }
 
