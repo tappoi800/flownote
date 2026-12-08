@@ -281,25 +281,34 @@ final class NoteLibrary {
         return target
     }
 
-    /// Unpacks a `.flownotez` into the library. If the same note is already here, the unpacked
-    /// one becomes a separate copy (new id), so nothing is overwritten.
+    /// Unpacks a `.flownotez` into the library as a new note (checked and tidied first: see
+    /// `NoteArchiveImport`). Its name is the note's own name; when a note of that name is already
+    /// here, a number follows it ("講義 2"). If the same note is already here (the same id), the
+    /// new one gets an id of its own, so nothing is overwritten. Off the main thread.
     func importArchive(_ data: Data, name: String) throws -> URL {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let files = try Zip.extract(data, to: temporary)
-        guard let top = files.first?.split(separator: "/").first.map(String.init) else { throw NoteFileError.notANote }
-        let package = temporary.appendingPathComponent(top)
-        var toc = try NoteFileStore.readTOC(at: package)
-        // The name: the title kept in the note (the folder inside the zip has a fixed ASCII name).
-        var title = toc.title.trimmingCharacters(in: .whitespaces)
-        if title.isEmpty { title = name }
+        let unpacked = try NoteArchiveImport.unpack(data, into: temporary)
+        let package = unpacked.package
+        var toc = unpacked.toc
+        var title = toc.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { title = name.trimmingCharacters(in: .whitespacesAndNewlines) }
         if Self.list(root: root, open: [:], thumbnails: false).contains(where: { $0.id == toc.id }) {
             toc.id = UUID()
-            title += " のコピー"
-            try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: package.appendingPathComponent(NoteFormat.tocFile))
         }
         let target = uniqueURL(for: title)
-        try FileManager.default.moveItem(at: package, to: target)
+        // The name shown is the file's; the note keeps the same one inside.
+        toc.title = target.deletingPathExtension().lastPathComponent
+        if toc != unpacked.toc {
+            try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: package.appendingPathComponent(NoteFormat.tocFile))
+        }
+        // Into the library (iCloud Drive's FlowNote folder when that is where the notes are).
+        var moveError: Error?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { url in
+            do { try FileManager.default.moveItem(at: package, to: url) } catch { moveError = error }
+        }
+        if let error = coordinationError ?? moveError { throw error }
         changed()
         return target
     }
