@@ -306,13 +306,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return CGSize(width: page.width, height: page.height)
     }
 
-    /// The template of the page (blank paper for an imported PDF page).
-    private func template(ofPage index: Int) -> NoteTemplate {
-        let background = note.toc.pages[index].background
-        if background.kind == .template, let def = note.toc.template(background.template) { return def }
-        return TemplateLibrary.builtInPlain
-    }
-
     /// Inserts a page with the template `item` at `index` (a paper at the current page's size, a
     /// PDF or picture template at its own; see `TemplateLibrary.pageSize`).
     /// The new page's tiles (ruled lines, PDF) are drawn first, for everything the scroll will
@@ -2061,8 +2054,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         pullLabel.isHidden = !armed
         if armed {
             if hapticsToggle.isOn { impactFeedback.impactOccurred() }
-            let last = note.pageCount - 1
-            preparedPage = note.preparePage(template: template(ofPage: last), like: last)
+            preparedPage = note.paperCopy(of: note.pageCount - 1)
             FrameLog.shared.mark("「離すと追加」表示・新しいページを準備")
         } else {
             preparedPage = nil  // pulled back: letting go now adds nothing
@@ -2072,12 +2064,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private var preparedPage: NotePage?
 
-    /// Let go while armed: the prepared page (like the last one) is added.
+    /// Let go while armed: the prepared page (the last page's paper, as "現在のテンプレート") is added.
     func addPageFromPull() {
         guard pullArmed else { return }
         pullArmed = false
         pullLabel.isHidden = true
-        let page = preparedPage ?? note.preparePage(template: template(ofPage: note.pageCount - 1), like: note.pageCount - 1)
+        let page = preparedPage ?? note.paperCopy(of: note.pageCount - 1)
         preparedPage = nil
         note.insertPages([page], at: note.pageCount)
     }
