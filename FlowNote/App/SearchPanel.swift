@@ -246,8 +246,8 @@ final class SearchPanelView: UIView, UITableViewDataSource, UITableViewDelegate,
     private let foot = UIVisualEffectView(effect: UIBlurEffect(style: .extraLight))
     private let footShade = UIView()
     let messageLabel = UILabel()
-    private lazy var previous = SearchStyle.stepButton(false) { [weak self] in self?.onStep?(-1) }
-    private lazy var next = SearchStyle.stepButton(true) { [weak self] in self?.onStep?(1) }
+    private lazy var previousButton = SearchStyle.stepButton(false) { [weak self] in self?.onStep?(-1) }
+    private lazy var nextButton = SearchStyle.stepButton(true) { [weak self] in self?.onStep?(1) }
     private let edge = UIView()
 
     private(set) var hits: [NoteSearch.Hit] = []
@@ -320,7 +320,7 @@ final class SearchPanelView: UIView, UITableViewDataSource, UITableViewDelegate,
         messageLabel.textAlignment = .right
         messageLabel.adjustsFontSizeToFitWidth = true
         messageLabel.minimumScaleFactor = 0.8
-        for v in [messageLabel, previous, next] as [UIView] { foot.contentView.addSubview(v) }
+        for v in [messageLabel, previousButton, nextButton] as [UIView] { foot.contentView.addSubview(v) }
         edge.backgroundColor = SearchStyle.panelEdge
         for v in [table, titleLabel, closeButton, fieldBox, foot, edge] as [UIView] { addSubview(v) }
         for v in [magnifier, field, clearButton] as [UIView] { fieldBox.addSubview(v) }
@@ -345,9 +345,9 @@ final class SearchPanelView: UIView, UITableViewDataSource, UITableViewDelegate,
         foot.frame = CGRect(x: 0, y: h - footHeight, width: w, height: footHeight)
         footShade.frame = foot.bounds
         let s = SearchStyle.stepSize, cy = SearchStyle.footHeight / 2
-        next.frame = CGRect(x: w - 8 - s, y: cy - s / 2, width: s, height: s)
-        previous.frame = CGRect(x: next.frame.minX - 7 - s, y: cy - s / 2, width: s, height: s)
-        messageLabel.frame = CGRect(x: 16, y: cy - 10, width: previous.frame.minX - 15.5 - 16, height: 20)
+        nextButton.frame = CGRect(x: w - 8 - s, y: cy - s / 2, width: s, height: s)
+        previousButton.frame = CGRect(x: nextButton.frame.minX - 7 - s, y: cy - s / 2, width: s, height: s)
+        messageLabel.frame = CGRect(x: 16, y: cy - 10, width: previousButton.frame.minX - 15.5 - 16, height: 20)
         let top = SearchStyle.fieldTop + SearchStyle.fieldHeight + SearchStyle.listGap
         table.frame = CGRect(x: 0, y: top, width: w, height: h - top)
         table.contentInset.bottom = footHeight
@@ -416,8 +416,8 @@ final class SearchPanelView: UIView, UITableViewDataSource, UITableViewDelegate,
         messageLabel.text = query.isEmpty ? "" : SearchStyle.messageText(hits.count)
         let on = !hits.isEmpty
         foot.isHidden = query.isEmpty
-        previous.isEnabled = on
-        next.isEnabled = on
+        previousButton.isEnabled = on
+        nextButton.isEnabled = on
     }
 
     // MARK: Table
@@ -468,8 +468,8 @@ final class SearchStripView: UIView {
     let closeButton = UIButton(type: .system)
     let chip = UIButton(type: .custom)
     let messageLabel = UILabel()
-    private lazy var previous = SearchStyle.stepButton(false) { [weak self] in self?.onStep?(-1) }
-    private lazy var next = SearchStyle.stepButton(true) { [weak self] in self?.onStep?(1) }
+    private lazy var previousButton = SearchStyle.stepButton(false) { [weak self] in self?.onStep?(-1) }
+    private lazy var nextButton = SearchStyle.stepButton(true) { [weak self] in self?.onStep?(1) }
 
     var onEnd: (() -> Void)?
     var onReopen: (() -> Void)?
@@ -495,7 +495,7 @@ final class SearchStripView: UIView {
         messageLabel.font = .systemFont(ofSize: 13)
         messageLabel.textColor = SearchStyle.message
         messageLabel.textAlignment = .right
-        for v in [closeButton, chip, messageLabel, previous, next] as [UIView] { addSubview(v) }
+        for v in [closeButton, chip, messageLabel, previousButton, nextButton] as [UIView] { addSubview(v) }
     }
 
     @available(*, unavailable)
@@ -504,8 +504,8 @@ final class SearchStripView: UIView {
     func show(query: String, count: Int) {
         chip.setTitle(query, for: .normal)
         messageLabel.text = SearchStyle.messageText(count)
-        previous.isEnabled = count > 0
-        next.isEnabled = count > 0
+        previousButton.isEnabled = count > 0
+        nextButton.isEnabled = count > 0
         setNeedsLayout()
     }
 
@@ -515,10 +515,10 @@ final class SearchStripView: UIView {
         let cy = SearchStyle.stripHeight / 2, s = SearchStyle.stepSize
         closeButton.sizeToFit()
         closeButton.frame = CGRect(x: left + 17.5, y: cy - 22, width: closeButton.bounds.width, height: 44)
-        next.frame = CGRect(x: right - 16 - s, y: cy - s / 2, width: s, height: s)
-        previous.frame = CGRect(x: next.frame.minX - 6 - s, y: cy - s / 2, width: s, height: s)
+        nextButton.frame = CGRect(x: right - 16 - s, y: cy - s / 2, width: s, height: s)
+        previousButton.frame = CGRect(x: nextButton.frame.minX - 6 - s, y: cy - s / 2, width: s, height: s)
         let messageWidth = messageLabel.sizeThatFits(CGSize(width: 400, height: 20)).width
-        messageLabel.frame = CGRect(x: previous.frame.minX - 13 - messageWidth, y: cy - 10, width: messageWidth, height: 20)
+        messageLabel.frame = CGRect(x: previousButton.frame.minX - 13 - messageWidth, y: cy - 10, width: messageWidth, height: 20)
         let chipX = closeButton.frame.maxX + 15.5
         let text = chip.titleLabel?.sizeThatFits(CGSize(width: 400, height: 25)).width ?? 0
         let chipWidth = min(text + 17, max(messageLabel.frame.minX - 16 - chipX, 40))
