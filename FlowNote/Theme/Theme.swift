@@ -17,7 +17,7 @@ import UIKit
 ///         "page-copy":  { "symbol": "doc.on.doc", "render": "fill", "pointSize": 16, "weight": "medium" },
 ///         "add-paste":  { "symbol": "doc.on.clipboard", "render": "original", "color": "#294C7F" }
 ///       },
-///       "colors": {}
+///       "colors": { "home.newButton": "#117BC5", "home.selectionCircleEmpty": "#78788033" }
 ///     }
 ///
 /// render: "fill" — the shape only, in the colour the app gives it (one colour);
@@ -25,8 +25,9 @@ import UIKit
 /// pen's). Optional per icon (and per layer): "scale" (about the middle), "offset" [x, y] in
 /// points, and per icon "size" [w, h] (points; else the SVG's own size). Instead of "file",
 /// a part can name an SF Symbol ("symbol", with optional "pointSize" and "weight"); drawn
-/// "original" it is in its "color" (#RRGGBB), else its own colours. Unknown keys are
-/// ignored ("colors" is kept for later). An icon the theme does not have, or gets wrong, is
+/// "original" it is in its "color" (#RRGGBB), else its own colours. "colors": the colours of
+/// places by id (#RRGGBB or #RRGGBBAA; see `ThemeColors`); a place the theme does not colour
+/// keeps the app's own colour. Unknown keys are ignored. An icon the theme does not have, or gets wrong, is
 /// the SF Symbol (or the app's plain look) — never a crash.
 final class Theme {
     static let shared = Theme()
@@ -92,6 +93,7 @@ final class Theme {
     private var entries: [String: Entry] = [:]
     private var drawings: [String: SVGImage] = [:]
     private var images: [String: UIImage] = [:]
+    private var colors: [String: UIColor] = [:]
 
     init(folder: URL? = nil) {
         self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -183,6 +185,11 @@ final class Theme {
         return drawing
     }
 
+    // MARK: Colours
+
+    /// The theme's colour for a place (`ThemeColors`), else nil (the app's own colour).
+    func color(_ id: String) -> UIColor? { colors[id] }
+
     // MARK: Reading a theme in
 
     /// Reads `theme.json` in the kept folder (nothing there: no theme).
@@ -190,14 +197,17 @@ final class Theme {
         entries = [:]
         drawings = [:]
         images = [:]
+        colors = [:]
         name = nil
         guard let data = try? Data(contentsOf: current.appendingPathComponent("theme.json")),
               let parsed = try? Self.parse(data) else { return }
         entries = parsed.entries
+        colors = parsed.colors
         name = parsed.name
     }
 
-    private static func parse(_ data: Data) throws -> (name: String, entries: [String: Entry], skipped: [String]) {
+    private static func parse(_ data: Data) throws -> (name: String, entries: [String: Entry], colors: [String: UIColor],
+                                                       skipped: [String]) {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Problem(message: "theme.json を読めません（JSONの書き方の誤り）")
         }
@@ -227,7 +237,7 @@ final class Theme {
                 guard scale > 0, scale < 10 else { return nil }
                 var made = Part(source: source, render: layered ? render : (render == .accent ? .fill : render),
                                 scale: scale, offset: offset)
-                made.color = (d["color"] as? String).flatMap(color)
+                made.color = (d["color"] as? String).flatMap(hexColor)
                 made.pointSize = (d["pointSize"] as? NSNumber).map { CGFloat(truncating: $0) }.flatMap { $0 > 0 && $0 < 200 ? $0 : nil }
                 made.weight = (d["weight"] as? String).flatMap(weight)
                 return made
@@ -247,7 +257,11 @@ final class Theme {
                 skipped.append(id)
             }
         }
-        return (name, entries, skipped.sorted())
+        var colors: [String: UIColor] = [:]
+        for (id, value) in (root["colors"] as? [String: Any]) ?? [:] {
+            if let text = value as? String, let made = hexColor(text) { colors[id] = made }
+        }
+        return (name, entries, colors, skipped.sorted())
     }
 
     /// An SF Symbol's name ("pencil.tip"): letters, digits and dots only.
@@ -255,12 +269,14 @@ final class Theme {
         !name.isEmpty && name.count < 100 && name.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "." }
     }
 
-    /// "#RRGGBB" (or "RRGGBB").
-    private static func color(_ text: String) -> UIColor? {
+    /// "#RRGGBB" or "#RRGGBBAA" (the "#" may be left out).
+    static func hexColor(_ text: String) -> UIColor? {
         let hex = text.hasPrefix("#") ? String(text.dropFirst()) : text
-        guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return nil }
-        return UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
-                       blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        guard hex.count == 6 || hex.count == 8, hex.allSatisfy(\.isHexDigit), let v = UInt64(hex, radix: 16) else { return nil }
+        let rgb = hex.count == 8 ? v >> 8 : v
+        let alpha = hex.count == 8 ? CGFloat(v & 0xFF) / 255 : 1
+        return UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255,
+                       blue: CGFloat(rgb & 0xFF) / 255, alpha: alpha)
     }
 
     private static func weight(_ text: String) -> UIImage.SymbolWeight? {
@@ -408,6 +424,34 @@ enum ThemeIcons {
         add("export-pdf", "書き出し画面：PDF", "doc.richtext", 21)
         add("export-image", "書き出し画面：イメージ", "photo", 21)
         add("export-flownote", "書き出し画面：FlowNote", "scribble", 21)
+        // The home screen (the list of notes).
+        add("home-documents", "ホーム：書類", "folder", 20)
+        add("home-documents-selected", "ホーム：書類（選んだとき、色付き）", nil)
+        add("home-favorites", "ホーム：よく使う項目", "star.square.on.square", 18)
+        add("home-favorites-selected", "ホーム：よく使う項目（選んだとき、色付き）", nil)
+        add("home-settings", "ホーム：設定", "gearshape")
+        add("home-filter", "ホーム：絞り込み", "line.3.horizontal.decrease", 18)
+        add("home-plus", "ホーム：「新規」の＋", "plus", 17, .medium)
+        add("home-view-list", "ホーム：リスト", "list.bullet", 18)
+        add("home-view-grid", "ホーム：グリッド", "square.grid.2x2", 18)
+        add("home-star", "ホーム：よく使う項目の星（線）", "star", 19)
+        add("home-star-filled", "ホーム：よく使う項目の星（塗り）", "star.fill", 19)
+        add("home-grid-star-on", "ホーム：グリッドの星（あり、色付き）", nil)
+        add("home-grid-star-off", "ホーム：グリッドの星（なし、色付き）", nil)
+        add("home-chevron-down", "ホーム：リストのシェブロン", "chevron.down", 15, .medium)
+        add("home-chevron-small", "ホーム：グリッドの小さいシェブロン", "chevron.down", 8, .semibold)
+        add("home-chevron-right", "ホーム：フォルダの >", "chevron.right", 14, .medium)
+        add("home-sort-up", "ホーム：並べ替え（昇順）", "chevron.up", 12, .medium)
+        add("home-sort-down", "ホーム：並べ替え（降順）", "chevron.down", 12, .medium)
+        add("home-menu-check", "ホーム：吹き出しの ✓", "checkmark", 13, .semibold)
+        add("home-menu-select", "ホーム：項目を選択", "checkmark.circle", 18)
+        add("home-export", "ホーム選択：書き出す", "square.and.arrow.up", 19)
+        add("home-duplicate", "ホーム選択：複製", "plus.square.on.square", 19)
+        add("home-move", "ホーム選択：移動", "rectangle.portrait.and.arrow.right", 19)
+        add("home-trash", "ホーム選択：ゴミ箱", "trash", 19)
+        add("home-select-on", "ホーム：選んだ丸（色付き）", nil)
+        add("home-select-off", "ホーム：選んでいない丸（色付き）", nil)
+        add("home-folder", "ホーム：フォルダの絵（色付き）", nil)
         return p
     }()
 
