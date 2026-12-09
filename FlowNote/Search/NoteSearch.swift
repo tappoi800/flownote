@@ -18,6 +18,10 @@ enum NoteSearch {
         /// Where to highlight: page points, top-left origin.
         var rects: [CGRect]
         var source: String
+        /// Only the matching characters (part of each line in `rects`), page points: what is
+        /// coloured on the page and in the result's picture. Placed by where the characters fall
+        /// along the line (the index keeps lines, not each character's place).
+        var marks: [CGRect] = []
     }
 
     struct NoteResult {
@@ -68,8 +72,16 @@ enum NoteSearch {
         while from < joined.endIndex, let range = joined.range(of: key, options: [], range: from..<joined.endIndex) {
             let touched = bounds.indices.filter { bounds[$0].start < range.upperBound && range.lowerBound < bounds[$0].end }
             let text = touched.map { lines[$0].text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: " ")
+            let marks = touched.map { i -> CGRect in
+                let line = lines[i], count = max(line.key.count, 1)
+                let a = joined.distance(from: bounds[i].start, to: max(range.lowerBound, bounds[i].start))
+                let b = joined.distance(from: bounds[i].start, to: min(range.upperBound, bounds[i].end))
+                return CGRect(x: line.x + line.w * Double(a) / Double(count), y: line.y,
+                              width: line.w * Double(b - a) / Double(count), height: line.h)
+            }
             hits.append(Hit(noteID: noteID, pageID: pageID, pageIndex: pageIndex, snippet: String(text.prefix(80)),
-                            rects: touched.map { lines[$0].rect }, source: touched.first.map { lines[$0].source } ?? "pdf"))
+                            rects: touched.map { lines[$0].rect }, source: touched.first.map { lines[$0].source } ?? "pdf",
+                            marks: marks))
             from = range.upperBound
         }
         return hits

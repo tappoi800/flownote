@@ -183,7 +183,7 @@ jobs:
 
           # The tab strip with many tabs: the open one held at the left / right, the first one
           # open, search opened and closed again, and a narrow strip (narrower tabs).
-          for mode in left right first search-open search-closed narrow; do
+          for mode in left right first search-open search-closed narrow detail; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 11
