@@ -129,6 +129,29 @@ final class LassoBarTests: XCTestCase {
         library.close(note)
     }
 
+    func testCopyPutsTheSelectionDownAndTheBarGoes() throws {
+        let (note, editor) = try editor(colors: [Self.black, Self.red])
+        lassoPage(editor)
+        XCTAssertNotNil(editor.lassoBarFrameForTesting)
+        editor.lassoActionForTesting(.copy)
+        XCTAssertNil(editor.selectionForTesting, "copied, then let go")
+        XCTAssertNil(editor.lassoBarFrameForTesting, "the bar goes")
+        editor.syncForTesting()
+        XCTAssertEqual(note.ink(0).count, 2, "the strokes stay where they were")
+        library.close(note)
+    }
+
+    func testToolsWithNothingToSetLeaveTheSubBarEmpty() throws {
+        let (note, editor) = try editor(colors: [Self.black])
+        for tool in [ChromeTool.lasso, .textBox, .image, .laser, .sticker] {
+            editor.chromeTapped(tool)
+            XCTAssertTrue(editor.subBarContentForTesting.isEmpty, "\(tool): no name shown")
+        }
+        editor.chromeTapped(.pen)
+        XCTAssertFalse(editor.subBarContentForTesting.isEmpty, "the pen still has its bar")
+        library.close(note)
+    }
+
     // MARK: - Where the bar goes
 
     func testPlacedAboveCentredAndKeptOnScreen() {
