@@ -767,7 +767,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             return
         }
         guard chromeWritingTool == Self.chromeTool(for: tool) else {
-            subBarView.setItems(SubBarItems.note("\(chromeWritingTool.label)（準備中）"), animated: animated)
+            // Nothing to set for it yet: the sub bar keeps only undo / redo.
+            subBarView.setItems([], animated: animated)
             return
         }
         switch tool {
@@ -783,7 +784,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 PenSettings.shared.setEraserSize(Self.eraserSizes[i])
             }), animated: animated)
         case .lasso:
-            subBarView.setItems(SubBarItems.note("投げ縄：囲んで選ぶ"), animated: animated)
+            subBarView.setItems([], animated: animated)  // nothing to set: only undo / redo
         }
     }
 
@@ -2348,6 +2349,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var manipulatingForTesting: Bool { manipulation != nil }
     func syncForTesting() { syncToNote() }
     var subBarFrameForTesting: CGRect { subBarView?.frame ?? .zero }
+    /// What the sub bar shows besides undo / redo (its buttons and labels).
+    var subBarContentForTesting: [UIView] {
+        guard let content = subBarView?.content else { return [] }
+        return (content as? UIStackView)?.arrangedSubviews ?? [content]
+    }
     var searchHitsForTesting: [NoteSearch.Hit] { searchHits }
     var searchIndexForTesting: Int { searchIndex }
     var sideToolForTesting: ChromeTool? { toolBarView.sideTool }
@@ -3153,8 +3159,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             clipboard = clipboardCopy(of: selection)
             removeSelection()
         case .copy:
+            // Copied, then put down (as Goodnotes): the lasso and the bar go.
             guard let selection else { return }
             clipboard = clipboardCopy(of: selection)
+            commitSelection()
         case .duplicate:
             // The original is put down where it is; a copy, slightly offset, becomes the selection.
             guard let selection else { return }
