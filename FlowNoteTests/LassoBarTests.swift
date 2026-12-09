@@ -1,3 +1,4 @@
+import simd
 import UIKit
 import XCTest
 @testable import FlowNote
