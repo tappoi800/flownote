@@ -20,6 +20,10 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         self.page = page
         self.library = library
         options = HomeViewOptions.load(page)
+        // CI screenshots: `-FlowNoteHomeLayout grid` (for this run only; nothing is kept).
+        if let layout = UserDefaults.standard.string(forKey: "FlowNoteHomeLayout").flatMap(HomeLayout.init) {
+            options.layout = layout
+        }
         super.init(nibName: nil, bundle: nil)
         title = page.title
     }
@@ -73,6 +77,17 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             self.collectionView.reloadData()
         }
         show(NoteLibrary.shared.entries)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // CI screenshots: `-FlowNoteHomeSelect YES` opens selection mode with the first note chosen.
+        if UserDefaults.standard.bool(forKey: "FlowNoteHomeSelect"), !selecting, canChange, let first = items.first {
+            setSelecting(true)
+            checked.insert(NoteLibrary.key(first.url))
+            collectionView.reloadData()
+            selectionChanged()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -307,7 +322,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             navigationItem.rightBarButtonItems = [done]
             return
         }
-        navigationItem.leftBarButtonItem = nil
+        navigationItem.leftBarButtonItems = nil
         let settings = UIBarButtonItem(image: HomeIcon.image("home-settings"), primaryAction: UIAction { [weak self] _ in
             self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
         })
@@ -319,7 +334,13 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         })
         search.accessibilityLabel = "検索"
         search.accessibilityIdentifier = "home.search"
-        navigationItem.rightBarButtonItems = [settings, search]
+        // The iPhone's floating tab panel sits at the top right: its buttons go on the left.
+        if traitCollection.userInterfaceIdiom == .phone {
+            navigationItem.rightBarButtonItems = nil
+            navigationItem.leftBarButtonItems = [settings, search]
+        } else {
+            navigationItem.rightBarButtonItems = [settings, search]
+        }
     }
 
     func setSelecting(_ on: Bool) {
@@ -402,9 +423,10 @@ final class HomeHeaderRow: UIView {
         }])
         var config = UIButton.Configuration.filled()
         config.title = "新規"
-        config.imagePadding = 8
+        config.imagePadding = 6
         config.cornerStyle = .capsule
-        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16)
+        config.titleLineBreakMode = .byClipping
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 12)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = UIFont.systemFont(ofSize: 17, weight: .medium)

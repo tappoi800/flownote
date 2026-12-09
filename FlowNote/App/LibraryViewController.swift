@@ -95,6 +95,15 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
             stack.additionalSafeAreaInsets.bottom = max(0, HomeBottomBar.gap + HomeBottomBar.height + 8 - view.safeAreaInsets.bottom)
         }
         view.bringSubviewToFront(bottomBar)
+        // The large title 20 in from the list's left edge (beside the sidebar the bar's own
+        // margin came out as 0).
+        let bar = stack.navigationBar
+        if bar.directionalLayoutMargins.leading < 20 {
+            var margins = bar.directionalLayoutMargins
+            margins.leading = 20
+            bar.preservesSuperviewLayoutMargins = false
+            bar.directionalLayoutMargins = margins
+        }
     }
 
     /// Shows a page (its list keeps its place and settings).
