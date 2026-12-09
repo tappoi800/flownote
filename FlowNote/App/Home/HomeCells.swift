@@ -1,0 +1,207 @@
+import UIKit
+
+/// A note's cover on the home screen: the picture kept as it is (aspect fit, never stretched),
+/// with a light shadow; a plain page while there is none.
+final class HomePreview: UIView {
+    private let picture = UIImageView()
+    /// Where the cover is drawn (inside the box given to `place`).
+    private(set) var pictureFrame: CGRect = .zero
+    var image: UIImage? { didSet { picture.image = image; setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        picture.contentMode = .scaleToFill
+        picture.layer.borderWidth = 0.5
+        picture.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
+        picture.layer.shadowColor = UIColor.black.cgColor
+        picture.layer.shadowOpacity = 0.18
+        picture.layer.shadowRadius = 2.5
+        picture.layer.shadowOffset = CGSize(width: 0, height: 1)
+        picture.backgroundColor = .white
+        addSubview(picture)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The cover's rectangle in `box`: as big as fits with its own proportions (A4 portrait
+    /// without a cover), centred across; at the box's bottom or centred down.
+    static func fit(_ size: CGSize?, in box: CGRect, bottom: Bool) -> CGRect {
+        let size = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? CGSize(width: 595, height: 842)
+        let scale = min(box.width / size.width, box.height / size.height)
+        let w = (size.width * scale).rounded(), h = (size.height * scale).rounded()
+        let y = bottom ? box.maxY - h : box.midY - h / 2
+        return CGRect(x: box.midX - w / 2, y: y, width: w, height: h)
+    }
+
+    func place(in box: CGRect, bottom: Bool) {
+        frame = box
+        pictureFrame = Self.fit(image?.size, in: CGRect(origin: .zero, size: box.size), bottom: bottom)
+        picture.frame = pictureFrame
+        picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
+    }
+}
+
+/// What a cell shows and does (set by the list each time it is used).
+struct HomeCellModel {
+    let entry: NoteLibrary.Entry
+    let starred: Bool
+    let selecting: Bool
+    let checked: Bool
+    let dateText: String
+    let canStar: Bool
+}
+
+/// One row of the list (84 high, Goodnotes' measured places).
+final class HomeListCell: UICollectionViewCell {
+    static let id = "home.list"
+    static let height: CGFloat = 84
+
+    let preview = HomePreview()
+    private let name = UILabel()
+    private let date = UILabel()
+    let chevron = UIButton(type: .custom)
+    let star = UIButton(type: .custom)
+    private let circle = HomeSelectionCircle()
+    private let line = UIView()
+    private var selecting = false
+    var onChevron: ((UIView) -> Void)?
+    var onStar: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        name.font = .systemFont(ofSize: 17)
+        name.adjustsFontSizeToFitWidth = true
+        name.minimumScaleFactor = 0.75
+        name.lineBreakMode = .byTruncatingTail
+        date.font = .systemFont(ofSize: 13)
+        chevron.accessibilityLabel = "メニュー"
+        chevron.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onChevron?(self.chevron)
+        }, for: .touchUpInside)
+        star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
+        [preview, name, date, chevron, star, circle, line].forEach(contentView.addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func configure(_ model: HomeCellModel) {
+        selecting = model.selecting
+        preview.image = model.entry.thumbnail
+        name.text = model.entry.title
+        name.textColor = HomeColors.label
+        date.text = model.dateText
+        date.textColor = HomeColors.secondaryLabel
+        chevron.setImage(HomeIcon.image("home-chevron-down"), for: .normal)
+        chevron.tintColor = HomeColors.chevron
+        star.setImage(HomeIcon.image(model.starred ? "home-star-filled" : "home-star"), for: .normal)
+        star.tintColor = model.starred ? HomeColors.star : HomeColors.label
+        star.accessibilityLabel = model.starred ? "よく使う項目から外す" : "よく使う項目に入れる"
+        star.isHidden = model.selecting || !model.canStar
+        circle.isHidden = !model.selecting
+        circle.isChecked = model.checked
+        line.backgroundColor = HomeColors.separator
+        accessibilityIdentifier = "note-\(model.entry.title)"
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = contentView.bounds.width, mid = contentView.bounds.midY
+        let shift: CGFloat = selecting ? 50 : 0
+        circle.center = CGPoint(x: 32, y: mid)
+        preview.place(in: CGRect(x: 18 + shift, y: mid - 27.5, width: 63, height: 55), bottom: false)
+        chevron.frame = CGRect(x: w - 104 - 22, y: mid - 22, width: 44, height: 44)
+        star.frame = CGRect(x: w - 60 - 22, y: mid - 22, width: 44, height: 44)
+        let textRight = w - 104 - 30
+        name.frame = CGRect(x: 96 + shift, y: mid - 9 - 11, width: max(0, textRight - 96 - shift), height: 22)
+        date.frame = CGRect(x: 96 + shift, y: mid + 10.5 - 9, width: max(0, textRight - 96 - shift), height: 18)
+        let hair = 1 / max(1, traitCollection.displayScale)
+        line.frame = CGRect(x: 18 + shift, y: contentView.bounds.height - hair, width: max(0, w - 34 - shift), height: hair)
+    }
+}
+
+/// One note in the grid: the cover at the bottom of its box, the name (centred, two lines at
+/// most) with a small chevron, the date; the star on the cover's corner.
+final class HomeGridCell: UICollectionViewCell {
+    static let id = "home.grid"
+
+    let preview = HomePreview()
+    private let name = UILabel()
+    private let date = UILabel()
+    let chevron = UIButton(type: .custom)
+    let star = UIButton(type: .custom)
+    private let circle = HomeSelectionCircle()
+    var metrics = HomeGridMetrics.make(width: 576, narrow: false)
+    var onChevron: ((UIView) -> Void)?
+    var onStar: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        name.numberOfLines = 2
+        name.textAlignment = .center
+        name.lineBreakMode = .byTruncatingTail
+        date.textAlignment = .center
+        chevron.accessibilityLabel = "メニュー"
+        chevron.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onChevron?(self.chevron)
+        }, for: .touchUpInside)
+        star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
+        [preview, name, date, chevron, star, circle].forEach(contentView.addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func configure(_ model: HomeCellModel, metrics: HomeGridMetrics) {
+        self.metrics = metrics
+        preview.image = model.entry.thumbnail
+        name.text = model.entry.title
+        name.font = .systemFont(ofSize: metrics.narrow ? 14 : 16)
+        name.textColor = HomeColors.label
+        date.text = model.dateText
+        date.font = .systemFont(ofSize: metrics.narrow ? 12 : 13)
+        date.textColor = HomeColors.secondaryLabel
+        chevron.setImage(HomeIcon.image("home-chevron-small"), for: .normal)
+        chevron.tintColor = HomeColors.chevronSmall
+        if let themed = HomeIcon.original(model.starred ? "home-grid-star-on" : "home-grid-star-off") {
+            star.setImage(themed, for: .normal)
+        } else {
+            // Plain look: a filled star, in the star colour when on, else light grey with a shadow.
+            let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+            star.setImage(UIImage(systemName: "star.fill", withConfiguration: config), for: .normal)
+            star.tintColor = model.starred ? HomeColors.star : UIColor.systemGray3
+        }
+        star.layer.shadowColor = UIColor.black.cgColor
+        star.layer.shadowOpacity = model.starred ? 0 : 0.25
+        star.layer.shadowRadius = 1.5
+        star.layer.shadowOffset = .zero
+        star.accessibilityLabel = model.starred ? "よく使う項目から外す" : "よく使う項目に入れる"
+        star.isHidden = model.selecting || !model.canStar
+        circle.isHidden = !model.selecting
+        circle.isChecked = model.checked
+        accessibilityIdentifier = "note-\(model.entry.title)"
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = contentView.bounds.width, box = metrics.box
+        preview.place(in: CGRect(x: (w - box.width) / 2, y: 10, width: box.width, height: box.height), bottom: true)
+        let cover = preview.pictureFrame.offsetBy(dx: preview.frame.minX, dy: preview.frame.minY)
+        star.frame = CGRect(x: cover.maxX - 17 - 18, y: cover.minY + 17 - 18, width: 36, height: 36)
+        circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.narrow ? 24 : 34))
+        let maxName = w - 24 - 14
+        let fitted = name.sizeThatFits(CGSize(width: maxName, height: 60))
+        let nameSize = CGSize(width: min(maxName, ceil(fitted.width)), height: ceil(fitted.height))
+        let nameTop = 10 + box.height + (metrics.narrow ? 10 : 19)
+        name.frame = CGRect(x: (w - nameSize.width) / 2 - 7, y: nameTop, width: nameSize.width, height: nameSize.height)
+        let lastLine = name.font.lineHeight / 2
+        chevron.frame = CGRect(x: name.frame.maxX + 1, y: name.frame.maxY - lastLine - 11, width: 22, height: 22)
+        date.frame = CGRect(x: 4, y: name.frame.maxY + 2, width: w - 8, height: 17)
+    }
+}

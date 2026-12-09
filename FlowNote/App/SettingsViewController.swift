@@ -2,7 +2,7 @@ import UIKit
 
 import UniformTypeIdentifiers
 
-/// Settings (prototype): the version; the theme (icons read in from a zip, or the standard
+/// Settings (prototype): the version, where notes are kept, the trash and templates; the theme (icons read in from a zip, or the standard
 /// ones); and — after tapping the version 5 times — a hidden developer section: the frame log
 /// switch and its export.
 final class SettingsViewController: UITableViewController, UIDocumentPickerDelegate {
@@ -21,7 +21,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 4
+        case 0: return CloudStorage.viewingOnly ? 4 : 6
         case Self.themeSection: return 2
         default: return 3
         }
@@ -47,6 +47,8 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
         var content = cell.defaultContentConfiguration()
         cell.accessoryView = nil
+        cell.accessoryType = .none
+        cell.accessibilityIdentifier = nil
         if indexPath.section == 0, indexPath.row == 1 {
             content.text = "ノートの保存場所"
             switch CloudStorage.shared.location?.isCloud {
@@ -68,6 +70,14 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 NotificationCenter.default.post(name: .flowNotePageLayoutChanged, object: nil)
             }, for: .valueChanged)
             cell.accessoryView = toggle
+        } else if indexPath.section == 0, indexPath.row == 4 {
+            content.text = "最近削除した項目"
+            content.secondaryText = "ゴミ箱に入れた書類（30日で消えます）"
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings.trash"
+        } else if indexPath.section == 0, indexPath.row == 5 {
+            content.text = "テンプレート"
+            cell.accessoryType = .disclosureIndicator
         } else if indexPath.section == Self.themeSection, indexPath.row == 0 {
             content.text = "テーマを読み込む"
             content.secondaryText = Theme.shared.name.map { "使用中：\($0)" } ?? "使用中：標準（SF Symbols）"
@@ -104,6 +114,14 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0, indexPath.row == 2 {
             return present(CloudStorage.keepDownloadedGuide(), animated: true)
+        }
+        if indexPath.section == 0, indexPath.row == 4 {
+            navigationController?.pushViewController(TrashViewController(style: .insetGrouped), animated: true)
+            return
+        }
+        if indexPath.section == 0, indexPath.row == 5 {
+            navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
+            return
         }
         if indexPath.section == 0 {
             guard indexPath.row == 0, !showDeveloper else { return }

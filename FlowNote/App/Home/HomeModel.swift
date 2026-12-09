@@ -1,0 +1,222 @@
+import UIKit
+
+// The home screen's rules that do not draw anything: its pages, how each page lists its notes
+// (kept on this device), the favourites (kept on this device, by note id; nothing is written
+// into the notes), the dates shown and the grid's sizes.
+
+/// The home screen's pages (the sidebar, or the bottom bar in a narrow window).
+enum HomePage: String, CaseIterable {
+    case documents, favorites
+
+    var title: String {
+        switch self {
+        case .documents: return "書類"
+        case .favorites: return "よく使う項目"
+        }
+    }
+
+    /// The bottom bar's shorter label.
+    var shortTitle: String {
+        switch self {
+        case .documents: return "書類"
+        case .favorites: return "よく使う"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .documents: return "home-documents"
+        case .favorites: return "home-favorites"
+        }
+    }
+}
+
+enum HomeLayout: String {
+    case list, grid
+}
+
+enum HomeSort: String, CaseIterable {
+    case created, modified, name, kind
+
+    var title: String {
+        switch self {
+        case .created: return "作成日"
+        case .modified: return "最終変更日"
+        case .name: return "名前"
+        case .kind: return "タイプ"
+        }
+    }
+
+    /// The direction a sort starts in when it is chosen: dates newest first, names A to Z.
+    var startsAscending: Bool { self == .name || self == .kind }
+}
+
+enum HomeFilter: String, CaseIterable {
+    case all, documents, folders
+
+    var title: String {
+        switch self {
+        case .all: return "すべて"
+        case .documents: return "書類"
+        case .folders: return "フォルダ"
+        }
+    }
+}
+
+/// How one page lists its notes. Kept per page on this device (UserDefaults), never in a note.
+struct HomeViewOptions: Equatable {
+    var layout: HomeLayout = .list
+    var sort: HomeSort = .name
+    var ascending = true
+    var filter: HomeFilter = .all
+
+    static func key(_ page: HomePage) -> String { "FlowNoteHome.\(page.rawValue)" }
+
+    static func load(_ page: HomePage, from defaults: UserDefaults = .standard) -> HomeViewOptions {
+        var options = HomeViewOptions()
+        guard let saved = defaults.dictionary(forKey: key(page)) as? [String: String] else { return options }
+        if let layout = saved["layout"].flatMap(HomeLayout.init) { options.layout = layout }
+        if let sort = saved["sort"].flatMap(HomeSort.init) { options.sort = sort }
+        if let ascending = saved["ascending"] { options.ascending = ascending == "yes" }
+        if let filter = saved["filter"].flatMap(HomeFilter.init) { options.filter = filter }
+        return options
+    }
+
+    func save(_ page: HomePage, to defaults: UserDefaults = .standard) {
+        defaults.set(["layout": layout.rawValue, "sort": sort.rawValue, "ascending": ascending ? "yes" : "no",
+                      "filter": filter.rawValue], forKey: Self.key(page))
+    }
+
+    /// Choosing a sort in the menu: the one in use again turns its direction round; another
+    /// starts in its own direction.
+    mutating func choose(_ sort: HomeSort) {
+        if sort == self.sort {
+            ascending.toggle()
+        } else {
+            self.sort = sort
+            ascending = sort.startsAscending
+        }
+    }
+
+    /// The notes to show, in order. Notes are the only kind there is so far: "フォルダ" shows
+    /// none, and "タイプ" sorts by name.
+    func arrange(_ entries: [NoteLibrary.Entry]) -> [NoteLibrary.Entry] {
+        guard filter != .folders else { return [] }
+        func byName(_ a: NoteLibrary.Entry, _ b: NoteLibrary.Entry) -> ComparisonResult {
+            a.title.localizedStandardCompare(b.title)
+        }
+        return entries.sorted { a, b in
+            var order: ComparisonResult
+            switch sort {
+            case .created: order = a.created == b.created ? .orderedSame : (a.created < b.created ? .orderedAscending : .orderedDescending)
+            case .modified: order = a.modified == b.modified ? .orderedSame : (a.modified < b.modified ? .orderedAscending : .orderedDescending)
+            case .name, .kind: order = byName(a, b)
+            }
+            if order == .orderedSame { order = byName(a, b) }
+            if order == .orderedSame { order = a.url.path < b.url.path ? .orderedAscending : .orderedDescending }
+            return ascending ? order == .orderedAscending : order == .orderedDescending
+        }
+    }
+}
+
+/// The starred notes ("よく使う項目"), by note id, kept on this device (UserDefaults).
+final class HomeFavorites {
+    static let shared = HomeFavorites()
+    /// Posted (main thread) when a note is starred or unstarred.
+    static let changed = Notification.Name("FlowNoteFavoritesChanged")
+    static let key = "FlowNoteHome.favorites"
+
+    private let defaults: UserDefaults
+    private(set) var ids: Set<UUID>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        ids = Set((defaults.stringArray(forKey: Self.key) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    func contains(_ id: UUID?) -> Bool {
+        id.map(ids.contains) ?? false
+    }
+
+    func set(_ id: UUID, starred: Bool) {
+        let before = ids
+        if starred { ids.insert(id) } else { ids.remove(id) }
+        guard ids != before else { return }
+        defaults.set(ids.map(\.uuidString).sorted(), forKey: Self.key)
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+}
+
+/// The date under a note: "今日 9:11", "昨日 …", "一昨日 …", else "2025/10/14 9:11"; without the
+/// time in a narrow grid.
+enum HomeDate {
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current, withTime: Bool = true) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 99
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = calendar.timeZone
+        let day: String
+        switch days {
+        case 0: day = "今日"
+        case 1: day = "昨日"
+        case 2: day = "一昨日"
+        default:
+            formatter.dateFormat = "yyyy/MM/dd"
+            day = formatter.string(from: date)
+        }
+        guard withTime else { return day }
+        formatter.dateFormat = "H:mm"
+        return "\(day) \(formatter.string(from: date))"
+    }
+}
+
+/// The grid's sizes for a width (Goodnotes' measured: beside the sidebar, 144 × 160 previews
+/// 182 apart, 15 at the sides; in a narrow window, 92 × 102 previews about 126 apart, dates
+/// without the time).
+struct HomeGridMetrics: Equatable {
+    let columns: Int
+    let pitch: CGFloat
+    let side: CGFloat
+    let box: CGSize
+    let rowHeight: CGFloat
+    let narrow: Bool
+
+    static func make(width: CGFloat, narrow: Bool) -> HomeGridMetrics {
+        if narrow {
+            let side: CGFloat = 9
+            let columns = max(2, Int((width - 2 * side) / 126))
+            return HomeGridMetrics(columns: columns, pitch: (width - 2 * side) / CGFloat(columns), side: side,
+                                   box: CGSize(width: 92, height: 102), rowHeight: 190, narrow: true)
+        }
+        let side: CGFloat = 15
+        let columns = max(2, Int((width - 2 * side) / 182))
+        return HomeGridMetrics(columns: columns, pitch: (width - 2 * side) / CGFloat(columns), side: side,
+                               box: CGSize(width: 144, height: 160), rowHeight: 289.5, narrow: false)
+    }
+}
+
+/// The home screen's colours: the theme's ("home.…" in its colors), else the system's plain ones.
+enum HomeColors {
+    static func color(_ id: String, _ standard: UIColor) -> UIColor {
+        Theme.shared.color("home.\(id)") ?? standard
+    }
+
+    static var sidebar: UIColor { color("sidebar.background", .secondarySystemBackground) }
+    static var sidebarSelected: UIColor { color("sidebar.selected", .systemFill) }
+    static var tabBarSelected: UIColor { color("tabbar.selected", .systemFill) }
+    static var label: UIColor { color("label", .label) }
+    static var secondaryLabel: UIColor { color("secondaryLabel", .secondaryLabel) }
+    static var separator: UIColor { color("separator", .separator) }
+    static var newButton: UIColor { color("newButton", .systemBlue) }
+    static var newButtonText: UIColor { color("newButtonText", .white) }
+    static var selectionCircle: UIColor { color("selectionCircle", .systemBlue) }
+    static var selectionCircleEmpty: UIColor { color("selectionCircleEmpty", .systemFill) }
+    static var star: UIColor { color("star", .systemOrange) }
+    static var toolbarEnabled: UIColor { color("toolbar.enabled", .label) }
+    static var toolbarDisabled: UIColor { color("toolbar.disabled", .tertiaryLabel) }
+    static var toolbarDisabledLabel: UIColor { color("toolbar.disabledLabel", .tertiaryLabel) }
+    static var toolbarDestructive: UIColor { color("toolbar.destructive", .systemRed) }
+    static var chevron: UIColor { color("chevron", .label) }
+    static var chevronSmall: UIColor { color("chevronSmall", .tertiaryLabel) }
+}
