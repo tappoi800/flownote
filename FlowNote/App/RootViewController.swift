@@ -41,10 +41,10 @@ final class RootViewController: UIViewController {
     private var pictures: [(noteID: UUID, state: NoteViewState?, view: UIView)] = []
     static let maxPictures = 3
     private var memoryObserver: NSObjectProtocol?
-    private lazy var library: UINavigationController = {
-        let list = LibraryViewController()
-        list.delegate = self
-        return UINavigationController(rootViewController: list)
+    private lazy var library: LibraryViewController = {
+        let home = LibraryViewController()
+        home.delegate = self
+        return home
     }()
     private var current: UIViewController?
     private let tabBar = UIStackView()
@@ -463,7 +463,7 @@ final class RootViewController: UIViewController {
         } else {
             editor = nil
             show(library)
-            (library.viewControllers.first as? LibraryViewController)?.reload()
+            library.reload()
         }
         // Notes not on screen keep no ink in memory.
         let shown = index.map { tabNotes[$0] }

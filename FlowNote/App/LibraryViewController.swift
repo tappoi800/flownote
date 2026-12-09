@@ -11,17 +11,155 @@ protocol LibraryViewControllerDelegate: AnyObject {
     func libraryOpensSearch(_ library: LibraryViewController)
 }
 
-/// The notes on this iPad (prototype look): list, new note (blank or from the bundled test PDF),
-/// open, rename, delete. Long-press a note for "open in a new tab / window".
-final class LibraryViewController: UITableViewController, UIDocumentPickerDelegate {
+/// The home screen (Goodnotes' look): the sidebar with 書類 and よく使う項目 — in a narrow window
+/// a floating bar at the bottom instead — and the chosen page's list of notes, each page in its
+/// own navigation stack (settings open in it). ＋新規 holds new notes and every way of bringing
+/// notes in; the trash and templates are in settings.
+final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     weak var delegate: LibraryViewControllerDelegate?
-    private var entries: [NoteLibrary.Entry] = []
-    private var libraryObserver: NSObjectProtocol?
+    private(set) var page: HomePage = .documents
+    private var lists: [HomePage: DocumentListViewController] = [:]
+    private var stacks: [HomePage: UINavigationController] = [:]
+    private let sidebar = HomeSidebar()
+    private let bottomBar = HomeBottomBar()
+    private var observers: [NSObjectProtocol] = []
 
-    deinit {
-        if let libraryObserver { NotificationCenter.default.removeObserver(libraryObserver) }
-        if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
-        if let importObserver { NotificationCenter.default.removeObserver(importObserver) }
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    /// The sidebar shows when the window is wide (regular width); else the bottom bar.
+    private var showsSidebar: Bool { traitCollection.horizontalSizeClass != .compact }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        for page in HomePage.allCases {
+            let list = DocumentListViewController(page: page, library: self)
+            let stack = UINavigationController(rootViewController: list)
+            stack.navigationBar.prefersLargeTitles = true
+            lists[page] = list
+            stacks[page] = stack
+        }
+        view.addSubview(sidebar)
+        view.addSubview(bottomBar)
+        sidebar.onSelect = { [weak self] page in self?.select(page) }
+        bottomBar.onSelect = { [weak self] page in self?.select(page) }
+        select(.documents)
+        let center = NotificationCenter.default
+        // The Files app (or another window) changed the library.
+        observers.append(center.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.reload()
+        })
+        observers.append(center.addObserver(forName: .flowNoteStorageChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.showStorageState()
+        })
+        observers.append(center.addObserver(forName: .flowNoteImportChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.showStorageState()
+            self?.showImportResultsIfDone()
+        })
+        observers.append(center.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.sidebar.update()
+            self?.bottomBar.update()
+        })
+        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: Self, _: UITraitCollection) in
+            self.view.setNeedsLayout()
+        }
+        showStorageState()
+        reload()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reload()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        showImportResultsIfDone()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bounds = view.bounds
+        sidebar.isHidden = !showsSidebar
+        bottomBar.isHidden = showsSidebar
+        guard let stack = stacks[page] else { return }
+        if showsSidebar {
+            sidebar.frame = CGRect(x: 0, y: 0, width: HomeSidebar.width, height: bounds.height)
+            stack.view.frame = CGRect(x: HomeSidebar.width, y: 0, width: bounds.width - HomeSidebar.width, height: bounds.height)
+            stack.additionalSafeAreaInsets.bottom = 0
+        } else {
+            stack.view.frame = bounds
+            let width = HomeBottomBar.width
+            bottomBar.frame = CGRect(x: (bounds.width - width) / 2, y: bounds.height - HomeBottomBar.gap - HomeBottomBar.height,
+                                     width: width, height: HomeBottomBar.height)
+            stack.additionalSafeAreaInsets.bottom = max(0, HomeBottomBar.gap + HomeBottomBar.height + 8 - view.safeAreaInsets.bottom)
+        }
+        view.bringSubviewToFront(bottomBar)
+    }
+
+    /// Shows a page (its list keeps its place and settings).
+    func select(_ page: HomePage) {
+        let old = stacks[self.page]
+        self.page = page
+        sidebar.selected = page
+        bottomBar.selected = page
+        guard let stack = stacks[page] else { return }
+        if old !== stack, let old, old.parent === self {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+        }
+        if stack.parent !== self {
+            addChild(stack)
+            view.insertSubview(stack.view, at: 0)
+            stack.didMove(toParent: self)
+        }
+        view.setNeedsLayout()
+        lists[page]?.show(NoteLibrary.shared.entries)
+    }
+
+    /// Shows the list as last read at once, and reads it again in the background.
+    func reload() {
+        lists.values.forEach { $0.show(NoteLibrary.shared.entries) }
+        NoteLibrary.shared.refreshList { [weak self] entries in
+            self?.lists.values.forEach { $0.show(entries) }
+        }
+    }
+
+    // MARK: Opening
+
+    func open(_ entry: NoteLibrary.Entry) {
+        delegate?.library(self, open: entry.url, newTab: false)
+    }
+
+    func openSearch() {
+        delegate?.libraryOpensSearch(self)
+    }
+
+    // MARK: ＋新規 (new notes and bringing notes in)
+
+    func newMenu() -> UIMenu {
+        let templates = UIMenu(title: "新規ノート", image: UIImage(systemName: "doc.badge.plus"), children: [
+            UIDeferredMenuElement.uncached { completion in
+                completion(TemplateLibrary.shared.items.map { item in
+                    UIAction(title: item.name) { [weak self] _ in self?.create(template: item) }
+                })
+            },
+        ])
+        let bringIn = UIMenu(options: .displayInline, children: [
+            UIAction(title: "PDFを取り込む", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in self?.pickPDF() },
+            UIAction(title: "Goodnotesから取り込む", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                self?.pickGoodnotes()
+            },
+            UIAction(title: "FlowNoteを読み込む", image: UIImage(systemName: "tray.and.arrow.down")) { [weak self] _ in
+                self?.pickNotes()
+            },
+        ])
+        let developer = UIMenu(title: "開発用", image: UIImage(systemName: "hammer"), children: [
+            UIAction(title: "テストPDFから") { [weak self] _ in self?.createFromTestPDF() },
+            UIAction(title: "PencilKit版") { [weak self] _ in self?.showPencilKit() },
+        ])
+        return UIMenu(children: [templates, bringIn, developer])
     }
 
     private func create(template item: TemplateLibrary.Item) {
@@ -40,8 +178,36 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         }
     }
 
+    private func createFromTestPDF() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let pdf = NoteLibrary.bundledPDF else { return }
+            DispatchQueue.main.async {
+                NoteLibrary.shared.create(title: "テストPDF", pdf: pdf) { [weak self] in self?.created($0) }
+            }
+        }
+    }
+
     private func pickPDF() {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    /// The `.flownotez` file type (declared by the app).
+    static let archiveType = UTType(NoteFormat.archiveTypeIdentifier)
+        ?? UTType(filenameExtension: NoteFormat.archiveExtension) ?? .data
+
+    private func pickNotes() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    /// Goodnotes notes (several at once): copied in by the picker, then imported in the background.
+    private func pickGoodnotes() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType], asCopy: true)
+        picker.allowsMultipleSelection = true
         picker.delegate = self
         present(picker, animated: true)
     }
@@ -71,75 +237,17 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         }
     }
 
-    /// The `.flownotez` file type (declared by the app).
-    static let archiveType = UTType(NoteFormat.archiveTypeIdentifier)
-        ?? UTType(filenameExtension: NoteFormat.archiveExtension) ?? .data
-
-    private func pickNotes() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType], asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.delegate = self
-        present(picker, animated: true)
-    }
-
-    /// Goodnotes notes (several at once): copied in by the picker, then imported in the background.
-    private func pickGoodnotes() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType], asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.delegate = self
-        present(picker, animated: true)
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = "ライブラリ"
-        tableView.rowHeight = 96
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "note")
-        let newNote = UIBarButtonItem(title: "新規ノート", menu: UIMenu(children: [UIDeferredMenuElement.uncached { completion in
-            completion(TemplateLibrary.shared.items.map { item in
-                UIAction(title: item.name) { [weak self] _ in self?.create(template: item) }
-            })
-        }]))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .search, primaryAction: UIAction { [weak self] _ in
-            guard let self else { return }
-            self.delegate?.libraryOpensSearch(self)
+    private func showPencilKit() {
+        let vc = PencilKitNoteViewController()
+        let nav = UINavigationController(rootViewController: vc)
+        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in
+            nav?.dismiss(animated: true)
         })
-        // Viewing only (iPhone): the notes, search and settings; nothing that writes.
-        let settings = UIBarButtonItem(title: "設定", primaryAction: UIAction { [weak self] _ in
-            self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
-        })
-        navigationItem.leftBarButtonItems = CloudStorage.viewingOnly ? [settings] : [
-            newNote,
-            UIBarButtonItem(title: "テストPDFから", primaryAction: UIAction { [weak self] _ in self?.create(blank: false) }),
-            UIBarButtonItem(title: "PDFを取り込む", primaryAction: UIAction { [weak self] _ in self?.pickPDF() }),
-            UIBarButtonItem(title: "Goodnotesから取り込む", primaryAction: UIAction { [weak self] _ in self?.pickGoodnotes() }),
-            UIBarButtonItem(title: "FlowNoteを読み込む", primaryAction: UIAction { [weak self] _ in self?.pickNotes() }),
-            UIBarButtonItem(title: "テンプレート", primaryAction: UIAction { [weak self] _ in
-                self?.navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
-            }),
-            UIBarButtonItem(title: "最近削除した項目", primaryAction: UIAction { [weak self] _ in
-                self?.navigationController?.pushViewController(TrashViewController(style: .insetGrouped), animated: true)
-            }),
-            UIBarButtonItem(title: "PencilKit版", primaryAction: UIAction { [weak self] _ in self?.showPencilKit() }),
-            settings,
-        ]
-        // The Files app (or another window) changed the library.
-        libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.reload()
-        }
-        storageObserver = NotificationCenter.default.addObserver(forName: .flowNoteStorageChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.showStorageState()
-        }
-        importObserver = NotificationCenter.default.addObserver(forName: .flowNoteImportChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.showStorageState()
-            self?.showImportResultsIfDone()
-        }
-        showStorageState()
-        reload()
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
     }
 
-    private var storageObserver: NSObjectProtocol?
-    private var importObserver: NSObjectProtocol?
+    // MARK: Import progress and results
 
     /// When every file is imported: what came in, and what could not (page by page). Only while
     /// the library is on screen (not over a note being written in); otherwise when it comes back.
@@ -153,72 +261,61 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         present(UINavigationController(rootViewController: results), animated: true)
     }
 
-    /// Where the notes are (iCloud Drive or this device), and whether they are being moved.
+    /// Notes coming in from Goodnotes, or moving to iCloud Drive: a line over the title.
     private func showStorageState() {
-        let storage = CloudStorage.shared
+        let prompt: String?
         if let state = GoodnotesImporter.shared.state {
             let pages = state.pages > 0 ? "（\(state.page)/\(state.pages)ページ）" : ""
-            navigationItem.prompt = "Goodnotesから取り込み中：\(state.fileIndex)/\(state.fileCount)「\(state.file)」\(pages)"
-        } else if storage.migrating {
-            navigationItem.prompt = "このiPadのノートをiCloud Driveへ移しています…"
-        } else if storage.location == nil {
-            navigationItem.prompt = nil
+            prompt = "Goodnotesから取り込み中：\(state.fileIndex)/\(state.fileCount)「\(state.file)」\(pages)"
+        } else if CloudStorage.shared.migrating {
+            prompt = "このiPadのノートをiCloud Driveへ移しています…"
         } else {
-            navigationItem.prompt = storage.location?.isCloud == true ? "iCloud Drive" : "\(CloudStorage.deviceName)内（iCloud Driveはオフ）"
+            prompt = nil
         }
+        lists.values.forEach { $0.navigationItem.prompt = prompt }
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        reload()
-    }
+    // MARK: A note's menu (long press)
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        showImportResultsIfDone()
-    }
-
-    /// Shows the list as last read at once, and reads it again in the background.
-    func reload() {
-        entries = NoteLibrary.shared.entries
-        if isViewLoaded { tableView.reloadData() }
-        NoteLibrary.shared.refreshList { [weak self] entries in
+    func contextMenu(for entry: NoteLibrary.Entry, source: @escaping () -> UIView?) -> UIMenu {
+        let newTab = UIAction(title: "新しいタブで開く", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
             guard let self else { return }
-            self.entries = entries
-            if self.isViewLoaded { self.tableView.reloadData() }
+            self.delegate?.library(self, open: entry.url, newTab: true)
         }
+        if CloudStorage.viewingOnly { return UIMenu(children: [newTab]) }
+        return UIMenu(children: [
+            newTab,
+            UIAction(title: "新しいウインドウで開く", image: UIImage(systemName: "macwindow.badge.plus")) { [weak self] _ in
+                guard let self else { return }
+                self.delegate?.library(self, openInNewWindow: entry.url)
+            },
+            UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.rename(entry) },
+            UIAction(title: "取り込み結果（Goodnotes）", image: UIImage(systemName: "list.bullet.rectangle")) { [weak self] _ in
+                ImportResultsViewController.loadReport(of: entry.url) { [weak self] report in
+                    guard let self else { return }
+                    guard let report else {
+                        return self.alert("取り込み結果はありません", "このノートはGoodnotesから取り込んだものではありません。")
+                    }
+                    let results = ImportResultsViewController(title: entry.title, report: report)
+                    self.present(UINavigationController(rootViewController: results), animated: true)
+                }
+            },
+            UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                NoteLibrary.shared.exportArchive(entry.url) { [weak self] result in
+                    guard let self else { return }
+                    switch result {
+                    case .success(let file):
+                        self.delegate?.library(self, share: file, from: source())
+                    case .failure(let error):
+                        self.alert("書き出せませんでした", error.localizedDescription)
+                    }
+                }
+            },
+            UIAction(title: "削除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.trash([entry], from: self, done: {})
+            },
+        ])
     }
-
-    private func create(blank: Bool) {
-        if blank {
-            NoteLibrary.shared.createBlank(title: "白紙ノート") { [weak self] in self?.created($0) }
-            return
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let pdf = NoteLibrary.bundledPDF else { return }
-            DispatchQueue.main.async {
-                NoteLibrary.shared.create(title: "テストPDF", pdf: pdf) { [weak self] in self?.created($0) }
-            }
-        }
-    }
-
-    private func showPencilKit() {
-        let vc = PencilKitNoteViewController()
-        let nav = UINavigationController(rootViewController: vc)
-        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in
-            nav?.dismiss(animated: true)
-        })
-        nav.modalPresentationStyle = .fullScreen
-        present(nav, animated: true)
-    }
-
-    private func alert(_ title: String, _ message: String) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
-    }
-
-    // MARK: - Rename / delete
 
     private func rename(_ entry: NoteLibrary.Entry) {
         let alert = UIAlertController(title: "名前を変更", message: nil, preferredStyle: .alert)
@@ -240,112 +337,80 @@ final class LibraryViewController: UITableViewController, UIDocumentPickerDelega
         present(alert, animated: true)
     }
 
-    private func delete(_ entry: NoteLibrary.Entry) {
-        let alert = UIAlertController(title: "「\(entry.title)」を削除しますか？",
-                                      message: "「最近削除した項目」に移します。30日以内なら元に戻せます。", preferredStyle: .alert)
+    // MARK: Selection mode's buttons
+
+    /// Each note as a `.flownotez`, all shared at once.
+    func export(_ entries: [NoteLibrary.Entry], from source: UIView) {
+        var files: [URL] = []
+        var failures: [String] = []
+        func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
+            guard let entry = rest.first else {
+                if !failures.isEmpty { alert("書き出せませんでした", failures.joined(separator: "\n")) }
+                guard !files.isEmpty else { return }
+                let share = UIActivityViewController(activityItems: files, applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = source
+                share.popoverPresentationController?.sourceRect = source.bounds
+                present(share, animated: true)
+                return
+            }
+            NoteLibrary.shared.exportArchive(entry.url) { result in
+                switch result {
+                case .success(let file): files.append(file)
+                case .failure(let error): failures.append("\(entry.title): \(error.localizedDescription)")
+                }
+                next(rest.dropFirst())
+            }
+        }
+        next(entries[...])
+    }
+
+    /// A copy of each note ("講義 2"), one after another.
+    func duplicate(_ entries: [NoteLibrary.Entry], done: @escaping () -> Void) {
+        var failures: [String] = []
+        func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
+            guard let entry = rest.first else {
+                reload()
+                if !failures.isEmpty { alert("複製できませんでした", failures.joined(separator: "\n")) }
+                return done()
+            }
+            NoteLibrary.shared.duplicate(entry.url) { result in
+                if case .failure(let error) = result { failures.append("\(entry.title): \(error.localizedDescription)") }
+                next(rest.dropFirst())
+            }
+        }
+        next(entries[...])
+    }
+
+    /// Into "最近削除した項目" (30 days; in settings), after asking. Their tabs close first.
+    func trash(_ entries: [NoteLibrary.Entry], from presenter: UIViewController?, done: @escaping () -> Void) {
+        guard !entries.isEmpty else { return }
+        let title = entries.count == 1 ? "「\(entries[0].title)」をゴミ箱に入れますか？" : "\(entries.count)個の書類をゴミ箱に入れますか？"
+        let alert = UIAlertController(title: title, message: "「最近削除した項目」（設定から開けます）に移します。30日以内なら元に戻せます。",
+                                      preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "削除", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "ゴミ箱に入れる", style: .destructive) { [weak self] _ in
             guard let self else { return }
-            self.delegate?.library(self, willDelete: entry.url)
-            NoteLibrary.shared.delete(entry.url) { [weak self] result in
-                if case .failure(let error) = result { self?.alert("削除できませんでした", error.localizedDescription) }
-                self?.reload()
+            var failures: [String] = []
+            func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
+                guard let entry = rest.first else {
+                    self.reload()
+                    if !failures.isEmpty { self.alert("削除できませんでした", failures.joined(separator: "\n")) }
+                    return done()
+                }
+                self.delegate?.library(self, willDelete: entry.url)
+                NoteLibrary.shared.delete(entry.url) { result in
+                    if case .failure(let error) = result { failures.append("\(entry.title): \(error.localizedDescription)") }
+                    next(rest.dropFirst())
+                }
             }
+            next(entries[...])
         })
-        present(alert, animated: true)
+        (presenter ?? self).present(alert, animated: true)
     }
 
-    // MARK: - Table
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        entries.count
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "note", for: indexPath)
-        let entry = entries[indexPath.row]
-        var content = cell.defaultContentConfiguration()
-        content.text = entry.title
-        let date = DateFormatter.localizedString(from: entry.modified, dateStyle: .medium, timeStyle: .short)
-        var detail = entry.id == nil ? "iCloudから読み込み中…" : "\(entry.pageCount)ページ ・ \(date)"
-        switch CloudWatcher.shared.states[NoteLibrary.key(entry.url)] {
-        case .synced?: detail += " ・ 同期済み"
-        case .syncing?: detail += " ・ 同期中"
-        case .cloudOnly?: detail += " ・ クラウドにだけある"
-        case nil: break
-        }
-        content.secondaryText = detail
-        content.image = entry.thumbnail ?? UIImage(systemName: "doc")
-        content.imageProperties.maximumSize = CGSize(width: 60, height: 84)
-        content.imageProperties.reservedLayoutSize = CGSize(width: 60, height: 84)
-        cell.contentConfiguration = content
-        cell.accessibilityIdentifier = "note-\(entry.title)"
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        delegate?.library(self, open: entries[indexPath.row].url, newTab: false)
-    }
-
-    override func tableView(_ tableView: UITableView,
-                            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard !CloudStorage.viewingOnly else { return UISwipeActionsConfiguration(actions: []) }
-        let entry = entries[indexPath.row]
-        let delete = UIContextualAction(style: .destructive, title: "削除") { [weak self] _, _, done in
-            self?.delete(entry)
-            done(false)
-        }
-        let rename = UIContextualAction(style: .normal, title: "名前変更") { [weak self] _, _, done in
-            self?.rename(entry)
-            done(true)
-        }
-        return UISwipeActionsConfiguration(actions: [delete, rename])
-    }
-
-    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
-                            point: CGPoint) -> UIContextMenuConfiguration? {
-        let entry = entries[indexPath.row]
-        return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
-            guard let self else { return nil }
-            if CloudStorage.viewingOnly {
-                return UIMenu(children: [
-                    UIAction(title: "新しいタブで開く", image: UIImage(systemName: "plus.square.on.square")) { _ in
-                        self.delegate?.library(self, open: entry.url, newTab: true)
-                    },
-                ])
-            }
-            return UIMenu(children: [
-                UIAction(title: "新しいタブで開く", image: UIImage(systemName: "plus.square.on.square")) { _ in
-                    self.delegate?.library(self, open: entry.url, newTab: true)
-                },
-                UIAction(title: "新しいウインドウで開く", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                    self.delegate?.library(self, openInNewWindow: entry.url)
-                },
-                UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { _ in self.rename(entry) },
-                UIAction(title: "取り込み結果（Goodnotes）", image: UIImage(systemName: "list.bullet.rectangle")) { _ in
-                    ImportResultsViewController.loadReport(of: entry.url) { [weak self] report in
-                        guard let self else { return }
-                        guard let report else {
-                            return self.alert("取り込み結果はありません", "このノートはGoodnotesから取り込んだものではありません。")
-                        }
-                        let results = ImportResultsViewController(title: entry.title, report: report)
-                        self.present(UINavigationController(rootViewController: results), animated: true)
-                    }
-                },
-                UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                    NoteLibrary.shared.exportArchive(entry.url) { [weak self] result in
-                        guard let self else { return }
-                        switch result {
-                        case .success(let file):
-                            self.delegate?.library(self, share: file, from: self.tableView.cellForRow(at: indexPath))
-                        case .failure(let error):
-                            self.alert("書き出せませんでした", error.localizedDescription)
-                        }
-                    }
-                },
-                UIAction(title: "削除", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self.delete(entry) },
-            ])
-        })
+    private func alert(_ title: String, _ message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        (presentedViewController ?? self).present(alert, animated: true)
     }
 }
