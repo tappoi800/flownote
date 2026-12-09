@@ -57,7 +57,13 @@ final class RootViewController: UIViewController {
     private let content = UIView()
     private var usesTabStrip: Bool { traitCollection.userInterfaceIdiom != .phone }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip ? .lightContent : .default }
+    /// The home screen is shown without the band and the tabs (as Goodnotes): the content then
+    /// starts at the window's top; a note is shown under them.
+    private var contentUnderStrip: NSLayoutConstraint?
+    private var contentAtTop: NSLayoutConstraint?
+    private var showsHome: Bool { selected == nil }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip && !showsHome ? .lightContent : .default }
     private let isDemo: Bool
     /// The remembered tabs are being read back (or not yet): nothing is remembered meanwhile,
     /// so the library shown first never replaces them.
@@ -122,8 +128,9 @@ final class RootViewController: UIViewController {
                     ? tabStrip.widthAnchor.constraint(equalToConstant: 440)
                     : tabStrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 tabStrip.heightAnchor.constraint(equalToConstant: ChromeStyle.tabStripHeight),
-                content.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
             ])
+            contentUnderStrip = content.topAnchor.constraint(equalTo: tabStrip.bottomAnchor)
+            contentAtTop = content.topAnchor.constraint(equalTo: view.topAnchor)
         } else {
             tabBar.axis = .horizontal
             tabBar.spacing = 4
@@ -529,6 +536,7 @@ final class RootViewController: UIViewController {
 
     /// The tab bar: "ライブラリ", then one button per tab with a close button.
     private func refresh() {
+        showChrome()
         if usesTabStrip {
             if let demo = Self.demoTabs(tabNotes.map(\.title)) {
                 tabStrip.setTabs(demo.titles, selected: demo.open)
@@ -561,6 +569,21 @@ final class RootViewController: UIViewController {
             tabBar.addArrangedSubview(close)
         }
         view.bringSubviewToFront(tabPanel)
+    }
+
+    /// The band and the tabs only over a note; the home screen fills the window.
+    private func showChrome() {
+        let home = showsHome
+        if usesTabStrip {
+            statusBand.isHidden = home
+            tabStrip.isHidden = home
+            contentUnderStrip?.isActive = false
+            contentAtTop?.isActive = false
+            (home ? contentAtTop : contentUnderStrip)?.isActive = true
+            setNeedsStatusBarAppearanceUpdate()
+        } else {
+            tabPanel?.isHidden = home
+        }
     }
 
     private func show(_ child: UIViewController) {
