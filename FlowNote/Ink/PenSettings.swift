@@ -53,8 +53,9 @@ final class PenSettings {
     private(set) var selectedSlot = 0
     private(set) var colors: [SIMD3<Float>] = PenSettings.builtInColors
     private(set) var selectedColor = InkColors.defaultIndex
-    /// The eraser's size (page units) and the tool last selected (0 pen, 1 eraser, 2 lasso).
-    private(set) var eraserSize: Float = 16
+    /// The eraser's size (0 small, 1 middle, 2 large: `eraserDiameters`) and the tool last
+    /// selected (0 pen, 1 eraser, 2 lasso).
+    private(set) var eraserSize = 1
     private(set) var tool = 0
 
     /// Where the settings are kept (UserDefaults, as JSON).
@@ -63,13 +64,28 @@ final class PenSettings {
     /// CI launches neither read nor keep them (each step starts the same).
     private let remembers: Bool
 
+    /// The eraser's circle on the screen (points across), as Goodnotes: the same whatever the
+    /// zoom, the window or the page (and on every iPad).
+    static let eraserDiameters: [CGFloat] = [25, 50, 100]
+    /// Sizes kept before (page units; the sub bar offered 10, 16 and 30): read as the nearest of
+    /// the three.
+    static let oldEraserSizes: [Float] = [10, 16, 30]
+    static func eraserSize(fromOld size: Float) -> Int {
+        oldEraserSizes.indices.min { abs(oldEraserSizes[$0] - size) < abs(oldEraserSizes[$1] - size) } ?? 1
+    }
+
     init(defaults: UserDefaults, remembers: Bool) {
         self.defaults = defaults
         self.remembers = remembers
         // The eraser's size from before (the tuning panel's slider kept it) until it is kept here.
-        if let size = defaults.object(forKey: "FlowNoteTuning.eraserSize") as? Float, (4...80).contains(size) { eraserSize = size }
+        if let size = defaults.object(forKey: "FlowNoteTuning.eraserSize") as? Float, (4...80).contains(size) {
+            eraserSize = Self.eraserSize(fromOld: size)
+        }
         if remembers { load() }
     }
+
+    /// The eraser's circle across, in screen points.
+    var eraserDiameter: CGFloat { Self.eraserDiameters[min(max(eraserSize, 0), Self.eraserDiameters.count - 1)] }
 
     /// The selected width (page units), line style and colour.
     var width: Float { slots[selectedSlot].width }
@@ -97,8 +113,8 @@ final class PenSettings {
         announce()
     }
 
-    func setEraserSize(_ size: Float) {
-        guard size != eraserSize, size > 0 else { return }
+    func setEraserSize(_ size: Int) {
+        guard size != eraserSize, Self.eraserDiameters.indices.contains(size) else { return }
         eraserSize = size
         announce()
     }
@@ -179,7 +195,10 @@ final class PenSettings {
         var selectedSlot: Int
         var colors: [[Float]]
         var selectedColor: Int
+        /// Before: the size in page units (still read, from older versions).
         var eraserSize: Float?
+        /// 0 small, 1 middle, 2 large.
+        var eraserStep: Int?
         var tool: Int?
     }
 
@@ -187,7 +206,7 @@ final class PenSettings {
         guard remembers else { return }
         let stored = Stored(widths: slots.map(\.width), styles: slots.map(\.style.rawValue), selectedSlot: selectedSlot,
                             colors: colors.map { [$0.x, $0.y, $0.z] }, selectedColor: selectedColor,
-                            eraserSize: eraserSize, tool: tool)
+                            eraserSize: nil, eraserStep: eraserSize, tool: tool)
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.key) }
     }
 
@@ -210,7 +229,11 @@ final class PenSettings {
         // The seven first colours are always there (as kept, if they were changed).
         if read.count >= Self.builtInColors.count { colors = read }
         if colors.indices.contains(stored.selectedColor) { selectedColor = stored.selectedColor }
-        if let size = stored.eraserSize, size.isFinite, size > 0 { eraserSize = size }
+        if let step = stored.eraserStep, Self.eraserDiameters.indices.contains(step) {
+            eraserSize = step
+        } else if let size = stored.eraserSize, size.isFinite, size > 0 {
+            eraserSize = Self.eraserSize(fromOld: size)
+        }
         if let tool = stored.tool, (0...2).contains(tool) { self.tool = tool }
     }
 }

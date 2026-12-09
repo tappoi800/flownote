@@ -704,9 +704,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     let toolBarView = ToolBarView()
     private var subBarView: SubBarView?
     private var usesChrome: Bool { !viewingOnly }
-    /// The eraser's three sizes (page units), set from the sub bar. The pen's widths and
-    /// colours: `PenSettings` (the same in every window).
-    static let eraserSizes: [Float] = [10, 16, 30]
+    // The eraser's size (screen points across: `PenSettings.eraserDiameters`), the pen's widths
+    // and colours: `PenSettings` (the same in every window).
     /// A pen-up waits: what waits for the stroke being written to end (a tab switch).
     private var afterPenUp: [() -> Void] = []
 
@@ -777,12 +776,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard !(subBarView.content is PenBarView) else { return }
             subBarView.setContent(PenBarView(presenter: { [weak self] in self }), animated: animated)
         case .eraser:
-            let sizes = Self.eraserSizes
-            let size = eraserSizeSlider.value
-            let selected = sizes.indices.min { abs(sizes[$0] - size) < abs(sizes[$1] - size) } ?? 0
-            subBarView.setItems(SubBarItems.eraser(sizes: sizes.count, selected: selected, onSize: { i in
-                PenSettings.shared.setEraserSize(Self.eraserSizes[i])
-            }), animated: animated)
+            subBarView.setItems(SubBarItems.eraser(sizes: PenSettings.eraserDiameters.count, selected: PenSettings.shared.eraserSize,
+                                                   onSize: { i in PenSettings.shared.setEraserSize(i) },
+                                                   onKind: { [weak self] source in self?.openEraserKind(from: source) }),
+                                animated: animated)
         case .lasso:
             subBarView.setItems([], animated: animated)  // nothing to set: only undo / redo
         }
@@ -1105,7 +1102,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let hookLengthSlider = TuningSlider(title: "ヒゲの長さ", range: 1...20, value: 6, format: "%.0f", identifier: "hookLength")
     /// Smallest turn that is a hook (at strength 0.5).
     private let hookAngleSlider = TuningSlider(title: "ヒゲの角度", range: 10...120, value: 45, format: "%.0f°", identifier: "hookAngle")
-    private let eraserSizeSlider = TuningSlider(title: "消しゴム径", range: 4...80, value: 16, format: "%.0f", identifier: "eraserSize")
     private let eraseExtraSlider = TuningSlider(title: "消える区間", range: 0...40, value: 10, format: "%.0f", identifier: "eraseExtra")
     private let scribbleAreaSlider = TuningSlider(title: "塗りの割合", range: 0.2...1, value: 0.7, format: "%.2f", identifier: "scribbleArea")
     /// On: going round a stroke twice or more is a scribble even without touching it.
@@ -1509,8 +1505,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if saved != 0 { setTool([Tool.pen, .eraser, .lasso][saved]) }
         }
         // The eraser's size: kept with the pen's settings (the same in every window).
-        eraserSizeSlider.slider.value = PenSettings.shared.eraserSize
-        eraserSizeSlider.onChange = { PenSettings.shared.setEraserSize($0) }
+        shownEraserSize = PenSettings.shared.eraserSize
         NotificationCenter.default.addObserver(self, selector: #selector(penSettingsChanged), name: PenSettings.changed, object: nil)
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
         // iPad: the matches coloured as Goodnotes does (see `SearchStyle.markOver`); the iPhone's
@@ -1548,7 +1543,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
         penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
-        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraserSizeSlider, eraseExtraSlider, pullSlider, narrowTabSlider])
+        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -1620,8 +1615,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The eraser's size changed (here or in another window): the sub bar shows it.
     @objc private func penSettingsChanged() {
         let size = PenSettings.shared.eraserSize
-        guard eraserSizeSlider.value != size else { return }
-        eraserSizeSlider.slider.value = size
+        guard shownEraserSize != size else { return }
+        shownEraserSize = size
         if tool == .eraser, chromeWritingTool == .eraser, !readingMode {
             updateChrome()  // the eraser's bar is made again: the selected size moves
         }
@@ -2328,6 +2323,20 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateOverlay()
     }
     func lassoActionForTesting(_ action: SelectionOverlay.Action) { selectionAction(action) }
+    // The eraser, for tests: its circle on the screen, and one touch at a canvas point.
+    var screenPerCanvasUnitForTesting: CGFloat { screenPerCanvasUnit }
+    var eraserDiameterOnScreenForTesting: CGFloat { 2 * eraserRadius * screenPerCanvasUnit }
+    /// Touches the eraser down at `point` (canvas units) and lifts it: the circle shown meanwhile
+    /// (its width on the screen) is returned.
+    @discardableResult
+    func eraseForTesting(at point: CGPoint) -> CGFloat {
+        handleEraser(.down, [.init(location: point, time: 1)])
+        let shown = (eraserCursor.path?.boundingBox.width ?? 0) * screenPerCanvasUnit
+        handleEraser(.up, [.init(location: point, time: 1.01)])
+        return shown
+    }
+    /// The strokes on the canvas now (canvas units) and their widths.
+    var canvasStrokesForTesting: [(points: [CGPoint], width: CGFloat)] { inkView.strokes.map { ($0.points, $0.width) } }
     /// A rectangle in page `index`'s ink units (as `PageStroke`), in canvas units.
     func canvasRectForTesting(page index: Int, pageUnits r: CGRect) -> CGRect {
         guard let frame = layout?.pages[index].frame else { return .zero }
@@ -3298,8 +3307,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // MARK: - Eraser
 
+    /// The eraser's size the sub bar shows.
+    private var shownEraserSize = 1
+
+    /// Screen points per canvas unit now (the zoom and the window's width, not the page).
+    private var screenPerCanvasUnit: CGFloat { max(canvasTransform().scale, 0.0001) }
+
+    /// The eraser's circle (canvas units): a fixed size on the screen (`PenSettings.eraserDiameter`).
+    private var eraserRadius: CGFloat { PenSettings.shared.eraserDiameter / 2 / screenPerCanvasUnit }
+
+    /// "普通 ⌄": the eraser's kinds (not yet).
+    private func openEraserKind(from source: UIView) {
+        guard presentedViewController == nil else { return }
+        Bubble.present(PlaceholderViewController(title: "消しゴムの種類（準備中）"), from: source, by: self, color: ChromeStyle.popover)
+    }
+
     private func handleEraser(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
-        let radius = CGFloat(eraserSizeSlider.value) / 2 * canvasUnitsPerPageUnit
+        let radius = eraserRadius
         switch phase {
         case .down:
             guard let first = samples.first else { return }
@@ -3332,7 +3356,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func erase(at center: CGPoint, radius: CGFloat) {
-        let extra = CGFloat(eraseExtraSlider.value) * canvasUnitsPerPageUnit
+        // Along the stroke past the circle: screen points too (the same on the screen at any zoom).
+        let extra = CGFloat(eraseExtraSlider.value) / screenPerCanvasUnit
         var result: [InkStroke] = []
         var changed = false
         var widest: CGFloat = 0
@@ -3357,7 +3382,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         eraserCursor.isHidden = false
-        eraserCursor.lineWidth = 1 / scrollView.zoomScale
+        eraserCursor.lineWidth = 1 / screenPerCanvasUnit
         eraserCursor.path = CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                      width: radius * 2, height: radius * 2), transform: nil)
         CATransaction.commit()
