@@ -363,6 +363,8 @@ enum ThemeIcons {
         }
         // Tab strip and tool bar (one colour: white, or the tool bar's blue when selected).
         add("chrome-home", "タブの帯：ライブラリ（家）", "house")
+        add("history-undo", "サブバー：元に戻す", "arrow.uturn.backward", 18)
+        add("history-redo", "サブバー：やり直し", "arrow.uturn.forward", 18)
         add("chrome-pagelist", "ツールバー：ページ一覧", "square.grid.2x2")
         add("chrome-search", "ツールバー：検索", "magnifyingglass")
         add("chrome-readonly", "ツールバー：読む専用モード", "book")

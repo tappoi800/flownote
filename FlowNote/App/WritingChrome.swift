@@ -723,9 +723,8 @@ final class SubBarView: UIView {
         backgroundColor = ChromeStyle.subBar
         line.backgroundColor = ChromeStyle.subBarLine
         // Undo and redo, the marks only (no box drawn behind them; `box` only places them).
-        let symbol = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-        undo.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbol), for: .normal)
-        redo.setImage(UIImage(systemName: "arrow.uturn.forward", withConfiguration: symbol), for: .normal)
+        setHistoryIcons()
+        NotificationCenter.default.addObserver(self, selector: #selector(historyThemeChanged), name: Theme.changed, object: nil)
         for b in [undo, redo] {
             b.tintColor = b.isEnabled ? ChromeStyle.historyMarkEnabled : ChromeStyle.historyMark
             // Placed here by frame (the old floating bar's width constraints do not apply).
@@ -744,6 +743,14 @@ final class SubBarView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Undo and redo's arrows: the theme's, or the SF Symbols (18 pt).
+    private func setHistoryIcons() {
+        undo.setImage(Theme.shared.icon("history-undo"), for: .normal)
+        redo.setImage(Theme.shared.icon("history-redo"), for: .normal)
+    }
+
+    @objc private func historyThemeChanged() { setHistoryIcons() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
