@@ -25,7 +25,7 @@ final class PenSettingsTests: XCTestCase {
         settings.addColor(SIMD3(0.1, 0.2, 0.3))
         settings.addColor(SIMD3(0.4, 0.5, 0.6))
         settings.moveColor(from: 8, to: 7)
-        settings.setEraserSize(30)
+        settings.setEraserSize(2)
         settings.setTool(1)
 
         let read = PenSettings(defaults: defaults, remembers: true)
@@ -36,8 +36,25 @@ final class PenSettingsTests: XCTestCase {
         XCTAssertEqual(read.colors.count, 9)
         XCTAssertEqual(read.colors[7], SIMD3(0.4, 0.5, 0.6))
         XCTAssertEqual(read.selectedColor, settings.selectedColor)
-        XCTAssertEqual(read.eraserSize, 30)
+        XCTAssertEqual(read.eraserSize, 2)
         XCTAssertEqual(read.tool, 1)
+    }
+
+    func testOldEraserSizesAreReadAsTheNearestOfTheThree() throws {
+        // Kept by earlier versions: the size in page units (10, 16, 30 offered; anything 4-80 possible).
+        for (old, step) in [(10, 0), (16, 1), (30, 2), (4, 0), (13.5, 1), (80, 2)] as [(Float, Int)] {
+            defaults.removePersistentDomain(forName: suite)
+            let json = #"{"widths":[1.2,2,3],"styles":[0,0,0],"selectedSlot":0,"colors":[],"selectedColor":2,"eraserSize":\#(old),"tool":1}"#
+            defaults.set(Data(json.utf8), forKey: PenSettings.key)
+            let read = PenSettings(defaults: defaults, remembers: true)
+            XCTAssertEqual(read.eraserSize, step, "\(old)")
+            XCTAssertEqual(read.eraserDiameter, PenSettings.eraserDiameters[step])
+        }
+        // The tuning slider's key from before that.
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(Float(30), forKey: "FlowNoteTuning.eraserSize")
+        XCTAssertEqual(PenSettings(defaults: defaults, remembers: true).eraserSize, 2)
+        XCTAssertEqual(PenSettings.eraserDiameters, [25, 50, 100])
     }
 
     func testNothingKeptWhenNotRemembering() {

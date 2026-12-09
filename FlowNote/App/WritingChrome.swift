@@ -844,6 +844,72 @@ final class SubBarView: UIView {
     }
 }
 
+/// The eraser's kind button, as Goodnotes' (measured on its screenshot, 2 px = 1 pt): a white
+/// box 133 x 36 with corners of 12.5, the eraser (the tool bar's icon, black, about 21 across,
+/// its middle 40.25 from the left), "普通" (16 pt, black, its middle at 71.25) and the chevron
+/// (grey 138, its middle at 96.25), all on the box's middle line.
+final class EraserKindButton: UIControl {
+    static let size = CGSize(width: 133, height: 36)
+    static let corner: CGFloat = 12.5
+    static let iconMiddle: CGFloat = 40.25
+    static let titleMiddle: CGFloat = 71.25
+    static let chevronMiddle: CGFloat = 96.25
+    static let iconBox: CGFloat = 30
+    static let chevronGrey = UIColor(white: 138 / 255, alpha: 1)
+
+    private let icon = UIImageView()
+    let title = UILabel()
+    private let chevron = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .white
+        layer.cornerRadius = Self.corner
+        layer.cornerCurve = .continuous
+        accessibilityLabel = "消しゴムの種類"
+        accessibilityIdentifier = "eraserKind"
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        icon.tintColor = .black
+        icon.contentMode = .center
+        title.text = "普通"
+        title.font = .systemFont(ofSize: 16, weight: .regular)
+        title.textColor = .black
+        chevron.tintColor = Self.chevronGrey
+        for v in [icon, title, chevron] as [UIView] {
+            v.isUserInteractionEnabled = false
+            addSubview(v)
+        }
+        setIcons()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    @objc private func themeChanged() { setIcons() }
+
+    private func setIcons() {
+        icon.image = Theme.shared.icon("chrome-eraser", size: CGSize(width: Self.iconBox, height: Self.iconBox))
+        chevron.image = ChromeStyle.barChevron
+        setNeedsLayout()
+    }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.6 : 1 }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let mid = bounds.midY
+        icon.frame = CGRect(x: Self.iconMiddle - Self.iconBox / 2, y: mid - Self.iconBox / 2, width: Self.iconBox, height: Self.iconBox)
+        title.sizeToFit()
+        title.center = CGPoint(x: Self.titleMiddle, y: mid)
+        chevron.sizeToFit()
+        chevron.center = CGPoint(x: Self.chevronMiddle, y: mid)
+    }
+}
+
 /// The sub bar's contents per tool (each a list of views, easy to reorder or extend).
 enum SubBarItems {
     /// A fixed-size slot `pitch` wide (44: the Goodnotes spacing of widths and colours).
@@ -868,49 +934,17 @@ enum SubBarItems {
         return v
     }
 
-    /// A rounded button `width` x 36 with a symbol (and a title) and a small chevron.
-    static func pill(symbol: String, title: String?, background: UIColor, width: CGFloat, label: String) -> UIView {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
-        config.title = title
-        config.imagePadding = 4
-        config.baseForegroundColor = .black
-        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
-        let button = UIButton(configuration: config)
-        button.backgroundColor = background
-        button.layer.cornerRadius = 10
-        button.layer.cornerCurve = .continuous
-        button.accessibilityLabel = label
-        let chevron = UIImageView(image: ChromeStyle.barChevron)
-        chevron.tintColor = UIColor(white: 0.35, alpha: 1)
-        let stack = UIStackView(arrangedSubviews: [button])
-        button.translatesAutoresizingMaskIntoConstraints = false
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(chevron)
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: width),
-            button.heightAnchor.constraint(equalToConstant: ChromeStyle.controlHeight),
-            chevron.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -6),
-            chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: 1),
-        ])
-        return slot(stack, width: width + 12)
-    }
-
-    static func divider() -> UIView {
-        let line = UIView()
-        line.backgroundColor = ChromeStyle.subBarLine
-        line.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([line.widthAnchor.constraint(equalToConstant: 1), line.heightAnchor.constraint(equalToConstant: 24)])
-        return slot(line, width: 17)
-    }
-
-    /// Eraser: kind "普通 ▾" (look only), the two-row mark (look only), the three sizes.
-    static func eraser(sizes: Int, selected: Int, onSize: @escaping (Int) -> Void) -> [UIView] {
-        var items: [UIView] = [pill(symbol: "eraser", title: "普通", background: .white, width: 84, label: "消しゴムの種類")]
-        let two = UIImageView(image: UIImage(systemName: "switch.2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)))
-        two.tintColor = .black
-        items.append(slot(two))
-        items.append(divider())
+    /// Eraser: its kind, "普通 ⌄" (shows "準備中" for now: `onKind`), then the three sizes.
+    static func eraser(sizes: Int, selected: Int, onSize: @escaping (Int) -> Void, onKind: @escaping (UIView) -> Void) -> [UIView] {
+        let kind = EraserKindButton()
+        kind.addAction(UIAction { [weak kind] _ in
+            guard let kind else { return }
+            onKind(kind)
+        }, for: .touchUpInside)
+        kind.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([kind.widthAnchor.constraint(equalToConstant: EraserKindButton.size.width),
+                                     kind.heightAnchor.constraint(equalToConstant: EraserKindButton.size.height)])
+        var items: [UIView] = [slot(kind, width: EraserKindButton.size.width + 12)]
         let diameters: [CGFloat] = [24, 30, 36]
         for i in 0..<min(sizes, diameters.count) {
             let button = UIButton(type: .custom)
