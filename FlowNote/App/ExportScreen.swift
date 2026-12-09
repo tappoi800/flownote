@@ -93,7 +93,8 @@ final class ExportFormatBlock: UIControl {
 /// The export screen, in the middle of the window (as the page list): × and ✓ at the top, the
 /// three formats, the file name (the note's name at first; only the file's name changes), the
 /// chosen format's options. ✓ makes the file ("作成中" meanwhile), then the share sheet opens.
-/// Every export goes through it: the tool bar's menu, a page's menu and selection mode.
+/// Every export goes through it: the tool bar's menu, a page's menu, selection mode and the
+/// home screen's selection (whole notes, each read in only while it is made).
 final class ExportViewController: UIViewController, SizedPanel, UITextFieldDelegate {
     static let width: CGFloat = 535
     static let side: CGFloat = 15.5
@@ -105,7 +106,14 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     static let bottom: CGFloat = 26.5
     static let grey = UIColor(red: 133 / 255, green: 134 / 255, blue: 136 / 255, alpha: 1)
 
-    private let note: NoteDocument
+    /// What is exported: an open note (all or some pages), or whole notes from the home screen.
+    private enum Target {
+        case note(NoteDocument)
+        case entries([NoteLibrary.Entry])
+    }
+    private let target: Target
+    /// Several notes: each file is named after its note (no name to type).
+    private var several: Bool { if case .entries(let e) = target { return e.count > 1 } else { return false } }
     private(set) var request: ExportRequest
     private let allPages: Bool
     private let closeButton = GlassButton(.close)
@@ -123,7 +131,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     var onMade: (([URL]) -> Void)?
 
     init(note: NoteDocument, pages: [Int]?) {
-        self.note = note
+        target = .note(note)
         let chosen = pages.map { Array(Set($0)).sorted() }
         allPages = chosen == nil || chosen?.count == note.pageCount
         request = ExportRequest(name: note.title, pages: allPages ? nil : chosen)
@@ -133,11 +141,27 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         preferredContentSize = panelSize
     }
 
+    /// The home screen's selection: each note whole.
+    init(entries: [NoteLibrary.Entry]) {
+        target = .entries(entries)
+        allPages = true
+        request = ExportRequest(name: entries.count == 1 ? entries[0].title : "", pages: nil)
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .custom
+        transitioningDelegate = PagePanelTransition.shared
+        preferredContentSize = panelSize
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The title: all pages, or some.
-    var titleText: String { allPages ? "すべてを書き出す" : "選択中のページを書き出す" }
+    /// The title: all pages, or some; the home screen's notes.
+    var titleText: String {
+        if case .entries(let entries) = target {
+            return entries.count == 1 ? "書類を書き出す" : "\(entries.count)個の書類を書き出す"
+        }
+        return allPages ? "すべてを書き出す" : "選択中のページを書き出す"
+    }
 
     /// As tall as the chosen format's options need.
     var panelSize: CGSize {
@@ -157,7 +181,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     }
 
     /// ✓ can be pressed: a file name, and nothing being made.
-    var canExport: Bool { !NoteExporter.fileName(nameField.text ?? request.name).isEmpty && !isWorking }
+    var canExport: Bool { (several || !NoteExporter.fileName(nameField.text ?? request.name).isEmpty) && !isWorking }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -196,6 +220,12 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         nameField.delegate = self
         nameField.accessibilityIdentifier = "export.name"
         nameField.addAction(UIAction { [weak self] _ in self?.nameChanged() }, for: .editingChanged)
+        if several {
+            // Each file takes its note's name.
+            nameField.text = "それぞれのノートの名前"
+            nameField.textColor = Self.grey
+            nameField.isEnabled = false
+        }
         optionsCard.backgroundColor = .white
         optionsCard.layer.cornerRadius = 13
         optionsCard.layer.cornerCurve = .continuous
@@ -376,9 +406,15 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     func export() {
         guard canExport else { return }
         nameField.resignFirstResponder()
-        request.name = nameField.text ?? request.name
+        if !several { request.name = nameField.text ?? request.name }
         setWorking(true)
-        NoteExporter.make(request, note: note) { [weak self] result in
+        let request = self.request, ownNames = several
+        let make: (@escaping (Result<[URL], Error>) -> Void) -> Void
+        switch target {
+        case .note(let note): make = { done in NoteExporter.make(request, note: note, done: done) }
+        case .entries(let entries): make = { done in Self.make(request, entries: entries, ownNames: ownNames, done: done) }
+        }
+        make { [weak self] result in
             guard let self else { return }
             self.setWorking(false)
             switch result {
@@ -391,6 +427,37 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
                 self.present(alert, animated: true)
             }
         }
+    }
+
+    /// The home screen's notes, one after another: each is read in, made, then let go. A note
+    /// that fails stops the export (its name in the message).
+    private static func make(_ request: ExportRequest, entries: [NoteLibrary.Entry], ownNames: Bool,
+                             done: @escaping (Result<[URL], Error>) -> Void) {
+        var files: [URL] = []
+        func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
+            guard let entry = rest.first else { return done(.success(files)) }
+            func fail(_ error: Error) {
+                done(.failure(NoteFileError.io("\(entry.title): \(error.localizedDescription)")))
+            }
+            NoteLibrary.shared.open(entry.url) { opened in
+                switch opened {
+                case .failure(let error): fail(error)
+                case .success(let note):
+                    var one = request
+                    if ownNames { one.name = entry.title }
+                    NoteExporter.make(one, note: note) { result in
+                        NoteLibrary.shared.close(note)
+                        switch result {
+                        case .failure(let error): fail(error)
+                        case .success(let made):
+                            files += made
+                            next(rest.dropFirst())
+                        }
+                    }
+                }
+            }
+        }
+        next(entries[...])
     }
 
     private func share(_ files: [URL]) {

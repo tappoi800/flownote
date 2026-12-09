@@ -243,12 +243,14 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         present(alert, animated: true)
     }
 
-    /// The chevron's menu (empty for now).
+    /// The chevron's menu (empty for now). Pointed at where the chevron is now, in this page's
+    /// view: the chevron belongs to a cell that the list may give to another note while the
+    /// bubble is open (the bubble then jumped to that note's chevron).
     private func showChevronMenu(from source: UIView) {
         let popover = HomeEmptyPopover()
         popover.modalPresentationStyle = .popover
-        popover.popoverPresentationController?.sourceView = source
-        popover.popoverPresentationController?.sourceRect = source.bounds
+        popover.popoverPresentationController?.sourceView = view
+        popover.popoverPresentationController?.sourceRect = source.convert(source.bounds, to: view)
         present(popover, animated: true)
     }
 
@@ -394,7 +396,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         guard !entries.isEmpty else { return }
         switch action {
         case .export:
-            library.export(entries, from: source)
+            library.export(entries)
         case .duplicate:
             library.duplicate(entries) { [weak self] in self?.setSelecting(false) }
         case .move:
