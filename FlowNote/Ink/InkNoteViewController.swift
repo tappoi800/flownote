@@ -142,6 +142,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard !searchHits.isEmpty else { return }
         searchIndex = (index + searchHits.count) % searchHits.count
         searchLabel.text = "\(searchIndex + 1) / \(searchHits.count)"
+        searchPanel?.setCurrent(searchIndex, scroll: true)
         let hit = searchHits[searchIndex]
         // By page id: page operations since the search do not send it to the wrong page.
         guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }), let layout else { return }
@@ -156,8 +157,288 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private func clearSearch() {
         searchHits = []
+        searchMarks = [:]
         searchBar.superview?.isHidden = true
         searchHighlight.path = nil
+    }
+
+    // MARK: Search panel (iPad): out of the left edge; × leaves the strip at the bottom
+
+    /// The panel (made the first time search is opened), and whether it is out.
+    private(set) var searchPanel: SearchPanelView?
+    private(set) var searchPanelShown = false
+    /// The strip at the bottom while a search goes on with the panel closed.
+    private(set) var searchStrip: SearchStripView?
+    private(set) var searchStripShown = false
+    /// Every match's coloured part, by page (what is drawn on the pages).
+    private var searchMarks: [UUID: [CGRect]] = [:]
+    /// How far the pages and the sub bar are moved right (the panel's width while it is out).
+    private var pagesShift: CGFloat = 0
+    private var subBarLeading: NSLayoutConstraint?
+
+    var searchPanelWidth: CGFloat { min(SearchStyle.panelWidth, max(view.bounds.width - 320, 280)) }
+
+    /// The tool bar's search button: the panel comes out (or goes back, as ×).
+    func toggleSearchPanel() {
+        if searchPanelShown { closeSearchPanel() } else { openSearchPanel(focus: searchHits.isEmpty) }
+    }
+
+    func openSearchPanel(focus: Bool) {
+        let panel = searchPanel ?? makeSearchPanel()
+        toolBarView.sideTool = .search
+        guard !searchPanelShown else {
+            if focus { panel.focus() }
+            return
+        }
+        flushEdits()
+        view.layoutIfNeeded()  // anything pending first (it would put the panel out at once)
+        let width = searchPanelWidth
+        panel.isHidden = false
+        panel.frame = CGRect(x: -width, y: ChromeStyle.toolBarHeight, width: width, height: max(view.bounds.height - ChromeStyle.toolBarHeight, 0))
+        panel.layoutIfNeeded()
+        view.bringSubviewToFront(panel)
+        searchPanelShown = true
+        pagesShift = width
+        subBarLeading?.constant = width
+        if focus { panel.focus() }
+        setSearchStrip(shown: false)
+        ChromeStyle.animateSwitch({
+            self.layoutSearch()
+            self.view.layoutIfNeeded()
+        })
+    }
+
+    /// ×: the panel goes back; the search goes on (the strip) while there is a word.
+    func closeSearchPanel() {
+        guard searchPanelShown, let panel = searchPanel else { return }
+        searchPanelShown = false
+        panel.field.resignFirstResponder()
+        if toolBarView.sideTool == .search { toolBarView.sideTool = nil }
+        pagesShift = 0
+        subBarLeading?.constant = 0
+        ChromeStyle.animateSwitch({
+            self.layoutSearch()
+            self.view.layoutIfNeeded()
+        }, completion: { [weak self] in
+            guard let self, !self.searchPanelShown else { return }
+            panel.isHidden = true
+        })
+        setSearchStrip(shown: !panel.query.isEmpty)
+    }
+
+    /// "閉じる" in the strip: the search ends (the strip and the colours go).
+    func endSearch() {
+        if searchPanelShown { closeSearchPanel() }
+        setSearchStrip(shown: false)
+        searchPanel?.field.text = ""
+        searchPanel?.run("")
+        clearSearch()
+    }
+
+    private func makeSearchPanel() -> SearchPanelView {
+        let panel = SearchPanelView(note: note)
+        panel.isHidden = true
+        panel.onClose = { [weak self] in self?.closeSearchPanel() }
+        panel.onResults = { [weak self] hits, query in self?.searchResults(hits, query: query) }
+        panel.onChoose = { [weak self] index in self?.goToSearchHit(index) }
+        panel.onStep = { [weak self] step in self?.stepSearch(step) }
+        view.addSubview(panel)
+        searchPanel = panel
+        return panel
+    }
+
+    private func makeSearchStrip() -> SearchStripView {
+        let strip = SearchStripView()
+        strip.isHidden = true
+        strip.onEnd = { [weak self] in self?.endSearch() }
+        strip.onReopen = { [weak self] in self?.openSearchPanel(focus: true) }
+        strip.onStep = { [weak self] step in self?.stepSearch(step) }
+        view.addSubview(strip)
+        searchStrip = strip
+        return strip
+    }
+
+    private func stepSearch(_ step: Int) {
+        guard !searchHits.isEmpty else { return }
+        // Nothing chosen yet: › goes to the first, ‹ to the last.
+        if searchPanel?.current == nil { return goToSearchHit(step > 0 ? 0 : searchHits.count - 1) }
+        goToSearchHit(searchIndex + step)
+    }
+
+    /// New results: every match coloured on the pages; none is gone to until one is chosen.
+    private func searchResults(_ hits: [NoteSearch.Hit], query: String) {
+        searchHits = hits
+        searchIndex = 0
+        var marks: [UUID: [CGRect]] = [:]
+        for hit in hits { marks[hit.pageID, default: []] += hit.marks.isEmpty ? hit.rects : hit.marks }
+        searchMarks = marks
+        searchStrip?.show(query: query, count: hits.count)
+        updateSearchHighlight()
+    }
+
+    private func setSearchStrip(shown: Bool) {
+        guard shown != searchStripShown else { return }
+        searchStripShown = shown
+        let strip = searchStrip ?? makeSearchStrip()
+        if shown {
+            strip.show(query: searchPanel?.query ?? "", count: searchHits.count)
+            strip.isHidden = false
+            view.bringSubviewToFront(strip)
+            strip.frame = stripFrame(shown: false)
+            strip.alpha = 0
+        }
+        UIView.animate(withDuration: shown ? 0.25 : 0.2, delay: 0, options: [shown ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState]) {
+            strip.frame = self.stripFrame(shown: shown)
+            strip.alpha = shown ? 1 : 0
+        } completion: { _ in
+            if !self.searchStripShown { strip.isHidden = true }
+        }
+    }
+
+    private func stripFrame(shown: Bool) -> CGRect {
+        let height = SearchStyle.stripHeight + view.safeAreaInsets.bottom
+        return CGRect(x: 0, y: view.bounds.height - (shown ? height : 0), width: view.bounds.width, height: height)
+    }
+
+    /// The panel and the strip in place (called in layout and inside their animations).
+    private func layoutSearch() {
+        if let panel = searchPanel {
+            let width = searchPanelWidth
+            panel.frame = CGRect(x: searchPanelShown ? 0 : -width, y: ChromeStyle.toolBarHeight,
+                                 width: width, height: max(view.bounds.height - ChromeStyle.toolBarHeight, 0))
+        }
+        if let strip = searchStrip, searchStripShown { strip.frame = stripFrame(shown: true) }
+        let pages = pagesFrame
+        for v in [metalView, scrollView, overlay.view] where v.frame != pages { v.frame = pages }
+    }
+
+    /// Where the pages are: under the bars, moved right of the search panel while it is out
+    /// (as wide as ever: the zoom and the pages stay; their right part goes past the edge).
+    private var pagesFrame: CGRect {
+        let top = usesChrome ? ChromeStyle.barsHeight : 0
+        return CGRect(x: pagesShift, y: top, width: view.bounds.width, height: max(view.bounds.height - top, 0))
+    }
+
+    /// CI: the search panel with a word typed and a match chosen (`search-open`), then closed
+    /// to the strip (`search-closed`), or closing (`search-closing`: the screen as shown 0.04 s
+    /// and 0.1 s in, whether search is still selected, and whether the panel is still there).
+    private func runSearchDemo(_ demo: String) {
+        chromeTapped(.search)
+        guard let panel = searchPanel else { return }
+        panel.field.text = "e"
+        panel.run("e")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            panel.field.resignFirstResponder()
+            if !self.searchHits.isEmpty { self.goToSearchHit(min(1, self.searchHits.count - 1)) }
+            guard demo != "search-open" else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, let window = self.view.window else { return }
+                self.closeSearchPanel()
+                guard demo == "search-closing" else { return }
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                var report = ""
+                for (k, delay) in [0.04, 0.1].enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self else { return }
+                        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                        }
+                        try? image.pngData()?.write(to: documents.appendingPathComponent("closing-\(k).png"))
+                        report += "after \(delay)s: search selected \(self.toolBarView.sideTool == .search), "
+                            + "panel out \(self.searchPanelShown), strip \(self.searchStripShown)" + "\n"
+                        try? report.write(to: documents.appendingPathComponent("closing.txt"), atomically: true, encoding: .utf8)
+                    }
+                }
+            }
+        }
+    }
+
+    private func subBarLeadingConstraint(_ subBar: UIView) -> NSLayoutConstraint {
+        let c = subBar.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        subBarLeading = c
+        return c
+    }
+
+    // MARK: Detail (the … button)
+
+    func showDetailMenu() {
+        guard let button = toolBarView.buttons[.more] else { return }
+        if presentedViewController != nil { return sideMenuClosed(.more) }
+        flushEdits()
+        toolBarView.sideTool = .more
+        let page = currentPageIndex
+        let menu = DetailMenu.show(from: button, note: note, page: page, by: self,
+                                   copy: { [weak self] in self?.copyPage(page) },
+                                   trash: { [weak self] in self?.trashPage(page) })
+        menu.onClosed = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.presentedViewController == nil else { return }
+                self.sideMenuClosed(.more)
+            }
+        }
+    }
+
+    /// "ページをコピー": as the page list's copy (kept 24 hours; "ページをペースト" adds it).
+    func copyPage(_ index: Int) {
+        guard note.toc.pages.indices.contains(index) else { return }
+        flushEdits()
+        PageClipboard.shared.copy(note.clipSource([index])) { [weak self] error in
+            if let error {
+                self?.present(ConfirmDialog(title: "コピーできませんでした", message: error.localizedDescription, action: nil), animated: true)
+            } else {
+                self?.showNotice("ページをコピーしました")
+            }
+        }
+    }
+
+    /// "ページをゴミ箱に移動": into the note's trash (as from the page list; kept 30 days), then
+    /// the page next to it is shown (the one after, or before it for the last page).
+    func trashPage(_ index: Int, done: (() -> Void)? = nil) {
+        guard note.toc.pages.indices.contains(index) else { return }
+        guard note.pageCount > 1 else {
+            present(ConfirmDialog(title: "すべてのページはゴミ箱に入れられません", message: "ノートには1ページ以上が必要です。", action: nil),
+                    animated: true)
+            return
+        }
+        flushEdits()
+        let id = note.toc.pages[index].id
+        // Its ink is read first (kept for undo and the trash).
+        note.loadInk(index) { [weak self] in
+            guard let self, let index = self.note.toc.pages.firstIndex(where: { $0.id == id }) else { return }
+            if self.note.trashPages([index]) {
+                self.showPage(min(index, self.note.pageCount - 1))
+                self.showNotice("ゴミ箱に移動しました")
+            }
+            done?()
+        }
+    }
+
+    private lazy var noticeLabel: UILabel = {
+        let label = UILabel()
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.textColor = .white
+        label.backgroundColor = UIColor(white: 0.15, alpha: 0.9)
+        label.textAlignment = .center
+        label.layer.cornerRadius = 16
+        label.clipsToBounds = true
+        label.alpha = 0
+        view.addSubview(label)
+        return label
+    }()
+
+    /// A short note at the bottom that goes by itself.
+    private func showNotice(_ text: String) {
+        let label = noticeLabel
+        label.text = text
+        let width = label.sizeThatFits(CGSize(width: 600, height: 32)).width + 36
+        label.frame = CGRect(x: pagesShift + (view.bounds.width - pagesShift - width) / 2,
+                             y: view.bounds.height - view.safeAreaInsets.bottom - 32 - 80, width: width, height: 32)
+        view.bringSubviewToFront(label)
+        label.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.2) { label.alpha = 1 } completion: { _ in
+            UIView.animate(withDuration: 0.3, delay: 1.4) { label.alpha = 0 }
+        }
     }
 
     /// What the log should know about the screen: zoom, what kind of page is shown, how many pages.
@@ -183,17 +464,32 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         // The layer is in the view tree only while hits are shown (nothing extra to composite otherwise).
         if searchHighlight.superlayer == nil { overlay.view.layer.addSublayer(searchHighlight) }
-        let hit = searchHits[searchIndex]
-        guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }) else { return }
-        let frame = layout.pages[page].frame
-        let k = frame.width / CGFloat(note.toc.pages[page].width)
         let t = canvasTransform()
         let path = UIBezierPath()
-        for r in hit.rects {
-            let canvas = CGRect(x: frame.minX + r.minX * k, y: frame.minY + r.minY * k, width: r.width * k, height: r.height * k)
-            let screen = CGRect(x: canvas.minX * t.scale + t.origin.x, y: canvas.minY * t.scale + t.origin.y,
-                                width: canvas.width * t.scale, height: canvas.height * t.scale).insetBy(dx: -3, dy: -2)
-            path.append(UIBezierPath(roundedRect: screen, cornerRadius: 3))
+        func add(_ rects: [CGRect], page: Int, rounded: Bool) {
+            guard layout.pages.indices.contains(page) else { return }
+            let frame = layout.pages[page].frame
+            let k = frame.width / CGFloat(note.toc.pages[page].width)
+            for r in rects {
+                let canvas = CGRect(x: frame.minX + r.minX * k, y: frame.minY + r.minY * k, width: r.width * k, height: r.height * k)
+                let screen = CGRect(x: canvas.minX * t.scale + t.origin.x, y: canvas.minY * t.scale + t.origin.y,
+                                    width: canvas.width * t.scale, height: canvas.height * t.scale)
+                path.append(rounded ? UIBezierPath(roundedRect: screen.insetBy(dx: -3, dy: -2), cornerRadius: 3)
+                                    : UIBezierPath(rect: screen.insetBy(dx: -1.5 * t.scale, dy: -1 * t.scale)))
+            }
+        }
+        if searchPanel != nil {
+            // Every match on the pages near the screen, coloured as in the list (iPad).
+            let low = max(visibleRange.lowerBound - 1, 0), high = min(visibleRange.upperBound + 1, note.toc.pages.count - 1)
+            if low <= high {
+                for page in low...high {
+                    if let rects = searchMarks[note.toc.pages[page].id] { add(rects, page: page, rounded: false) }
+                }
+            }
+        } else {
+            let hit = searchHits[searchIndex]
+            guard let page = note.toc.pages.firstIndex(where: { $0.id == hit.pageID }) else { return }
+            add(hit.rects, page: page, rounded: true)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -505,15 +801,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .readOnly:
             setReadingMode(!readingMode)
         case .more:
-            // No menu yet: selected until it is tapped again.
-            toolBarView.sideTool = toolBarView.sideTool == item ? nil : item
-        case .pageList, .search, .export, .addPage:
+            showDetailMenu()
+        case .search:
+            toggleSearchPanel()
+        case .pageList, .export, .addPage:
             // One of the left / right tools is selected (the writing tool stays) while its menu
             // or screen is open (the existing screens for now): `sideMenuClosed` takes it off.
             toolBarView.sideTool = item
             switch item {
             case .pageList: onShowPageList?()
-            case .search: onSearch?()
             case .export: showExportMenu()
             case .addPage: showAddPagePanel()
             default: break
@@ -709,7 +1005,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// A left / right tool's menu or screen was closed (any way): it is no longer selected.
     func sideMenuClosed(_ tool: ChromeTool) {
-        if toolBarView.sideTool == tool { toolBarView.sideTool = nil }
+        if toolBarView.sideTool == tool { toolBarView.sideTool = searchPanelShown ? .search : nil }
     }
 
     /// A stroke is being written (the Pencil is down).
@@ -1067,9 +1363,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // The pages under the tool bar and the sub bar (iPad); the whole view on the iPhone.
-        let top = usesChrome ? ChromeStyle.barsHeight : 0
-        let pages = CGRect(x: 0, y: top, width: view.bounds.width, height: max(view.bounds.height - top, 0))
-        for v in [metalView, scrollView, overlay.view] where v.frame != pages { v.frame = pages }
+        layoutSearch()
         renderer.setViewSize(metalView.bounds.size, scale: screenScale)
         let width = scrollView.bounds.width
         if width > 0, abs(width - layoutWidth) > 0.01 {
@@ -1175,31 +1469,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                         self?.runWindowDemo(demo)
                         return
                     }
-                    guard demo.hasPrefix("search") else { return }
-                    self?.chromeTapped(.search)
-                    guard demo != "search-open" else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                        guard let self, let window = self.view.window else { return }
-                        window.rootViewController?.presentedViewController?.dismiss(animated: true)
-                        guard demo == "search-closing" else { return }
-                        // While it closes: the screen as shown, and whether search is still
-                        // selected (it should not be) and the screen still there (it should).
-                        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                        var report = ""
-                        for (k, delay) in [0.04, 0.1].enumerated() {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                                guard let self else { return }
-                                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-                                }
-                                try? image.pngData()?.write(to: documents.appendingPathComponent("closing-\(k).png"))
-                                let shown = window.rootViewController?.presentedViewController != nil
-                                report += "after \(delay)s: search selected \(self.toolBarView.sideTool == .search), "
-                                    + "screen still there \(shown)" + "\n"
-                                try? report.write(to: documents.appendingPathComponent("closing.txt"), atomically: true, encoding: .utf8)
-                            }
-                        }
+                    if demo == "detail" {
+                        self?.chromeTapped(.more)
+                        return
                     }
+                    guard demo.hasPrefix("search") else { return }
+                    self?.runSearchDemo(demo)
                 }
             }
             for bar in [toolBarView, subBar] as [UIView] {
@@ -1212,7 +1487,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 toolBarView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 toolBarView.heightAnchor.constraint(equalToConstant: ChromeStyle.toolBarHeight),
                 subBar.topAnchor.constraint(equalTo: toolBarView.bottomAnchor),
-                subBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                subBarLeadingConstraint(subBar),
                 // CI (`-FlowNoteDemoTabs pen-narrow-<width>`): the sub bar as narrow as in a small window.
                 Self.demoSubBarWidth.map { subBar.widthAnchor.constraint(equalToConstant: $0) }
                     ?? subBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -1228,8 +1503,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         eraserSizeSlider.onChange = { PenSettings.shared.setEraserSize($0) }
         NotificationCenter.default.addObserver(self, selector: #selector(penSettingsChanged), name: PenSettings.changed, object: nil)
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
-        searchHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.35).cgColor
-        searchHighlight.strokeColor = UIColor.systemOrange.cgColor
+        // iPad: the matches coloured as Goodnotes does (see `SearchStyle.markOver`); the iPhone's
+        // single hit keeps its outline.
+        searchHighlight.fillColor = (usesChrome ? SearchStyle.markOver : UIColor.systemYellow.withAlphaComponent(0.35)).cgColor
+        searchHighlight.strokeColor = usesChrome ? nil : UIColor.systemOrange.cgColor
         searchHighlight.lineWidth = 1.5
         func stepButton(_ name: String, _ label: String, _ action: @escaping () -> Void) -> UIButton {
             let b = UIButton(type: .system, primaryAction: UIAction { _ in action() })
@@ -2019,6 +2296,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var contentInsetForTesting: UIEdgeInsets { scrollView.contentInset }
     var contentFrameForTesting: CGRect { contentView.frame }
     var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
+    var pagesFrameForTesting: CGRect { scrollView.frame }
+    var subBarFrameForTesting: CGRect { subBarView?.frame ?? .zero }
+    var searchHitsForTesting: [NoteSearch.Hit] { searchHits }
+    var searchIndexForTesting: Int { searchIndex }
+    var sideToolForTesting: ChromeTool? { toolBarView.sideTool }
     func setZoomForTesting(_ zoom: CGFloat) {
         scrollView.zoomScale = zoom
         centerContent()
