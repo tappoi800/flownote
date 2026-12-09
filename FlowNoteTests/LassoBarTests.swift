@@ -168,7 +168,8 @@ final class LassoBarTests: XCTestCase {
         // Moved up to the very top of what is shown: the bar goes below.
         let top = editor.screenPointForTesting(CGPoint(x: line.midX, y: line.minY + 200)).y
         let pagesTop = editor.pagesFrameForTesting.minY
-        editor.moveSelectionForTesting(by: CGPoint(x: 0, y: -(top - pagesTop - 10) / editor.zoomScaleForTesting))
+        let perCanvas = editor.screenPointForTesting(CGPoint(x: 1, y: 0)).x - editor.screenPointForTesting(.zero).x
+        editor.moveSelectionForTesting(by: CGPoint(x: 0, y: -(top - pagesTop - 10) / perCanvas))
         editor.endManipulationForTesting()
         _ = editor.lassoBarFrameForTesting
         XCTAssertTrue(editor.lassoBarBelowForTesting, "no room above: below")

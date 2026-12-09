@@ -2327,10 +2327,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateOverlay()
     }
     func lassoActionForTesting(_ action: SelectionOverlay.Action) { selectionAction(action) }
-    /// A rectangle in page `index`'s units, in canvas units.
+    /// A rectangle in page `index`'s ink units (as `PageStroke`), in canvas units.
     func canvasRectForTesting(page index: Int, pageUnits r: CGRect) -> CGRect {
         guard let frame = layout?.pages[index].frame else { return .zero }
-        let k = frame.width / note.pageSize(index).width
+        let k = canvasPerInkUnit(page: index)
         return CGRect(x: frame.minX + r.minX * k, y: frame.minY + r.minY * k, width: r.width * k, height: r.height * k)
     }
     func placeSelectionForTesting() { commitSelection() }
