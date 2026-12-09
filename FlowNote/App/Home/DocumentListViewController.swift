@@ -300,7 +300,10 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             let arrow = chosen ? HomeIcon.image(options.ascending ? "home-sort-up" : "home-sort-down") : nil
             return UIAction(title: sort.title, image: arrow, state: chosen ? .on : .off) { [weak self] _ in
                 self?.changeOptions { $0.choose(sort) }
-            }
+                // The menu stays open (ascending / descending can be tried in turn) and shows the change.
+                guard let self else { return }
+                self.header.updateVisibleViewMenu(self.viewMenu())
+            }.keepingMenuPresented()
         })
         return UIMenu(children: [UIMenu(options: .displayInline, children: top), layouts, sorts])
     }
@@ -313,6 +316,12 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private lazy var doneButton: GlassButton = {
         let button = GlassButton(.done)
         button.accessibilityIdentifier = "home.selection.done"
+        // Round, as in the page list (a bar item would stretch it into a capsule).
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: GlassButton.size),
+            button.heightAnchor.constraint(equalToConstant: GlassButton.size),
+        ])
         button.addAction(UIAction { [weak self] _ in self?.setSelecting(false) }, for: .touchUpInside)
         return button
     }()
@@ -450,6 +459,11 @@ final class HomeHeaderRow: UIView {
         [filterButton, newButton, viewButton].forEach(addSubview)
     }
 
+    /// The view menu while it is open: shown again as `menu` (a sort chosen, the menu stays).
+    func updateVisibleViewMenu(_ menu: UIMenu) {
+        viewButton.contextMenuInteraction?.updateVisibleMenu { _ in menu }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
@@ -478,5 +492,13 @@ final class HomeHeaderRow: UIView {
         filterLabel.frame.origin = CGPoint(x: 55 - 14, y: 22 - filterLabel.bounds.height / 2)
         viewButton.frame = CGRect(x: w - 36 - 22, y: mid - 22, width: 44, height: 44)
         newButton.frame = CGRect(x: w - 62 - 92, y: mid - 18, width: 92, height: 36)
+    }
+}
+
+private extension UIAction {
+    /// The menu stays open when this is chosen.
+    func keepingMenuPresented() -> UIAction {
+        attributes.insert(.keepsMenuPresented)
+        return self
     }
 }
