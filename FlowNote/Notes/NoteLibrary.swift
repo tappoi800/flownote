@@ -29,6 +29,8 @@ final class NoteLibrary {
         /// nil while the note's table of contents is not on this device yet (only in the cloud).
         let id: UUID?
         let title: String
+        /// When the note was made (`.distantPast` while only in the cloud).
+        var created: Date = .distantPast
         let modified: Date
         let pageCount: Int
         /// The cover, decoded in the background (`refreshList`); nil from `list()`.
@@ -150,7 +152,8 @@ final class NoteLibrary {
                 try? FileManager.default.startDownloadingUbiquitousItem(at: url)
                 return Entry(url: url, id: nil, title: title, modified: .distantPast, pageCount: 0)
             }
-            var entry = Entry(url: url, id: toc.id, title: title, modified: toc.modified, pageCount: toc.pages.count)
+            var entry = Entry(url: url, id: toc.id, title: title, created: toc.created, modified: toc.modified,
+                              pageCount: toc.pages.count)
             if thumbnails {
                 entry.thumbnail = UIImage(contentsOfFile: entry.thumbnailURL.path)?.preparingForDisplay()
             }
@@ -310,6 +313,37 @@ final class NoteLibrary {
         }
         if let error = coordinationError ?? moveError { throw error }
         changed()
+        return target
+    }
+
+    /// A copy of a note in the library ("講義 2"): every file of the package copied as it is, then
+    /// the copy's table of contents given an id, name and dates of its own (the note copied is
+    /// only read). Off the main thread, on a note that is saved (`duplicate(_:done:)` saves an
+    /// open note first).
+    @discardableResult
+    func duplicate(_ url: URL) throws -> URL {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("duplicate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let package = temporary.appendingPathComponent(url.lastPathComponent)
+        var readError: Error?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { source in
+            do { try FileManager.default.copyItem(at: source, to: package) } catch { readError = error }
+        }
+        if let error = coordinationError ?? readError { throw error }
+        var toc = try NoteFileStore.readTOC(at: package)
+        let target = uniqueURL(for: url.deletingPathExtension().lastPathComponent)
+        toc.id = UUID()
+        toc.title = target.deletingPathExtension().lastPathComponent
+        toc.created = Date()
+        toc.modified = Date()
+        try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: package.appendingPathComponent(NoteFormat.tocFile))
+        var moveError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { destination in
+            do { try FileManager.default.moveItem(at: package, to: destination) } catch { moveError = error }
+        }
+        if let error = coordinationError ?? moveError { throw error }
         return target
     }
 
@@ -564,6 +598,23 @@ final class NoteLibrary {
     /// saved first (its editors hand over their changes).
     func exportArchive(_ url: URL, done: @escaping (Result<URL, Error>) -> Void) {
         let work = { self.inBackground({ try self.writeArchive(url) }, done: done) }
+        if let id = id(of: url), let document = openNotes[id]?.document {
+            NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)
+            document.save(then: work)
+        } else {
+            work()
+        }
+    }
+
+    /// A copy of a note (`duplicate(_:)`), in the background. An open note is saved first.
+    func duplicate(_ url: URL, done: @escaping (Result<URL, Error>) -> Void) {
+        guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
+        let work = {
+            self.inBackground({ try self.duplicate(url) }, done: { result in
+                if case .success = result { self.changed() }
+                done(result)
+            })
+        }
         if let id = id(of: url), let document = openNotes[id]?.document {
             NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)
             document.save(then: work)
