@@ -394,6 +394,10 @@ enum ThemeIcons {
         add("page-move", "ページのメニュー：移動先", "arrow.right.doc.on.clipboard", 16)
         add("page-export", "ページのメニュー：書き出す／このページを書き出す", "square.and.arrow.up", 16)
         add("page-trash", "ページのメニュー：ゴミ箱に入れる", "trash", 16)
+        // The lasso's button bar (its copy, duplicate and delete are the page menu's icons).
+        add("lasso-transform", "投げ縄の帯：変形", "selection.pin.in.out", 18)
+        add("lasso-cut", "投げ縄の帯：カット", "scissors", 18)
+        add("lasso-element", "投げ縄の帯：エレメントを作成", "seal", 18)
         add("add-template", "ページを追加：テンプレートから", "doc.text", 16)
         add("add-paste", "ページを追加：ページをペースト", "doc.on.clipboard", 16)
         add("add-image", "ページを追加：イメージ", "photo", 16)

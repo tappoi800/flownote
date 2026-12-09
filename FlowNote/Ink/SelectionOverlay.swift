@@ -26,42 +26,49 @@ final class PassthroughView: UIView {
     }
 }
 
-/// Screen-space chrome for the lasso: the dashed line while circling, the selection outline
-/// (state A) or the frame with corner handles and a rotate-arrow handle (state B), the selection
-/// menu and the paste button. Positions are recomputed every frame from canvas units with the
-/// same transform the Metal renderer uses. Only the menu and paste buttons take touches.
+/// Screen-space chrome for the lasso: the dashed line while circling, the selection's outline
+/// (the lasso closed, state A) or the frame with corner handles and a rotate-arrow handle
+/// (state B), the button bar (`LassoBarView`) and the paste button. Positions are recomputed every
+/// frame from canvas units with the same transform the Metal renderer uses. Only the bar and the
+/// paste button take touches.
 final class SelectionOverlay {
-    enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, delete, paste }
+    enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, element, delete, paste }
 
     let view = PassthroughView()
     var onAction: ((Action) -> Void)?
+    /// The colour button pressed (it is the view given): the palette is shown from it.
+    var onColorButton: ((UIView) -> Void)?
 
     private let lassoLayer = CAShapeLayer()
     private let outlineLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
     private let rotateIcon = UIImageView(image: UIImage(systemName: "arrow.clockwise.circle.fill"))
-    private let menu = UIStackView()
-    private let colorRow = UIStackView()
-    private var menuPanel = UIView()  // replaced in init
+    let bar = LassoBarView()
     private let pasteButton = UIButton(type: .system)
-    private var menuMode: InkSelection.Mode?
+    /// The selection the bar is out for (nil: hidden or going).
+    private var barFor: Int?
+    private var barMode: InkSelection.Mode?
+    private var barColorKey: Int?
+    private(set) var barBelow = false
 
     init() {
         for layer in [lassoLayer, outlineLayer] {
             layer.fillColor = nil
-            layer.strokeColor = UIColor.systemBlue.cgColor
-            layer.lineWidth = 1.5
+            layer.strokeColor = LassoStyle.line.cgColor
+            layer.lineWidth = LassoStyle.lineWidth
+            layer.lineCap = .round
+            layer.lineJoin = .round
             layer.isHidden = true
             view.layer.addSublayer(layer)
         }
-        lassoLayer.lineDashPattern = [6, 4]
+        lassoLayer.lineDashPattern = LassoStyle.dash
         handlesLayer.fillColor = UIColor.white.cgColor
-        handlesLayer.strokeColor = UIColor.systemBlue.cgColor
+        handlesLayer.strokeColor = LassoStyle.line.cgColor
         handlesLayer.lineWidth = 1.5
         handlesLayer.isHidden = true
         view.layer.addSublayer(handlesLayer)
 
-        rotateIcon.tintColor = .systemBlue
+        rotateIcon.tintColor = LassoStyle.line
         rotateIcon.backgroundColor = .white
         rotateIcon.layer.cornerRadius = 13
         rotateIcon.frame = CGRect(x: 0, y: 0, width: 26, height: 26)
@@ -69,29 +76,20 @@ final class SelectionOverlay {
         rotateIcon.isHidden = true
         view.addSubview(rotateIcon)
 
-        menu.axis = .horizontal
-        menu.spacing = 2
-        colorRow.axis = .horizontal
-        colorRow.spacing = 12
-        colorRow.isHidden = true
-        for color in InkColors.all {
-            let b = UIButton(type: .system)
-            b.backgroundColor = color.ui
-            b.layer.cornerRadius = 13
-            b.accessibilityLabel = color.name
-            b.widthAnchor.constraint(equalToConstant: 26).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 26).isActive = true
-            b.addAction(UIAction { [weak self] _ in self?.onAction?(.color(color.rgb)) }, for: .touchUpInside)
-            colorRow.addArrangedSubview(b)
+        bar.isHidden = true
+        bar.onItem = { [weak self] item, source in
+            guard let self else { return }
+            switch item {
+            case .color: self.onColorButton?(source)
+            case .transform: self.onAction?(.transform)
+            case .copy: self.onAction?(.copy)
+            case .cut: self.onAction?(.cut)
+            case .duplicate: self.onAction?(.duplicate)
+            case .element: self.onAction?(.element)
+            case .delete: self.onAction?(.delete)
+            }
         }
-        let column = UIStackView(arrangedSubviews: [menu, colorRow])
-        column.axis = .vertical
-        column.spacing = 6
-        column.alignment = .center
-        menuPanel = makePanel([column], axis: .vertical)
-        menuPanel.translatesAutoresizingMaskIntoConstraints = true  // positioned by frame
-        menuPanel.isHidden = true
-        view.addSubview(menuPanel)
+        view.addSubview(bar)
 
         pasteButton.setTitle("ペースト", for: .normal)
         pasteButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
@@ -105,28 +103,9 @@ final class SelectionOverlay {
         view.addSubview(pasteButton)
     }
 
-    private func rebuildMenu(for mode: InkSelection.Mode) {
-        menu.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        colorRow.isHidden = true
-        let items: [(String, Action?)] = mode == .lasso
-            ? [("色", nil), ("変形", .transform), ("カット", .cut), ("複製", .duplicate), ("削除", .delete)]
-            : [("カット", .cut), ("コピー", .copy), ("複製", .duplicate), ("削除", .delete)]
-        for (title, action) in items {
-            let b = UIButton(type: .system)
-            b.setTitle(title, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
-            b.accessibilityIdentifier = "menu-\(title)"
-            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
-            b.addAction(UIAction { [weak self] _ in
-                if let action {
-                    self?.onAction?(action)
-                } else {
-                    self?.colorRow.isHidden.toggle()  // "色" shows the colour choices
-                }
-            }, for: .touchUpInside)
-            menu.addArrangedSubview(b)
-        }
-        menuMode = mode
+    /// The bar's buttons for a selection: all of them, or (transforming) all but "transform".
+    static func barItems(for mode: InkSelection.Mode) -> [LassoBarView.Item] {
+        mode == .block ? LassoBarView.Item.allCases.filter { $0 != .transform } : LassoBarView.Item.allCases
     }
 
     // MARK: - Paste button
@@ -148,10 +127,17 @@ final class SelectionOverlay {
     ///   - lasso: the lasso being drawn (canvas units), if any.
     ///   - toScreen: canvas units -> view points.
     ///   - handleOffset: rotation handle distance in canvas units.
-    func update(lasso: [CGPoint]?, selection: InkSelection?, toScreen: (CGPoint) -> CGPoint, handleOffset: CGFloat) {
+    ///   - barHidden: the selection is being moved or changed (the bar comes back when it is let go).
+    func update(lasso: [CGPoint]?, selection: InkSelection?, toScreen: (CGPoint) -> CGPoint, handleOffset: CGFloat,
+                barHidden: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        // The bar's way in and out runs after the frame's changes (none animate inside them).
+        var then: (() -> Void)?
+        defer {
+            CATransaction.commit()
+            then?()
+        }
 
         if let lasso, lasso.count > 1 {
             let path = UIBezierPath()
@@ -167,11 +153,9 @@ final class SelectionOverlay {
             outlineLayer.isHidden = true
             handlesLayer.isHidden = true
             rotateIcon.isHidden = true
-            menuPanel.isHidden = true
-            menuMode = nil
+            then = hideBar()
             return
         }
-        if menuMode != selection.mode { rebuildMenu(for: selection.mode) }
 
         let shape = selection.visualPoints.map(toScreen)
         let outline = UIBezierPath()
@@ -181,7 +165,8 @@ final class SelectionOverlay {
             outline.close()
         }
         outlineLayer.path = outline.cgPath
-        outlineLayer.lineDashPattern = selection.mode == .lasso ? [6, 4] : nil
+        outlineLayer.lineDashPattern = selection.mode == .lasso ? LassoStyle.dash : nil
+        outlineLayer.lineWidth = selection.mode == .lasso ? LassoStyle.lineWidth : 1.5
         outlineLayer.isHidden = false
 
         if selection.mode == .block {
@@ -203,17 +188,66 @@ final class SelectionOverlay {
             rotateIcon.isHidden = true
         }
 
-        // Menu above the selection (below it if there is no room), kept on screen.
+        guard !barHidden else {
+            then = hideBar()
+            return
+        }
+        // The bar: its buttons for the mode, its colour for the strokes, then where it goes.
+        if barMode != selection.mode {
+            barMode = selection.mode
+            bar.setItems(Self.barItems(for: selection.mode))
+        }
+        if barColorKey != selection.render.version {
+            barColorKey = selection.render.version
+            if let color = LassoColor(selection.strokes.map(\.color)) { bar.setColor(color) }
+        }
         var box = CGRect.null
         for p in shape { box = box.union(CGRect(origin: p, size: .zero)) }
         if selection.mode == .block {
             box = box.union(CGRect(origin: toScreen(selection.rotationHandle(offset: handleOffset)), size: .zero))
         }
-        menuPanel.isHidden = false
-        let size = menuPanel.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        var y = box.minY - size.height - 16
-        if y < view.safeAreaInsets.top + 56 { y = box.maxY + 16 }
-        let x = min(max(box.midX - size.width / 2, 8), max(view.bounds.width - size.width - 8, 8))
-        menuPanel.frame = CGRect(x: x, y: min(y, view.bounds.height - size.height - 8), width: size.width, height: size.height)
+        let place = LassoStyle.place(bar.intrinsicContentSize, around: box, in: view.bounds)
+        barBelow = place.below
+        bar.bounds = CGRect(origin: .zero, size: place.frame.size)
+        bar.center = CGPoint(x: place.frame.midX, y: place.frame.midY)
+        if barFor != selection.id { then = showBar(for: selection.id) }
+    }
+
+    /// The bar's frame as placed (nil when it is not out).
+    var barFrame: CGRect? { barFor == nil ? nil : CGRect(x: bar.center.x - bar.bounds.width / 2, y: bar.center.y - bar.bounds.height / 2,
+                                                         width: bar.bounds.width, height: bar.bounds.height) }
+
+    /// Out for selection `id`: returns its way in (run once the frame's changes are in).
+    private func showBar(for id: Int) -> () -> Void {
+        barFor = id
+        bar.layer.removeAllAnimations()
+        bar.isHidden = false
+        bar.alpha = 0
+        // Grows a little out of the side next to the selection.
+        let k = LassoStyle.shownFrom
+        let shift = (barBelow ? -1 : 1) * bar.bounds.height * (1 - k) / 2
+        bar.transform = CGAffineTransform(translationX: 0, y: shift).scaledBy(x: k, y: k)
+        return { [bar] in
+            UIView.animate(withDuration: LassoStyle.showDuration, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                bar.alpha = 1
+                bar.transform = .identity
+            }
+        }
+    }
+
+    /// Going: returns its way out (nil when it is not out).
+    private func hideBar() -> (() -> Void)? {
+        guard barFor != nil else { return nil }
+        barFor = nil
+        barMode = nil
+        barColorKey = nil
+        return { [weak self, bar] in
+            UIView.animate(withDuration: LassoStyle.hideDuration, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                bar.alpha = 0
+            } completion: { _ in
+                if self?.barFor == nil { bar.isHidden = true }
+            }
+        }
     }
 }

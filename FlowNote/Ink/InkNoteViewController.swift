@@ -1024,7 +1024,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // Lasso: circle, move, transform block, cut and paste
     private let overlay = SelectionOverlay()
     private var selection: InkSelection? {
-        didSet { inkView.selection = selection?.render }
+        didSet {
+            inkView.selection = selection?.render
+            updateHistoryButtons()
+        }
     }
     private var lassoPoints: [CGPoint]?
     private var clipboard: [InkStroke] = []
@@ -1202,6 +1205,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(overlay.view)
         overlay.onAction = { [weak self] action in self?.selectionAction(action) }
+        overlay.onColorButton = { [weak self] source in self?.openLassoColors(from: source) }
 
         // Fingers: a drag that starts on the selection moves it (any other drag scrolls as
         // before); a tap elsewhere puts it down.
@@ -1342,7 +1346,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let t = canvasTransform()
         overlay.update(lasso: lassoPoints, selection: selection,
                        toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
-                       handleOffset: 30 / max(t.scale, 0.01))
+                       handleOffset: 30 / max(t.scale, 0.01),
+                       barHidden: manipulation != nil || pencilManipulating)
     }
 
     /// Where canvas (0, 0) is in the Metal view and the points per canvas unit, as currently shown
@@ -1471,6 +1476,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     }
                     if demo == "detail" {
                         self?.chromeTapped(.more)
+                        return
+                    }
+                    if demo.hasPrefix("lasso-") {
+                        self?.runLassoDemo(demo)
                         return
                     }
                     guard demo.hasPrefix("search") else { return }
@@ -1675,7 +1684,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func updateHistoryButtons() {
-        undoButton.isEnabled = note.canUndo && !readingMode
+        // A selection changed (recoloured, moved) can be undone too: back to before it was taken.
+        undoButton.isEnabled = (note.canUndo || selection?.isModified == true) && !readingMode
         redoButton.isEnabled = note.canRedo && !readingMode
         // Black when there is something to undo or redo; the pale grey as before when not.
         for button in [undoButton, redoButton] {
@@ -2297,6 +2307,46 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var contentFrameForTesting: CGRect { contentView.frame }
     var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
     var pagesFrameForTesting: CGRect { scrollView.frame }
+    // The lasso, for tests: circle a rectangle (canvas units), press a button, put it down.
+    var lassoBarForTesting: LassoBarView { overlay.bar }
+    var lassoBarFrameForTesting: CGRect? {
+        updateOverlay()
+        return overlay.barFrame.map { overlay.view.convert($0, to: view) }
+    }
+    var lassoBarBelowForTesting: Bool { overlay.barBelow }
+    var selectionForTesting: InkSelection? { selection }
+    var undoEnabledForTesting: Bool { undoButton.isEnabled }
+    /// Canvas units -> the editor view's points.
+    func screenPointForTesting(_ p: CGPoint) -> CGPoint {
+        let t = canvasTransform()
+        return overlay.view.convert(CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y), to: view)
+    }
+    func lassoForTesting(_ rect: CGRect) {
+        selectStrokes(in: [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                           CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)])
+        updateOverlay()
+    }
+    func lassoActionForTesting(_ action: SelectionOverlay.Action) { selectionAction(action) }
+    /// A rectangle in page `index`'s units, in canvas units.
+    func canvasRectForTesting(page index: Int, pageUnits r: CGRect) -> CGRect {
+        guard let frame = layout?.pages[index].frame else { return .zero }
+        let k = frame.width / note.pageSize(index).width
+        return CGRect(x: frame.minX + r.minX * k, y: frame.minY + r.minY * k, width: r.width * k, height: r.height * k)
+    }
+    func placeSelectionForTesting() { commitSelection() }
+    func moveSelectionForTesting(by d: CGPoint) {
+        guard let selection else { return }
+        let from = selection.frameCenter
+        beginManipulation(.move, at: from)
+        updateManipulation(to: CGPoint(x: from.x + d.x, y: from.y + d.y))
+    }
+    func endManipulationForTesting() {
+        manipulation = nil
+        updateHistoryButtons()
+        updateOverlay()
+    }
+    var manipulatingForTesting: Bool { manipulation != nil }
+    func syncForTesting() { syncToNote() }
     var subBarFrameForTesting: CGRect { subBarView?.frame ?? .zero }
     var searchHitsForTesting: [NoteSearch.Hit] { searchHits }
     var searchIndexForTesting: Int { searchIndex }
@@ -2549,6 +2599,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             case .up, .cancel:
                 manipulation = nil
                 pencilManipulating = false
+                updateHistoryButtons()
+                updateOverlay()
             case .down:
                 break
             }
@@ -3093,6 +3145,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard let selection else { return }
             selection.recolor(rgb)
             inkView.selection = selection.render
+            updateHistoryButtons()
         case .transform:
             selection?.mode = .block
         case .cut:
@@ -3111,6 +3164,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             self.selection = InkSelection(mode: .block, strokes: copies, outline: [], snapshot: inkView.strokes, isNew: true)
         case .delete:
             removeSelection()
+        case .element:
+            break  // making an element: not yet (the button is there, as Goodnotes)
         case .paste:
             overlay.hidePaste()
             guard let point = pasteCanvasPoint, !clipboard.isEmpty else { return }
@@ -3118,6 +3173,66 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             paste(at: point)
         }
         updateOverlay()
+    }
+
+    /// CI: a lasso selection with its bar. `lasso-one` (one colour, bar above), `lasso-mixed`
+    /// (black and red: the rainbow), `lasso-colors` (its palette open), `lasso-below` (near the
+    /// top: the bar below), `lasso-transform` (transforming: no transform button).
+    private func runLassoDemo(_ demo: String) {
+        guard let page = layout?.pages.first?.frame else { return }
+        setTool(.pen)
+        let top = demo == "lasso-below" ? page.minY + 40 : page.minY + 330
+        let settings = PenSettings.shared
+        let pen = settings.selectedColor
+        func wave(_ y: CGFloat, _ start: Double) {
+            let points = (0...220).map { i -> CGPoint in
+                let x = CGFloat(i)
+                return CGPoint(x: page.minX + 160 + x, y: y + sin(x / 11) * 14)
+            }
+            handle(.down, [.init(location: points[0], time: start)])
+            for (i, p) in points.enumerated().dropFirst() { handle(.move, [.init(location: p, time: start + Double(i) / 240)]) }
+            handle(.up, [.init(location: points.last!, time: start + Double(points.count) / 240)])
+        }
+        settings.selectColor(InkColors.defaultIndex)
+        wave(top + 20, 40)
+        if demo != "lasso-one", demo != "lasso-below" {
+            settings.selectColor(InkColors.red)
+            wave(top + 70, 42)
+        }
+        settings.selectColor(pen)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.chromeTapped(.lasso)
+            // A hand-drawn-looking loop round the writing.
+            let c = CGPoint(x: page.minX + 270, y: top + 45)
+            let loop = (0..<90).map { i -> CGPoint in
+                let a = Double(i) / 90 * 2 * .pi
+                let wobble = 1 + 0.06 * sin(a * 3)
+                return CGPoint(x: c.x + CGFloat(cos(a) * 150 * wobble), y: c.y + CGFloat(sin(a) * 75 * wobble))
+            }
+            self.selectStrokes(in: loop)
+            if demo == "lasso-transform" { self.selectionAction(.transform) }
+            self.updateOverlay()
+            if demo == "lasso-colors" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    guard let self else { return }
+                    self.openLassoColors(from: self.overlay.bar.colorDot)
+                }
+            }
+        }
+    }
+
+    /// The lasso's colour button: the pen's palette in a bubble (only those colours); one chosen
+    /// colours every stroke picked, and the bubble closes.
+    private func openLassoColors(from source: UIView) {
+        guard let selection, presentedViewController == nil else { return }
+        let palette = LassoColorsViewController(colors: PenSettings.shared.colors,
+                                                current: LassoColor(selection.strokes.map(\.color)) ?? .mixed)
+        palette.onPick = { [weak self, weak palette] rgb in
+            self?.selectionAction(.color(rgb))
+            palette?.dismiss(animated: true)
+        }
+        Bubble.present(palette, from: source, by: self, color: ChromeStyle.popover)
     }
 
     /// Paste the clipboard centred on `point` as a transformable block.
@@ -3148,6 +3263,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             updateManipulation(to: p)
         default:
             manipulation = nil
+            updateHistoryButtons()
+            updateOverlay()
         }
     }
 

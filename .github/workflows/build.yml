@@ -182,8 +182,9 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/0-baseline.png
 
           # The tab strip with many tabs: the open one held at the left / right, the first one
-          # open, search opened and closed again, and a narrow strip (narrower tabs).
-          for mode in left right first search-open search-closed narrow detail; do
+          # open, search opened and closed again, a narrow strip (narrower tabs), the detail bubble,
+          # and the lasso's bar: one colour, mixed (rainbow), its palette, below, transforming.
+          for mode in left right first search-open search-closed narrow detail lasso-one lasso-mixed lasso-colors lasso-below lasso-transform; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 11

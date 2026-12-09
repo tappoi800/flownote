@@ -597,7 +597,17 @@ final class ColorDotView: UIControl {
     private var animator: UIViewPropertyAnimator?
     private var pending: DispatchWorkItem?
     var onTap: (() -> Void)?
-    var color: UIColor = .black { didSet { dot.backgroundColor = color } }
+    var color: UIColor = .black { didSet { dot.backgroundColor = rainbow ? .clear : color } }
+    /// Several colours at once (a lasso selection): the rainbow (`RainbowDot`) instead of `color`.
+    var rainbow = false {
+        didSet {
+            guard rainbow != oldValue else { return }
+            if rainbow, rainbowLayer.contents == nil { rainbowLayer.contents = RainbowDot.dot.cgImage }
+            rainbowLayer.isHidden = !rainbow
+            dot.backgroundColor = rainbow ? .clear : color
+        }
+    }
+    private let rainbowLayer = CALayer()
     /// Held at its largest (its colour picker is open); let go, it goes back.
     var holdAtPeak = false {
         didSet { if oldValue, !holdAtPeak { settle(after: 0) } }
@@ -610,6 +620,12 @@ final class ColorDotView: UIControl {
         ring.layer.cornerRadius = Self.peak.ring / 2
         dot.bounds = CGRect(x: 0, y: 0, width: Self.peak.dot, height: Self.peak.dot)
         dot.layer.cornerRadius = Self.peak.dot / 2
+        rainbowLayer.frame = dot.bounds
+        rainbowLayer.contentsScale = UIScreen.main.scale
+        rainbowLayer.cornerRadius = Self.peak.dot / 2
+        rainbowLayer.masksToBounds = true
+        rainbowLayer.isHidden = true
+        dot.layer.addSublayer(rainbowLayer)
         // A faint shadow, as Goodnotes.
         for (v, opacity) in [(ring, Float(0.12)), (dot, Float(0.2))] {
             v.isUserInteractionEnabled = false
