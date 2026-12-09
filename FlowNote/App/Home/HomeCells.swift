@@ -171,12 +171,13 @@ final class HomeGridCell: UICollectionViewCell {
         if let themed = HomeIcon.original(model.starred ? "home-grid-star-on" : "home-grid-star-off") {
             star.setImage(themed, for: .normal)
         } else {
+            // Plain look: a filled star, in the star colour when on, else light grey with a shadow.
             let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-            star.setImage(UIImage(systemName: model.starred ? "star.fill" : "star", withConfiguration: config), for: .normal)
-            star.tintColor = model.starred ? HomeColors.star : .white
+            star.setImage(UIImage(systemName: "star.fill", withConfiguration: config), for: .normal)
+            star.tintColor = model.starred ? HomeColors.star : UIColor.systemGray3
         }
         star.layer.shadowColor = UIColor.black.cgColor
-        star.layer.shadowOpacity = model.starred ? 0 : 0.35
+        star.layer.shadowOpacity = model.starred ? 0 : 0.25
         star.layer.shadowRadius = 1.5
         star.layer.shadowOffset = .zero
         star.accessibilityLabel = model.starred ? "よく使う項目から外す" : "よく使う項目に入れる"

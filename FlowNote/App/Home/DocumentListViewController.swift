@@ -79,15 +79,17 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         show(NoteLibrary.shared.entries)
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        // CI screenshots: `-FlowNoteHomeSelect YES` opens selection mode with the first note chosen.
-        if UserDefaults.standard.bool(forKey: "FlowNoteHomeSelect"), !selecting, canChange, let first = items.first {
-            setSelecting(true)
-            checked.insert(NoteLibrary.key(first.url))
-            collectionView.reloadData()
-            selectionChanged()
-        }
+    /// CI screenshots: `-FlowNoteHomeSelect YES` opens selection mode with the first note chosen,
+    /// once the notes are listed.
+    private var ciSelectPending = UserDefaults.standard.bool(forKey: "FlowNoteHomeSelect")
+
+    private func ciSelectIfAsked() {
+        guard ciSelectPending, page == .documents, canChange, let first = items.first else { return }
+        ciSelectPending = false
+        setSelecting(true)
+        checked.insert(NoteLibrary.key(first.url))
+        collectionView.reloadData()
+        selectionChanged()
     }
 
     override func viewDidLayoutSubviews() {
@@ -118,6 +120,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.reloadData()
         collectionView.backgroundView = page == .favorites && items.isEmpty && options.filter != .folders ? emptyLabel : nil
         if selecting { selectionChanged() }
+        ciSelectIfAsked()
     }
 
     private func model(_ entry: NoteLibrary.Entry, gridNarrow: Bool) -> HomeCellModel {
