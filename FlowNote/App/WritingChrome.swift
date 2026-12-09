@@ -712,8 +712,10 @@ final class SubBarView: UIView {
     private let scroll = UIScrollView()
     /// The options shown (a new view each time the tool changes; the old one leaves).
     private(set) var content: UIView?
-    /// Undo and redo's place (nothing drawn): 88 wide, 44 with undo only; 8 from the left, 12 before the options.
-    static let boxWidth: CGFloat = 88
+    /// Undo and redo's place (nothing drawn): 82 wide, 41 with undo only; 8 from the left, 12 before the options.
+    static let boxWidth: CGFloat = 82
+    /// Undo to redo, middle to middle (narrower than the 44 of the other buttons: the arrows are small).
+    static let historyPitch: CGFloat = 38
     static let gap: CGFloat = 12
 
     init(undo: UIButton, redo: UIButton) {
@@ -764,8 +766,10 @@ final class SubBarView: UIView {
         let boxWidth = needed > areaRight - areaLeft(Self.boxWidth) ? Self.boxWidth / 2 : Self.boxWidth
         redo.isHidden = boxWidth < Self.boxWidth
         box.frame = CGRect(x: left + 8, y: (h - ChromeStyle.controlHeight) / 2, width: boxWidth, height: ChromeStyle.controlHeight)
-        undo.frame = CGRect(x: 0, y: 0, width: Self.boxWidth / 2, height: ChromeStyle.controlHeight)
-        redo.frame = CGRect(x: Self.boxWidth / 2, y: 0, width: Self.boxWidth / 2, height: ChromeStyle.controlHeight)
+        // Undo's middle 22 in (as before), redo's `historyPitch` after it.
+        let side = (Self.boxWidth - 2 * Self.historyPitch) / 2
+        undo.frame = CGRect(x: side, y: 0, width: Self.historyPitch, height: ChromeStyle.controlHeight)
+        redo.frame = CGRect(x: side + Self.historyPitch, y: 0, width: Self.historyPitch, height: ChromeStyle.controlHeight)
         let start = areaLeft(boxWidth)
         let available = max(0, areaRight - start)
         scroll.frame = CGRect(x: start, y: 0, width: available, height: h)
