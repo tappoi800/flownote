@@ -109,6 +109,9 @@ final class RootViewController: UIViewController {
         }
         if usesTabStrip {
             statusBand.backgroundColor = ChromeStyle.band
+            _ = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
+                self?.statusBand.backgroundColor = ChromeStyle.band
+            }
             tabStrip.onHome = { [weak self] in self?.select(nil) }
             tabStrip.onSelect = { [weak self] i in self?.select(i) }
             tabStrip.onClose = { [weak self] i in self?.closeTab(i) }

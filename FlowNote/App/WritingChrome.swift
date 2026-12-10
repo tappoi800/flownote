@@ -220,6 +220,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private var openIndex: Int?
     /// The tabs' width now: narrower when two do not fit (`narrowTabRatio`).
     private var tabWidth = ChromeStyle.tabWidth
+    /// The tabs as last set (made again when a theme changes their colours).
+    private var shown: (titles: [String], selected: Int?) = ([], nil)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -326,6 +328,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     /// The tabs (titles), the open one (nil: the library is shown).
     func setTabs(_ titles: [String], selected: Int?) {
+        shown = (titles, selected)
         tabs.forEach { $0.removeFromSuperview() }
         tabs = titles.enumerated().map { i, title in
             let isOpen = i == selected
@@ -580,6 +583,9 @@ final class ToolBarView: UIView {
 
     /// A theme was read in or taken away: every icon again (the coloured ones come and go).
     @objc private func themeChanged() {
+        backgroundColor = ChromeStyle.toolBar
+        divider.backgroundColor = ChromeStyle.toolSeparator
+        for (tool, back) in backgrounds where tool.group != .middle { back.backgroundColor = ChromeStyle.sideSelected }
         for tool in ChromeTool.allCases {
             buttons[tool]?.setImage(ChromeStyle.icon(tool.icon), for: .normal)
             guard tool.group == .middle, let button = buttons[tool] else { continue }
@@ -752,7 +758,11 @@ final class SubBarView: UIView {
         redo.setImage(Theme.shared.icon("history-redo"), for: .normal)
     }
 
-    @objc private func historyThemeChanged() { setHistoryIcons() }
+    @objc private func historyThemeChanged() {
+        setHistoryIcons()
+        backgroundColor = ChromeStyle.subBar
+        line.backgroundColor = ChromeStyle.subBarLine
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -978,5 +988,10 @@ extension TabStripView {
     /// A theme was read in or taken away: the home icon again.
     @objc fileprivate func themeChanged() {
         homeButton.setImage(ChromeStyle.icon("home"), for: .normal)
+        backgroundColor = ChromeStyle.band
+        homeButton.tintColor = ChromeStyle.home
+        startLine.backgroundColor = ChromeStyle.tabSeparator
+        let (titles, selected) = shown
+        setTabs(titles, selected: selected)
     }
 }
