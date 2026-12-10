@@ -102,7 +102,7 @@ enum PlaceTree {
         }
         func noteRow(_ note: NoteLibrary.Entry, depth: Int, root: String) -> PlaceRow {
             PlaceRow(kind: .note(note.url), title: note.title, depth: depth, expandable: false, expanded: false,
-                     selectable: !zip, key: root + note.url.lastPathComponent)
+                     selectable: !zip, key: root + "N:" + note.folder + "/" + note.url.lastPathComponent)
         }
         func children(of path: String, depth: Int, root: String) -> [PlaceRow] {
             var rows: [PlaceRow] = []
@@ -136,7 +136,7 @@ enum PlaceTree {
             }
             if showNotes {
                 rows += sortedNotes(notes.filter { $0.id.map(favoriteNotes.contains) ?? false })
-                    .map { noteRow($0, depth: 1, root: favoritesKey) }
+                    .map { noteRow($0, depth: 1, root: favoritesKey + "*") }  // apart from the same note in a starred folder
             }
         }
         return rows
@@ -165,6 +165,17 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     /// Where ＋ makes a folder: the folder opened last ("" Documents).
     private(set) var lastOpened = ""
     private(set) var rows: [PlaceRow] = []
+    /// The library as last read (`reload`): opening and closing rows only rebuilds the tree.
+    private var folders: [NoteLibrary.Folder] = []
+    private var notes: [NoteLibrary.Entry] = []
+    private var notesByKey: [String: NoteLibrary.Entry] = [:]
+    /// The notes' pictures made 22 × 22 (in the background, the rows on screen only), by note.
+    private var thumbnails: [String: UIImage] = [:]
+    private var fitting: Set<String> = []
+    private lazy var folderIcon = HomeIcon.original("share-folder") ?? Self.symbol("folder.fill", ShareColors.folder)
+    private lazy var documentsIcon = HomeIcon.original("home-documents-selected") ?? Self.symbol("folder.fill", HomeColors.folder)
+    private lazy var favoritesIcon = HomeIcon.original("home-favorites-selected") ?? Self.symbol("star.fill", ThemeColor.tint)
+    private lazy var noteIcon = Self.symbol("book.closed", .secondaryLabel)
 
     private let backButton = GlassButton(.back)
     private let titleLabel = UILabel()
@@ -276,12 +287,21 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         table.contentInset.bottom = view.safeAreaInsets.bottom + 12
     }
 
+    /// Reads the library again (it changed, or the options did) and shows the tree anew.
     func reload() {
         let library = NoteLibrary.shared
-        rows = PlaceTree.rows(folders: library.folders, notes: library.entries.filter { $0.id != nil },
-                              favoriteFolders: HomeFavorites.shared.folders, favoriteNotes: HomeFavorites.shared.ids,
-                              expanded: expanded, options: options, zip: zip)
+        folders = library.folders
+        notes = library.entries.filter { $0.id != nil }
+        notesByKey = Dictionary(notes.map { (NoteLibrary.key($0.url), $0) }, uniquingKeysWith: { first, _ in first })
+        thumbnails = thumbnails.filter { notesByKey[$0.key] != nil }
+        rows = tree()
         table.reloadData()
+    }
+
+    private func tree() -> [PlaceRow] {
+        PlaceTree.rows(folders: folders, notes: notes,
+                       favoriteFolders: HomeFavorites.shared.folders, favoriteNotes: HomeFavorites.shared.ids,
+                       expanded: expanded, options: options, zip: zip)
     }
 
     // MARK: Rows
@@ -291,9 +311,17 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: PlaceCell.id, for: indexPath) as! PlaceCell
         let row = rows[indexPath.row]
-        cell.show(row, icon: icon(for: row), chosen: destination(of: row) == chosen, last: indexPath.row == rows.count - 1)
-        cell.onChevron = { [weak self] in self?.toggle(row) }
+        configure(cell, row, last: indexPath.row == rows.count - 1, animated: false)
         return cell
+    }
+
+    private func configure(_ cell: PlaceCell, _ row: PlaceRow, last: Bool, animated: Bool) {
+        cell.show(row, icon: icon(for: row), chosen: destination(of: row) == chosen, last: last, animated: animated)
+        let key = row.key
+        cell.onChevron = { [weak self] in
+            guard let self, let current = self.rows.first(where: { $0.key == key }) else { return }
+            self.toggle(current)
+        }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -332,21 +360,60 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
             default: break
             }
         }
-        reload()
+        let old = rows, new = tree()
+        guard view.window != nil else {
+            rows = new
+            return table.reloadData()
+        }
+        // Only the rows that come or go move (the others stay); the chevron turns. The table
+        // first finishes any layout it has pending with the old rows (it lays out before an
+        // update, and would ask the new, shorter list for an old row), then takes the new ones.
+        let newKeys = Set(new.map(\.key)), oldKeys = Set(old.map(\.key))
+        let gone = old.indices.filter { !newKeys.contains(old[$0].key) }.map { IndexPath(row: $0, section: 0) }
+        let come = new.indices.filter { !oldKeys.contains(new[$0].key) }.map { IndexPath(row: $0, section: 0) }
+        table.layoutIfNeeded()
+        table.performBatchUpdates {
+            rows = new
+            table.deleteRows(at: gone, with: .fade)
+            table.insertRows(at: come, with: .fade)
+        }
+        for case let cell as PlaceCell in table.visibleCells {
+            guard let path = table.indexPath(for: cell), path.row < rows.count else { continue }
+            configure(cell, rows[path.row], last: path.row == rows.count - 1, animated: rows[path.row].key == row.key)
+        }
     }
 
     private func icon(for row: PlaceRow) -> UIImage? {
         switch row.kind {
-        case .documents:
-            return HomeIcon.original("home-documents-selected") ?? Self.symbol("folder.fill", HomeColors.folder)
-        case .favorites:
-            return HomeIcon.original("home-favorites-selected") ?? Self.symbol("star.fill", ThemeColor.tint)
-        case .folder:
-            return HomeIcon.original("share-folder") ?? Self.symbol("folder.fill", ShareColors.folder)
+        case .documents: return documentsIcon
+        case .favorites: return favoritesIcon
+        case .folder: return folderIcon
         case .note(let url):
-            let entry = NoteLibrary.shared.entries.first { NoteLibrary.key($0.url) == NoteLibrary.key(url) }
-            return entry?.thumbnail.map { Self.fitted($0, in: CGSize(width: 22, height: 22)) }
-                ?? Self.symbol("book.closed", .secondaryLabel)
+            let key = NoteLibrary.key(url)
+            if let picture = thumbnails[key] { return picture }
+            fitThumbnail(key)
+            return noteIcon
+        }
+    }
+
+    /// Makes a note's picture 22 × 22 in the background (the cover is already decoded, from
+    /// the home screen's list), then puts it in its row if the row is still on screen.
+    private func fitThumbnail(_ key: String) {
+        guard !fitting.contains(key), let source = notesByKey[key]?.thumbnail else { return }
+        fitting.insert(key)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let picture = Self.fitted(source, in: CGSize(width: 22, height: 22))
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.fitting.remove(key)
+                guard self.notesByKey[key] != nil else { return }
+                self.thumbnails[key] = picture
+                for case let cell as PlaceCell in self.table.visibleCells {
+                    guard let path = self.table.indexPath(for: cell), path.row < self.rows.count,
+                          case .note(let url) = self.rows[path.row].kind, NoteLibrary.key(url) == key else { continue }
+                    cell.setIcon(picture)
+                }
+            }
         }
     }
 
@@ -411,6 +478,8 @@ final class PlaceCell: UITableViewCell {
     private let icon = UIImageView()
     private let name = UILabel()
     private let chevron = UIButton(type: .custom)
+    /// The ">" (closed); turned a quarter round it is the "⌄" (open): one picture, one size.
+    private let chevronImage = UIImageView()
     private let line = UIView()
     private var depth = 0
     var onChevron: (() -> Void)?
@@ -420,7 +489,10 @@ final class PlaceCell: UITableViewCell {
         backgroundColor = .clear
         icon.contentMode = .center
         name.font = .systemFont(ofSize: 17)
-        chevron.tintColor = ShareColors.chevron
+        chevronImage.tintColor = ShareColors.chevron
+        chevronImage.contentMode = .center
+        chevronImage.isUserInteractionEnabled = false
+        chevron.addSubview(chevronImage)
         chevron.addAction(UIAction { [weak self] _ in self?.onChevron?() }, for: .touchUpInside)
         line.backgroundColor = ShareColors.separator
         [icon, name, chevron, line].forEach(contentView.addSubview)
@@ -429,14 +501,27 @@ final class PlaceCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ row: PlaceRow, icon image: UIImage?, chosen: Bool, last: Bool) {
+    func setIcon(_ image: UIImage?) { icon.image = image }
+
+    /// The chevron's picture and how far it is turned (0: ">", a quarter round: "⌄").
+    var chevronPicture: UIImage? { chevronImage.image }
+    var chevronAngle: CGFloat { atan2(chevronImage.transform.b, chevronImage.transform.a) }
+
+    func show(_ row: PlaceRow, icon image: UIImage?, chosen: Bool, last: Bool, animated: Bool = false) {
         depth = row.depth
         icon.image = image
         name.text = row.title
         name.textColor = row.selectable || row.kind == .favorites ? .label : .tertiaryLabel
         icon.alpha = row.selectable || row.kind == .favorites ? 1 : 0.4
         chevron.isHidden = !row.expandable
-        chevron.setImage(HomeIcon.image(row.expanded ? "share-chevron-down" : "share-chevron-right"), for: .normal)
+        chevronImage.image = HomeIcon.image("share-chevron-right")
+        chevronImage.bounds = CGRect(origin: .zero, size: chevronImage.image?.size ?? .zero)
+        let turn = row.expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+        if animated {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) { self.chevronImage.transform = turn }
+        } else {
+            chevronImage.transform = turn
+        }
         chevron.accessibilityLabel = row.expanded ? "閉じる" : "開く"
         chevron.accessibilityIdentifier = "place.chevron.\(row.title)"
         line.isHidden = last
@@ -454,6 +539,8 @@ final class PlaceCell: UITableViewCell {
         let left = PlacePickerViewController.nameLeft + shift - (depth > 0 ? CGFloat(depth) : 0)
         name.frame = CGRect(x: left, y: 0, width: w - left - 44, height: h)
         chevron.frame = CGRect(x: w - PlacePickerViewController.chevronCentre - 22, y: 0, width: 44, height: h)
+        // Placed by its centre (its frame is not used while it is turned).
+        chevronImage.center = CGPoint(x: 22, y: h / 2)
         // The line starts where the next level's names do (Documents' under its folders' names).
         let lineLeft = depth == 0 ? PlacePickerViewController.nameLeft + PlacePickerViewController.indent - 1 : left
         line.frame = CGRect(x: lineLeft, y: h - 1, width: w - lineLeft, height: 1)

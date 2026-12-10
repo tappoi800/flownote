@@ -171,6 +171,69 @@ final class ShareImportTests: XCTestCase {
 
     // MARK: The sheet
 
+    func testEveryRowOfTheTreeHasItsOwnKey() throws {
+        // Notes of the same name in two folders, and the same folder under よく使う項目.
+        try library.createFolder(named: "化学")
+        try library.createFolder(named: "物理")
+        try library.createBlank(title: "演習", pages: 1, in: "化学")
+        try library.createBlank(title: "演習", pages: 1, in: "物理")
+        try library.createBlank(title: "演習", pages: 1)
+        NoteDocument.saveQueue.sync {}
+        let (folders, notes) = try tree()
+        let all: Set<String> = [PlaceTree.documentsKey, PlaceTree.documentsKey + "化学", PlaceTree.documentsKey + "物理",
+                                PlaceTree.favoritesKey, PlaceTree.favoritesKey + "化学"]
+        let rows = PlaceTree.rows(folders: folders, notes: notes, favoriteFolders: ["化学"], favoriteNotes: Set(notes.compactMap(\.id)),
+                                  expanded: all, options: PlaceOptions(), zip: false)
+        XCTAssertEqual(rows.filter { $0.title == "演習" }.count, 7, "3 under Documents, 1 in the starred 化学, 3 starred")
+        XCTAssertEqual(Set(rows.map(\.key)).count, rows.count, "rows come and go by their key")
+    }
+
+    func testTheChevronTurnsDownWhenOpenAndKeepsItsSize() {
+        let closed = PlaceRow(kind: .folder("化学"), title: "化学", depth: 1, expandable: true, expanded: false, selectable: true, key: "D:化学")
+        let open = PlaceRow(kind: .folder("化学"), title: "化学", depth: 1, expandable: true, expanded: true, selectable: true, key: "D:化学")
+        let cell = PlaceCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 548, height: 44)
+        cell.show(closed, icon: nil, chosen: false, last: false)
+        let closedPicture = cell.chevronPicture
+        XCTAssertEqual(cell.chevronAngle, 0, accuracy: 0.001)
+        cell.show(open, icon: nil, chosen: false, last: false)
+        XCTAssertEqual(cell.chevronAngle, .pi / 2, accuracy: 0.001, "the same > turned a quarter round")
+        XCTAssertEqual(cell.chevronPicture?.size, closedPicture?.size, "one picture, one size")
+    }
+
+    func testOpeningARowMovesOnlyItsRowsAndTurnsItsChevron() {
+        let picker = PlacePickerViewController(zip: false, chosen: .folder("")) { _ in }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 580, height: 640))
+        window.rootViewController = picker
+        window.makeKeyAndVisible()
+        picker.view.layoutIfNeeded()
+        let closedCount = picker.rows.count
+        picker.toggle(picker.rows[0])
+        XCTAssertEqual(picker.table.numberOfRows(inSection: 0), picker.rows.count)
+        XCTAssertGreaterThanOrEqual(picker.rows.count, closedCount)
+        picker.table.layoutIfNeeded()
+        let documents = picker.table.cellForRow(at: IndexPath(row: 0, section: 0)) as? PlaceCell
+        XCTAssertEqual(documents?.chevronAngle ?? 0, .pi / 2, accuracy: 0.001)
+        // Closing it scrolled to the end, with layout pending (CI crashed here once).
+        picker.table.setContentOffset(CGPoint(x: 0, y: max(picker.table.contentSize.height - picker.table.bounds.height, 0)), animated: false)
+        picker.table.setNeedsLayout()
+        picker.toggle(picker.rows[0])
+        XCTAssertEqual(picker.rows.count, closedCount)
+        XCTAssertEqual(picker.table.numberOfRows(inSection: 0), closedCount)
+        window.isHidden = true
+    }
+
+    func testTheShareSheetIsAPanelInTheMiddle() throws {
+        let urls = try outside([("配布.pdf", pdf(pages: 1))])
+        let files = try SharedFiles.receive(urls, into: root.deletingLastPathComponent()).files
+        defer { files.discard() }
+        let stack = ShareImportViewController(files: files, editor: nil) { _, _ in }.inSheet()
+        XCTAssertEqual(stack.modalPresentationStyle, .custom)
+        XCTAssertTrue(stack.transitioningDelegate === PagePanelTransition.shared, "as the page list and the export screen")
+        XCTAssertEqual((stack as? SizedPanel)?.panelSize, ShareImportViewController.sheet)
+        XCTAssertTrue(stack.isModalInPresentation, "a tap beside it does not drop the files")
+    }
+
     func testTheSheetOnTheHomeScreenHasNoSwitch() throws {
         let urls = try outside([("配布.pdf", pdf(pages: 1))])
         let files = try SharedFiles.receive(urls, into: root.deletingLastPathComponent()).files

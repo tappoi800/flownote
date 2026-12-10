@@ -78,11 +78,15 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
     /// The sheet in its own stack (「場所を選択」 is pushed on it), as a form sheet.
+    /// In a panel in the middle of the window, as the page list and the export screen are
+    /// (fading in and out where it is); 「場所を選択」 comes in inside it.
     func inSheet() -> UINavigationController {
-        let stack = UINavigationController(rootViewController: self)
+        let stack = SharePanelStack(rootViewController: self)
         stack.setNavigationBarHidden(true, animated: false)
-        stack.modalPresentationStyle = .formSheet
+        stack.modalPresentationStyle = .custom
+        stack.transitioningDelegate = PagePanelTransition.shared
         stack.preferredContentSize = Self.sheet
+        // Closed with × only (a tap beside it would drop the files).
         stack.isModalInPresentation = true
         return stack
     }
@@ -244,8 +248,10 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
         placeCard.layer.cornerRadius = 19
         placeIcon.frame = CGRect(x: 24 - 14, y: 0, width: 28, height: 54)
         placeLabel.frame = CGRect(x: 44.5, y: 0, width: 140, height: 54)
-        placeValue.frame = CGRect(x: 190, y: 0, width: cardWidth - 190 - 45, height: 54)
-        placeArrows.frame = CGRect(x: cardWidth - 34 - 7, y: 0, width: 14, height: 54)
+        // As measured on Goodnotes (05): the value ends at x 535 and ⌃⌄ is centred on x 546 in
+        // the sheet (the card starts at 16).
+        placeValue.frame = CGRect(x: 190, y: 0, width: 535 - 16 - 190, height: 54)
+        placeArrows.frame = CGRect(x: 546 - 16 - 7, y: 0, width: 14, height: 54)
 
         let bottom = (mode == .current ? placeCard.frame.maxY : filesCard.frame.maxY) + 16
         scroll.contentSize = CGSize(width: w, height: bottom)
@@ -399,4 +405,9 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
         let report = failures.isEmpty ? nil : ("読み込めなかったものがあります", failures.joined(separator: "\n"))
         dismiss(animated: true) { self.finished(open, report) }
     }
+}
+
+/// The share sheet's stack: a panel of the sheet's size.
+final class SharePanelStack: UINavigationController, SizedPanel {
+    var panelSize: CGSize { ShareImportViewController.sheet }
 }

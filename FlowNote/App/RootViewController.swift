@@ -192,6 +192,10 @@ final class RootViewController: UIViewController {
         if let kind = UserDefaults.standard.string(forKey: "FlowNoteShare") {
             DispatchQueue.main.asyncAfter(deadline: .now() + (isDemo ? 6 : 3)) { [weak self] in self?.runShareDemo(kind) }
         }
+        // CI: frame drops of the share screens (`-FlowNoteShareTiming small|large`, see `runShareTiming`).
+        if let mode = UserDefaults.standard.string(forKey: "FlowNoteShareTiming") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runShareTiming(mode) }
+        }
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
         }

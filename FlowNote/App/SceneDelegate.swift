@@ -14,6 +14,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        // Files shared to FlowNote go to a window already open (the one used last), never a new one.
+        windowScene.activationConditions.canActivateForTargetContentIdentifierPredicate = NSPredicate(format: "TRUEPREDICATE")
+        Self.takeSharedFiles(in: windowScene)
         let window = UIWindow(windowScene: windowScene)
         window.tintColor = ThemeColor.tint
         themeObserver = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak window] _ in
@@ -27,13 +30,52 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         RendererResources.warmUp()
         NoteLibrary.shared.warmUp()
         self.root = root
-        root.receive(connectionOptions.urlContexts.map(\.url))
+        if UserDefaults.standard.bool(forKey: "FlowNoteWindowWatch") { CIWindows.watch() }
+        if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.openSessions.count < 2 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
+            }
+        }
+        receive(connectionOptions.urlContexts.map(\.url), in: session)
         for activity in connectionOptions.userActivities { open(activity) }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         // Files shared together arrive together: one sheet for all of them.
-        root?.receive(URLContexts.map(\.url))
+        receive(URLContexts.map(\.url), in: scene.session)
+    }
+
+    private func receive(_ urls: [URL], in session: UISceneSession) {
+        guard !urls.isEmpty else { return }
+        CIWindows.receivedIn = session.persistentIdentifier
+        // CI: `flownote-ci://share?path=…` stands for that file (a URL type only CI builds have).
+        let files = urls.map { url -> URL in
+            guard let file = CIWindows.sharedFile(url) else { return url }
+            CIWindows.watch()
+            return file
+        }
+        root?.receive(files)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        CIWindows.lastActive = scene.session.persistentIdentifier
+        Self.takeSharedFiles(in: scene)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        // A window closed: it no longer asks for shared files (the one used next will).
+        scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "FALSEPREDICATE")
+    }
+
+    /// Without this every window may take a shared file in but none asks to, and iPadOS opens a
+    /// new window for each file. The window used last asks for them; the others do not.
+    static func takeSharedFiles(in chosen: UIScene) {
+        for scene in UIApplication.shared.connectedScenes {
+            scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate =
+                NSPredicate(format: scene === chosen ? "TRUEPREDICATE" : "FALSEPREDICATE")
+        }
+        // While it is still connecting it is not among them yet.
+        chosen.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "TRUEPREDICATE")
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {

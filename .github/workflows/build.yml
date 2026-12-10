@@ -96,6 +96,9 @@ jobs:
       - name: Generate Xcode project
         run: |
           brew install xcodegen
+          # CI builds only: a link type (flownote-ci:) standing for a shared file, to check which
+          # window takes it in (the app on TestFlight has no such link).
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict"             -c "Add :CFBundleURLTypes:0:CFBundleURLName string ci" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array"             -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string flownote-ci" FlowNote/Info.plist
           xcodegen generate
 
       - name: Pick an iPad simulator
@@ -819,6 +822,97 @@ jobs:
           pgrep -f "FlowNote.app/FlowNote" >/dev/null || { echo "::error::FlowNote is not running on iPhone (note)"; exit 1; }
           xcrun simctl io "$PHONE" screenshot shots/6-iphone-note.png
           xcrun simctl shutdown "$PHONE" || true
+
+      - name: "Share: windows stay as they are; frame drops of the share screens"
+        run: |
+          set -u
+          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
+          APP=com.tappoi800.flownote
+          crash_report() {
+            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
+              echo "FlowNote is still running (stuck): main thread"
+              sample "$PID" 2 -mayDie -file /tmp/stuck.txt >/dev/null 2>&1 || true
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/stuck.txt | cut -c1-200 | head -120 || true
+            fi
+            for f in ~/Library/Logs/DiagnosticReports/FlowNote*.ips; do
+              [ -f "$f" ] || continue
+              cp "$f" shots/ || true
+              python3 - "$f" <<'PY' || true
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text[text.index("\n") + 1:])
+          print("CRASH:", body.get("exception"), "thread", body.get("faultingThread"))
+          t = body.get("threads", [])[body.get("faultingThread", 0)]
+          for f in t.get("frames", [])[:20]:
+              print("   ", body["usedImages"][f["imageIndex"]].get("name", "?"), f.get("symbol", "?"))
+          PY
+            done
+          }
+          run_app() {
+            token="$1-$RANDOM"; shift
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" >/dev/null
+            for i in $(seq 1 400); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::warning::CI run '$*' did not finish"
+            crash_report
+          }
+          # Frame drops (frameMs says the simulator's frame time).
+          for mode in small large; do
+            run_app "share-$mode" -FlowNoteShareTiming "$mode"
+            cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
+          done
+          python3 - <<'PY'
+          import json, os, statistics
+          for mode in ["small", "large"]:
+              f = f"shots/share-timing-{mode}.json"
+              if not os.path.exists(f): continue
+              rows = json.load(open(f))
+              if rows: print(f"SHARE FRAMES {mode}: notes {rows[0]['libraryNotes']}, folders {rows[0]['libraryFolders']}, frame {rows[0]['frameMs']:.1f}ms")
+              for action in ["open", "place", "expand", "scroll", "collapse", "back", "close"]:
+                  xs = [r for r in rows if r["action"] == action]
+                  if not xs: continue
+                  print(f"SHARE FRAMES {mode} {action}: dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
+                        f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
+          PY
+          # Windows: a file shared with one window, two windows, and FlowNote not running (the UI
+          # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          cp shots/1-launch.png "$DATA/tmp/ci-share.png"
+          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/tmp/ci-share.png")"
+          # A small PDF in FlowNote's folder in the Files app (shared from there by the test).
+          python3 - "$DATA/Documents/ci-share.pdf" <<'PY'
+          import sys
+          NL = chr(10)
+          objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"]
+          out, offsets = "%PDF-1.4" + NL, []
+          for i, o in enumerate(objs, 1):
+              offsets.append(len(out)); out += f"{i} 0 obj{NL}{o}{NL}endobj{NL}"
+          xref = len(out)
+          out += f"xref{NL}0 {len(objs) + 1}{NL}0000000000 65535 f {NL}" + "".join(f"{o:010d} 00000 n {NL}" for o in offsets)
+          out += f"trailer{NL}<< /Size {len(objs) + 1} /Root 1 0 R >>{NL}startxref{NL}{xref}{NL}%%EOF{NL}"
+          open(sys.argv[1], "wb").write(out.encode("ascii"))
+          PY
+          set +e
+          TEST_RUNNER_FLOWNOTE_WINDOWS_FILE="$DATA/Documents/ci-windows.txt" TEST_RUNNER_FLOWNOTE_SHARE_LINK="$LINK" \
+            xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+            -only-testing:FlowNoteUITests/ShareWindowsUITests -resultBundlePath build/windows.xcresult > /tmp/windows.log 2>&1
+          STATUS=$?
+          set -e
+          grep -E "WINDOWS |error:|Test Case .*(passed|failed|skipped)" /tmp/windows.log | cut -c1-300
+          mkdir -p shots/windows
+          xcrun xcresulttool export attachments --path build/windows.xcresult --output-path shots/windows >/dev/null 2>&1 || true
+          rm -f "$DATA/Documents/ci-share.pdf"
+          if [ "$STATUS" != 0 ]; then
+            tail -30 /tmp/windows.log
+            echo "::error::Sharing a file made a new window, did not reach FlowNote, or did not go to the window used last"
+            exit 1
+          fi
 
       - name: Upload screenshots
         if: ${{ always() }}
