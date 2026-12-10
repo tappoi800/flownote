@@ -47,10 +47,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func receive(_ urls: [URL], in session: UISceneSession) {
         guard !urls.isEmpty else { return }
+        CIWindows.receivedIn = session.persistentIdentifier
         // CI: `flownote-ci://share?path=…` stands for that file (a URL type only CI builds have).
         let files = urls.map { url -> URL in
             guard let file = CIWindows.sharedFile(url) else { return url }
-            CIWindows.receivedIn = session.persistentIdentifier
             CIWindows.watch()
             return file
         }

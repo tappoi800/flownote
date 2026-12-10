@@ -6,6 +6,57 @@ import XCTest
 /// `flownote-ci:` link (a type only CI builds have) standing for a shared file; iOS asks
 /// "Open in FlowNote?" for it, which is answered here. The app shows its windows on a label.
 final class ShareWindowsUITests: XCTestCase {
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Taps the first element called `label` in any of `apps` (Files, its share sheet, SpringBoard).
+    @discardableResult
+    private func tap(_ label: String, in apps: [XCUIApplication], timeout: TimeInterval = 8, long: Bool = false) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            for app in apps {
+                let element = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND hittable == true", label)).firstMatch
+                if element.exists {
+                    if long { element.press(forDuration: 1.2) } else { element.tap() }
+                    return true
+                }
+            }
+            usleep(300_000)
+        } while Date() < end
+        print("WINDOWS files: no \"\(label)\" on screen")
+        return false
+    }
+
+    /// Files → On My iPad → FlowNote → ci-share (held) → Share → FlowNote.
+    private func shareFromFiles() {
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let sharing = XCUIApplication(bundleIdentifier: "com.apple.ShareSheetUI")
+        files.launch()
+        sleep(4)
+        shot("files-1-launched")
+        tap("Browse", in: [files], timeout: 3)
+        tap("On My iPad", in: [files])
+        sleep(2)
+        tap("FlowNote", in: [files])
+        sleep(3)
+        shot("files-2-folder")
+        guard tap("ci-share", in: [files], long: true) else { return shot("files-x-no-file") }
+        sleep(2)
+        shot("files-3-menu")
+        guard tap("Share", in: [files]) else { return shot("files-x-no-share") }
+        sleep(3)
+        shot("files-4-sheet")
+        if !tap("FlowNote", in: [files, sharing, springboard]) { shot("files-x-no-flownote") }
+        sleep(2)
+        if springboard.buttons["Open"].exists { springboard.buttons["Open"].tap() }
+        shot("files-5-after")
+    }
+
     func testSharedFilesGoIntoTheWindowUsedLast() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["FLOWNOTE_WINDOWS_FILE"] != nil, let text = env["FLOWNOTE_SHARE_LINK"], let link = URL(string: text) else {
@@ -50,7 +101,24 @@ final class ShareWindowsUITests: XCTestCase {
             }
         }
 
+        // A PDF shared from the Files app (FlowNote's own folder there has ci-share.pdf, put by
+        // the workflow): Share → FlowNote, as a user does it.
         app.launchArguments = ["-FlowNoteWindowWatch", "YES"]
+        app.launch()
+        sleep(8)
+        let beforeFiles = state()
+        shareFromFiles()
+        sleep(10)
+        app.activate()
+        let afterFiles = state()
+        print("WINDOWS files: windows \(number(beforeFiles, "connected")) -> \(number(afterFiles, "connected")), "
+              + "sessions \(number(beforeFiles, "sessions")) -> \(number(afterFiles, "sessions")), "
+              + "received in \(afterFiles["received"] ?? "-"), used last \(beforeFiles["lastActive"] ?? "-")")
+        XCTAssertFalse((afterFiles["received"] ?? "").isEmpty, "files: the shared PDF reached FlowNote")
+        XCTAssertLessThanOrEqual(number(afterFiles, "sessions"), number(beforeFiles, "sessions"), "files: no new window")
+        XCTAssertEqual(afterFiles["received"], beforeFiles["lastActive"], "files: taken in the window used last")
+
+        app.terminate()
         app.launch()
         sleep(8)
         share("one", before: state())

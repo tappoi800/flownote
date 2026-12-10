@@ -904,6 +904,20 @@ jobs:
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
           cp shots/1-launch.png "$DATA/tmp/ci-share.png"
           LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/tmp/ci-share.png")"
+          # A small PDF in FlowNote's folder in the Files app (shared from there by the test).
+          python3 - "$DATA/Documents/ci-share.pdf" <<'PY'
+          import sys
+          NL = chr(10)
+          objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"]
+          out, offsets = "%PDF-1.4" + NL, []
+          for i, o in enumerate(objs, 1):
+              offsets.append(len(out)); out += f"{i} 0 obj{NL}{o}{NL}endobj{NL}"
+          xref = len(out)
+          out += f"xref{NL}0 {len(objs) + 1}{NL}0000000000 65535 f {NL}" + "".join(f"{o:010d} 00000 n {NL}" for o in offsets)
+          out += f"trailer{NL}<< /Size {len(objs) + 1} /Root 1 0 R >>{NL}startxref{NL}{xref}{NL}%%EOF{NL}"
+          open(sys.argv[1], "wb").write(out.encode("ascii"))
+          PY
           set +e
           TEST_RUNNER_FLOWNOTE_WINDOWS_FILE="$DATA/Documents/ci-windows.txt" TEST_RUNNER_FLOWNOTE_SHARE_LINK="$LINK" \
             xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
@@ -912,6 +926,9 @@ jobs:
           STATUS=$?
           set -e
           grep -E "WINDOWS |error:|Test Case .*(passed|failed|skipped)" /tmp/windows.log | cut -c1-300
+          mkdir -p shots/windows
+          xcrun xcresulttool export attachments --path build/windows.xcresult --output-path shots/windows >/dev/null 2>&1 || true
+          rm -f "$DATA/Documents/ci-share.pdf"
           if [ "$STATUS" != 0 ]; then
             tail -30 /tmp/windows.log
             echo "::error::Sharing a file made a new window, did not reach FlowNote, or did not go to the window used last"
