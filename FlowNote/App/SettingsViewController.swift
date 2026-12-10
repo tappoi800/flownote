@@ -21,7 +21,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return CloudStorage.viewingOnly ? 4 : 6
+        case 0: return CloudStorage.viewingOnly ? 4 : 7
         case Self.themeSection: return 2
         default: return 3
         }
@@ -78,6 +78,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         } else if indexPath.section == 0, indexPath.row == 5 {
             content.text = "テンプレート"
             cell.accessoryType = .disclosureIndicator
+        } else if indexPath.section == 0, indexPath.row == 6 {
+            content.text = "表紙"
+            content.secondaryText = "新規ノートの表紙（PDF・画像から追加。この端末の中だけ）"
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings.covers"
         } else if indexPath.section == Self.themeSection, indexPath.row == 0 {
             content.text = "テーマを読み込む"
             content.secondaryText = Theme.shared.name.map { "使用中：\($0)" } ?? "使用中：標準（SF Symbols）"
@@ -120,7 +125,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             return
         }
         if indexPath.section == 0, indexPath.row == 5 {
-            navigationController?.pushViewController(TemplatesViewController(style: .insetGrouped), animated: true)
+            navigationController?.pushViewController(TemplatesViewController(), animated: true)
+            return
+        }
+        if indexPath.section == 0, indexPath.row == 6 {
+            navigationController?.pushViewController(TemplatesViewController(library: .covers, title: "表紙"), animated: true)
             return
         }
         if indexPath.section == 0 {

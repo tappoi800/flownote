@@ -1,11 +1,24 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// The template collection (prototype): built-in papers and the user's own (from a PDF or an image).
+/// A template collection (prototype): the papers (or the covers for new notes) built in and the
+/// user's own (from a PDF or an image), kept on this device.
 final class TemplatesViewController: UITableViewController, UIDocumentPickerDelegate {
+    private let library: TemplateLibrary
+    private let heading: String
+
+    init(library: TemplateLibrary = .shared, title: String = "テンプレート") {
+        self.library = library
+        self.heading = title
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "テンプレート"
+        title = heading
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "template")
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "PDF・画像から追加", primaryAction: UIAction { [weak self] _ in
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, .image], asCopy: true)
@@ -14,7 +27,7 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
         })
     }
 
-    private var items: [TemplateLibrary.Item] { TemplateLibrary.shared.items }
+    private var items: [TemplateLibrary.Item] { library.items }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
 
@@ -23,7 +36,8 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
         let item = items[indexPath.row]
         var content = cell.defaultContentConfiguration()
         content.text = item.name
-        content.secondaryText = item.file == nil ? "設定値で描く紙" : "PDFテンプレート"
+        content.secondaryText = item.file != nil ? "PDFテンプレート" : item.color != nil ? "単色の表紙"
+            : item.paper != nil ? "設定値で描く紙" : nil
         cell.contentConfiguration = content
         return cell
     }
@@ -31,9 +45,9 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
     override func tableView(_ tableView: UITableView,
                             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         let item = items[indexPath.row]
-        guard !TemplateLibrary.builtIn.contains(where: { $0.id == item.id }) else { return nil }
+        guard !library.isBuiltIn(item) else { return nil }
         let delete = UIContextualAction(style: .destructive, title: "削除") { [weak self] _, _, done in
-            try? TemplateLibrary.shared.delete(item.id)  // notes keep their own copy
+            try? self?.library.delete(item.id)  // notes keep their own copy
             self?.tableView.reloadData()
             done(true)
         }
@@ -43,7 +57,7 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
             alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
             alert.addAction(UIAlertAction(title: "変更", style: .default) { [weak alert] _ in
                 guard let name = alert?.textFields?.first?.text, !name.isEmpty else { return }
-                try? TemplateLibrary.shared.rename(item.id, to: name)
+                try? self?.library.rename(item.id, to: name)
                 self?.tableView.reloadData()
             })
             self?.present(alert, animated: true)
@@ -67,9 +81,9 @@ final class TemplatesViewController: UITableViewController, UIDocumentPickerDele
                 for file in files {
                     do {
                         if let pdf = file.pdf {
-                            try TemplateLibrary.shared.importPDF(pdf, name: file.name)
+                            try self.library.importPDF(pdf, name: file.name)
                         } else if let image = file.image {
-                            try TemplateLibrary.shared.importImage(image, name: file.name)
+                            try self.library.importImage(image, name: file.name)
                         } else {
                             throw NoteFileError.io("読めません")
                         }
