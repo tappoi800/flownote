@@ -20,9 +20,19 @@ final class FolderTests: XCTestCase {
     }
 
     private func strokes(_ seed: Int) -> [PageStroke] {
-        (0..<12).map { i in
-            PageStroke(p: (0..<20).flatMap { k in [Float(seed) * 3.1 + Float(i) * 7.7 + Float(k) * 1.37, Float(k) * 2.9 + Float(i)] },
-                       w: 1.5, c: [0.1, 0.2, Float(seed % 5) / 5])
+        let base = Float(seed) * 3.1
+        let blue = Float(seed % 5) / 5
+        return (0..<12).map { (i: Int) -> PageStroke in
+            let row = Float(i)
+            var points: [Float] = []
+            for k in 0..<20 {
+                let step = Float(k)
+                let x: Float = base + row * 7.7 + step * 1.37
+                let y: Float = step * 2.9 + row
+                points.append(x)
+                points.append(y)
+            }
+            return PageStroke(p: points, w: 1.5, c: [0.1, 0.2, blue])
         }
     }
 
