@@ -318,7 +318,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private lazy var doneButton: GlassButton = {
         let button = GlassButton(.done)
         button.accessibilityIdentifier = "home.selection.done"
-        // Round, as in the page list (a bar item would stretch it into a capsule).
+        // Round, as in the page list. Not a bar item: the bar squeezes a custom view into a flat
+        // capsule; it floats over the bar instead (`showDoneButton`).
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(equalToConstant: GlassButton.size),
@@ -331,11 +332,11 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private func updateBarItems() {
         if selecting {
             navigationItem.leftBarButtonItem = selectAllItem
-            let done = UIBarButtonItem(customView: doneButton)
-            if #available(iOS 26.0, *) { done.hidesSharedBackground = true }
-            navigationItem.rightBarButtonItems = [done]
+            navigationItem.rightBarButtonItems = nil
+            showDoneButton(true)
             return
         }
+        showDoneButton(false)
         navigationItem.leftBarButtonItems = nil
         let settings = UIBarButtonItem(image: HomeIcon.image("home-settings"), primaryAction: UIAction { [weak self] _ in
             self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
@@ -355,6 +356,26 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         } else {
             navigationItem.rightBarButtonItems = [settings, search]
         }
+    }
+
+    /// Selection mode's ✓ over the bar's right end, where the settings and search were: its
+    /// centre 40 from the right and 30 under the status bar (as the bar's buttons).
+    private func showDoneButton(_ on: Bool) {
+        guard on, let host = navigationController?.view else {
+            doneButton.removeFromSuperview()
+            return
+        }
+        guard doneButton.superview !== host else { return }
+        host.addSubview(doneButton)
+        NSLayoutConstraint.activate([
+            doneButton.centerXAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -40),
+            doneButton.centerYAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 30),
+        ])
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if selecting { setSelecting(false) }
     }
 
     func setSelecting(_ on: Bool) {
