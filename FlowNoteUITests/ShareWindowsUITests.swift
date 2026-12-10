@@ -4,19 +4,22 @@ import XCTest
 /// a file shared to FlowNote with one window open, with two, and with FlowNote not running.
 /// No new window may come, and the file goes to the window used last. The link is a
 /// `flownote-ci:` link (a type only CI builds have) standing for a shared file; iOS asks
-/// "Open in FlowNote?" for it, which is answered here. The app writes its windows to the file.
+/// "Open in FlowNote?" for it, which is answered here. The app shows its windows on a label.
 final class ShareWindowsUITests: XCTestCase {
     func testSharedFilesGoIntoTheWindowUsedLast() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let file = env["FLOWNOTE_WINDOWS_FILE"], let text = env["FLOWNOTE_SHARE_LINK"], let link = URL(string: text) else {
+        guard env["FLOWNOTE_WINDOWS_FILE"] != nil, let text = env["FLOWNOTE_SHARE_LINK"], let link = URL(string: text) else {
             throw XCTSkip("the workflow's window check only")
         }
         continueAfterFailure = true
         let app = XCUIApplication()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
+        // The app shows its windows on a tiny label on each window (CI builds only).
         func state() -> [String: String] {
-            guard let line = try? String(contentsOfFile: file, encoding: .utf8) else { return [:] }
+            let label = app.staticTexts["ci-windows"].firstMatch
+            guard label.waitForExistence(timeout: 5) else { return [:] }
+            let line = label.label
             var values: [String: String] = [:]
             for part in line.split(separator: " ") {
                 let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
@@ -47,14 +50,12 @@ final class ShareWindowsUITests: XCTestCase {
             }
         }
 
-        try? FileManager.default.removeItem(atPath: file)
         app.launchArguments = ["-FlowNoteWindowWatch", "YES"]
         app.launch()
         sleep(8)
         share("one", before: state())
 
         app.terminate()
-        try? FileManager.default.removeItem(atPath: file)
         app.launchArguments = ["-FlowNoteWindowWatch", "YES", "-FlowNoteCISecondWindow", "YES"]
         app.launch()
         sleep(12)
@@ -64,7 +65,6 @@ final class ShareWindowsUITests: XCTestCase {
 
         let last = state()
         app.terminate()
-        try? FileManager.default.removeItem(atPath: file)
         sleep(2)
         share("notRunning", before: last)
         app.terminate()
