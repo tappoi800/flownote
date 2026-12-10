@@ -214,6 +214,9 @@ final class ShareImportTests: XCTestCase {
         picker.table.layoutIfNeeded()
         let documents = picker.table.cellForRow(at: IndexPath(row: 0, section: 0)) as? PlaceCell
         XCTAssertEqual(documents?.chevronAngle ?? 0, .pi / 2, accuracy: 0.001)
+        // Closing it scrolled to the end, with layout pending (CI crashed here once).
+        picker.table.setContentOffset(CGPoint(x: 0, y: max(picker.table.contentSize.height - picker.table.bounds.height, 0)), animated: false)
+        picker.table.setNeedsLayout()
         picker.toggle(picker.rows[0])
         XCTAssertEqual(picker.rows.count, closedCount)
         XCTAssertEqual(picker.table.numberOfRows(inSection: 0), closedCount)

@@ -363,14 +363,20 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
             default: break
             }
         }
-        let old = rows
-        rows = tree()
-        guard view.window != nil else { return table.reloadData() }
-        // Only the rows that come or go move (the others stay); the chevron turns.
-        let newKeys = Set(rows.map(\.key)), oldKeys = Set(old.map(\.key))
+        let old = rows, new = tree()
+        guard view.window != nil else {
+            rows = new
+            return table.reloadData()
+        }
+        // Only the rows that come or go move (the others stay); the chevron turns. The table
+        // first finishes any layout it has pending with the old rows (it lays out before an
+        // update, and would ask the new, shorter list for an old row), then takes the new ones.
+        let newKeys = Set(new.map(\.key)), oldKeys = Set(old.map(\.key))
         let gone = old.indices.filter { !newKeys.contains(old[$0].key) }.map { IndexPath(row: $0, section: 0) }
-        let come = rows.indices.filter { !oldKeys.contains(rows[$0].key) }.map { IndexPath(row: $0, section: 0) }
+        let come = new.indices.filter { !oldKeys.contains(new[$0].key) }.map { IndexPath(row: $0, section: 0) }
+        table.layoutIfNeeded()
         table.performBatchUpdates {
+            rows = new
             table.deleteRows(at: gone, with: .fade)
             table.insertRows(at: come, with: .fade)
         }
