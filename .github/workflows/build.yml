@@ -865,6 +865,10 @@ jobs:
           share_case() {
             name="$1"; before="$2"
             xcrun simctl openurl "$UDID" "$LINK" || echo "::warning::openurl failed ($name)"
+            # iOS asks "Open in FlowNote?" for the link (as for any app's link from outside):
+            # Return chooses Open, its default button.
+            sleep 3
+            osascript -e 'tell application "Simulator" to activate' -e 'tell application "System Events" to key code 36' || echo "::warning::could not press Return ($name)"
             sleep 10
             after=$(state)
             xcrun simctl io "$UDID" screenshot "shots/7-windows-$name.png" || true
