@@ -464,8 +464,7 @@ enum ThemeIcons {
         // the list, the ✓, the stars and Documents' folder are the home screen's own icons.
         add("share-folder-add", "場所を選択：フォルダの追加", "folder.badge.plus", 17)
         add("share-search", "場所を選択：検索欄の虫めがね", "magnifyingglass", 15)
-        add("share-chevron-down", "場所を選択：開いたフォルダのシェブロン", "chevron.down", 13, .semibold)
-        add("share-chevron-right", "場所を選択：閉じたフォルダのシェブロン", "chevron.right", 13, .semibold)
+        add("share-chevron-right", "場所を選択：フォルダのシェブロン（開くと下へ回る）", "chevron.right", 13, .semibold)
         add("share-chevron-field", "読み込み先の欄の >", "chevron.right", 12, .semibold)
         add("share-updown", "読み込む場所の ⌃⌄", "chevron.up.chevron.down", 12, .medium)
         add("share-folder", "読み込み先・場所を選択：フォルダの絵（色付き）", nil)
