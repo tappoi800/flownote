@@ -238,6 +238,8 @@ final class NoteLibrary {
     private(set) var folders: [Folder] = []
     private var listing = false
     private var listAgain = false
+    /// Notes whose missing cover was drawn (or tried) in this run.
+    private var coversTried = Set<String>()
     private var listWaiters: [([Entry]) -> Void] = []
     private static let listQueue = DispatchQueue(label: "flownote.library-list", qos: .userInitiated)
 
@@ -258,6 +260,7 @@ final class NoteLibrary {
                 self.entries = entries
                 self.folders = folders
                 self.watchFolders(folders)
+                self.drawMissingCovers(entries, open: open)
                 if self.listAgain {
                     self.listAgain = false
                     self.refreshList()
@@ -267,6 +270,27 @@ final class NoteLibrary {
                 self.listWaiters.removeAll()
                 waiters.forEach { $0(entries) }
             }
+        }
+    }
+
+    /// Notes with no cover yet (imported and never opened: the cover is drawn when a note is
+    /// saved) get one drawn from their first page, in the background; then the list is read again.
+    /// Each note is tried once per run of the app.
+    private func drawMissingCovers(_ entries: [Entry], open: [String: NoteTOC]) {
+        guard !policy.readOnly else { return }
+        let missing = entries.filter { entry in
+            entry.id != nil && entry.thumbnail == nil && open[Self.key(entry.url)] == nil
+                && !coversTried.contains(Self.key(entry.url))
+        }.map(\.url)
+        guard !missing.isEmpty else { return }
+        missing.forEach { coversTried.insert(Self.key($0)) }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var drawn = false
+            for url in missing {
+                autoreleasepool { if NoteThumbnail.writeMissing(for: url) { drawn = true } }
+            }
+            guard drawn else { return }
+            DispatchQueue.main.async { self?.refreshList() }
         }
     }
 

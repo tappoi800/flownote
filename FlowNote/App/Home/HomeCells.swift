@@ -237,7 +237,12 @@ final class HomeGridCell: UICollectionViewCell {
         let folderHeight = box.width * 124 / 144
         let cover = isFolder ? CGRect(x: (w - box.width) / 2, y: 10 + box.height - folderHeight, width: box.width, height: folderHeight)
             : preview.pictureFrame.offsetBy(dx: preview.frame.minX, dy: preview.frame.minY)
-        star.frame = CGRect(x: cover.maxX - 17 - 18, y: cover.minY + 17 - 18, width: 36, height: 36)
+        // The star's centre: 17 in from the cover's right and 17 down; on a folder 35 down (on its
+        // front, under the tab), both scaled with the folder (144 wide).
+        let folderScale = cover.width / 144
+        let starCentre = isFolder ? CGPoint(x: cover.maxX - 17 * folderScale, y: cover.minY + 35 * folderScale)
+            : CGPoint(x: cover.maxX - 17, y: cover.minY + 17)
+        star.frame = CGRect(x: starCentre.x - 18, y: starCentre.y - 18, width: 36, height: 36)
         circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.narrow ? 24 : 34))
         let maxName = w - 24 - 14
         let fitted = name.sizeThatFits(CGSize(width: maxName, height: 60))
