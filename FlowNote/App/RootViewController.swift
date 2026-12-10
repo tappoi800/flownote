@@ -188,6 +188,10 @@ final class RootViewController: UIViewController {
             }
         }
         refresh()
+        // CI screenshots: `-FlowNoteShare <kind>` (see `runShareDemo`).
+        if let kind = UserDefaults.standard.string(forKey: "FlowNoteShare") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (isDemo ? 6 : 3)) { [weak self] in self?.runShareDemo(kind) }
+        }
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
         }
@@ -227,43 +231,68 @@ final class RootViewController: UIViewController {
         }
     }
 
-    /// A note package tapped in the Files app: opened in place when it is in the library,
-    /// otherwise copied into the library first (in the background).
+    /// A note package tapped in the Files app: opened in place when it is in the library;
+    /// anything else goes through 「FlowNoteに読み込む」 (`receive`).
     func openFile(_ url: URL) {
-        switch url.pathExtension.lowercased() {
-        case "goodnotes":
-            // Imported in the background (the file itself is only read).
-            GoodnotesImporter.shared.importFiles([url])
-            select(nil)
-        case "pdf":
-            let scoped = url.startAccessingSecurityScopedResource()
-            showLoading(true)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let data = Result { try Data(contentsOf: url) }
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                DispatchQueue.main.async { [weak self] in
-                    self?.showLoading(false)
-                    switch data {
-                    case .success(let data): self?.receivePDF(data, name: url.deletingPathExtension().lastPathComponent)
-                    case .failure(let error): self?.showError(error)
+        receive([url])
+    }
+
+    /// Files shared to FlowNote (several at once when shared together). A note of the library
+    /// itself opens as it is; the others are copied in at once and the sheet
+    /// 「FlowNoteに読み込む」 asks where they go.
+    func receive(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let root = NoteLibrary.key(NoteLibrary.shared.root)
+        if urls.count == 1, urls[0].pathExtension.lowercased() == NoteFormat.fileExtension,
+           NoteLibrary.key(urls[0]).hasPrefix(root + "/") {
+            return openNote(at: urls[0])
+        }
+        showLoading(true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let received = Result { try SharedFiles.receive(urls) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.showLoading(false)
+                switch received {
+                case .failure(let error): self.showError(error)
+                case .success(let (files, skipped)):
+                    if files.files.isEmpty {
+                        files.discard()
+                        return self.showMessage("読み込めない形式です", skipped.joined(separator: "\n"))
                     }
-                }
-            }
-        default:
-            let library = NoteLibrary.shared.root.standardizedFileURL.path
-            if url.pathExtension.lowercased() == NoteFormat.fileExtension,
-               url.standardizedFileURL.deletingLastPathComponent().path == library {
-                return openNote(at: url)
-            }
-            showLoading(true)
-            NoteLibrary.shared.importFile(url) { [weak self] result in
-                self?.showLoading(false)
-                switch result {
-                case .success(let imported): self?.openNote(at: imported)
-                case .failure(let error): self?.showError(error)
+                    self.showShareSheet(files, skipped: skipped)
                 }
             }
         }
+    }
+
+    /// The sheet over whatever is on top (the home screen, or the note being written in).
+    func showShareSheet(_ files: SharedFiles, skipped: [String] = []) {
+        let sheet = ShareImportViewController(files: files, editor: showsHome ? nil : editor) { [weak self] open, report in
+            guard let self else { return }
+            if let open {
+                let (url, page) = open
+                self.openNote(at: url) { [weak self] in
+                    if let page { self?.editor?.showPage(page) }
+                }
+            }
+            if let report {
+                self.showMessage(report.0, report.1)
+            }
+        }
+        var top: UIViewController = self
+        while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
+        top.present(sheet.inSheet(), animated: true) { [weak self] in
+            if !skipped.isEmpty { self?.showMessage("読み込めない形式のファイルがありました", skipped.joined(separator: "\n")) }
+        }
+    }
+
+    private func showMessage(_ title: String, _ text: String) {
+        var top: UIViewController = self
+        while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
+        let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        top.present(alert, animated: true)
     }
 
     // MARK: - Waiting for the background
@@ -301,23 +330,6 @@ final class RootViewController: UIViewController {
     }
 
     // MARK: - PDF in
-
-    /// A PDF from the Files app or the share sheet: a new note, or into the open note.
-    private func receivePDF(_ data: Data, name: String) {
-        guard let editor else {
-            createNote(fromPDF: data, name: name)
-            return
-        }
-        let alert = UIAlertController(title: "PDFを受け取りました", message: name, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "新しいノートとして作成", style: .default) { [weak self] _ in
-            self?.createNote(fromPDF: data, name: name)
-        })
-        alert.addAction(UIAlertAction(title: "「\(editor.note.title)」に挿入", style: .default) { [weak self] _ in
-            self?.insertPDF(data, into: editor, at: editor.currentPageIndex + 1)
-        })
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        present(alert, animated: true)
-    }
 
     private func createNote(fromPDF data: Data, name: String, in folder: String = "") {
         showLoading(true)

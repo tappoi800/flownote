@@ -21,15 +21,12 @@ final class NewFolderViewController: UIViewController, UITextFieldDelegate {
     private let closeButton = GlassButton(.close)
     let doneButton = GlassButton(.done)
     private let titleLabel = UILabel()
-    /// The picture and the field: moved up together when the keyboard would cover the field.
+    /// The picture and the field: moved up together over the keyboard (`layout`); the keyboard's
+    /// layout guide moves them with the keyboard's own animation.
     private let middle = UIView()
     private let picture = UIImageView()
     let nameField = UITextField()
-    private var keyboardTop: CGFloat?
     private var creating = false
-    private var observers: [NSObjectProtocol] = []
-
-    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     /// The folder goes into `folder` ("" the top); `onCreated` gets it (after the screen has gone).
     init(folder: String, onCreated: @escaping (Result<URL, Error>) -> Void) {
@@ -72,11 +69,17 @@ final class NewFolderViewController: UIViewController, UITextFieldDelegate {
         middle.addSubview(picture)
         middle.addSubview(nameField)
         for part in [middle, closeButton, doneButton, titleLabel] as [UIView] { view.addSubview(part) }
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil,
-                                            queue: .main) { [weak self] note in self?.keyboardMoved(note) })
-        observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
-                                            queue: .main) { [weak self] note in self?.keyboardMoved(note, hiding: true) })
+        // Lays the screen out again whenever the keyboard moves (inside its animation).
+        let follower = UIView()
+        follower.isHidden = true
+        follower.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(follower)
+        NSLayoutConstraint.activate([
+            follower.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            follower.widthAnchor.constraint(equalToConstant: 1),
+            follower.topAnchor.constraint(equalTo: view.topAnchor),
+            follower.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -92,29 +95,41 @@ final class NewFolderViewController: UIViewController, UITextFieldDelegate {
         doneButton.frame = CGRect(x: w - Self.doneRight - size / 2, y: Self.closeCentre.y - size / 2, width: size, height: size)
         titleLabel.frame = CGRect(x: 160, y: Self.titleCentre - 12, width: w - 320, height: 24)
         middle.frame = view.bounds
-        picture.frame = CGRect(x: (w - Self.picture.width) / 2, y: Self.pictureTop, width: Self.picture.width, height: Self.picture.height)
-        let fieldWidth = min(Self.field.width, w - 40)
-        nameField.frame = CGRect(x: (w - fieldWidth) / 2, y: Self.fieldTop, width: fieldWidth, height: Self.field.height)
-        placeMiddle()
+        let guide = view.keyboardLayoutGuide.layoutFrame
+        // The keyboard is up when its guide is taller than the safe area's bottom inset.
+        let keyboardTop = guide.height > view.safeAreaInsets.bottom + 1 ? guide.minY : nil
+        let placed = Self.layout(in: view.bounds, keyboardTop: keyboardTop)
+        picture.frame = placed.picture
+        picture.isHidden = placed.picture.height < 1
+        nameField.frame = placed.field
     }
 
-    /// Up as far as the keyboard needs (the field 20 over it), never past the buttons.
-    private func placeMiddle() {
-        guard let keyboardTop else { return middle.transform = .identity }
-        let needed = nameField.frame.maxY + 20 - keyboardTop
-        let most = Self.pictureTop - (Self.closeCentre.y + GlassButton.size / 2 + 12)
-        middle.transform = CGAffineTransform(translationX: 0, y: -min(max(needed, 0), most))
-    }
+    static let fieldGap: CGFloat = 16
+    /// Under the × and ✓.
+    static var buttonsBottom: CGFloat { closeCentre.y + GlassButton.size / 2 + 12 }
 
-    private func keyboardMoved(_ note: Notification, hiding: Bool = false) {
-        if hiding {
-            keyboardTop = nil
-        } else if let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-            let frame = view.convert(end, from: nil)
-            keyboardTop = frame.minY < view.bounds.maxY ? frame.minY : nil
+    /// Where the picture and the field go in `bounds`. With no keyboard (or one below the field)
+    /// they are where Goodnotes has them; else the field sits `fieldGap` over the keyboard and the
+    /// picture over it, made smaller (down to nothing) when there is no room for it under the
+    /// buttons. The field never goes under the buttons.
+    static func layout(in bounds: CGRect, keyboardTop: CGFloat?) -> (picture: CGRect, field: CGRect) {
+        let w = bounds.width
+        let fieldWidth = min(field.width, w - 40)
+        let gap = fieldTop - (pictureTop + picture.height)
+        var top = fieldTop
+        if let keyboardTop {
+            top = max(buttonsBottom, min(fieldTop, keyboardTop - fieldGap - field.height))
         }
-        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
-        UIView.animate(withDuration: duration) { self.placeMiddle() }
+        let fieldFrame = CGRect(x: (w - fieldWidth) / 2, y: top, width: fieldWidth, height: field.height)
+        // The picture: as big as it is, keeping its gap to the field; smaller when the space
+        // between the buttons and the field is too low for it.
+        let room = top - buttonsBottom
+        let shownGap = min(gap, max(room * 0.15, 8))
+        let height = min(picture.height, max(0, room - shownGap))
+        let scale = height / picture.height
+        let pictureWidth = picture.width * scale
+        let pictureFrame = CGRect(x: (w - pictureWidth) / 2, y: top - shownGap - height, width: pictureWidth, height: height)
+        return (height < 24 ? CGRect(x: w / 2, y: top, width: 0, height: 0) : pictureFrame, fieldFrame)
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

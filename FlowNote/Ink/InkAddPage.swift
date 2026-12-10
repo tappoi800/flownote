@@ -177,43 +177,10 @@ final class AddPageFlow: NSObject, PHPickerViewControllerDelegate, UIDocumentPic
         }
     }
 
-    /// The files one after another, each one's pages after the previous one's.
+    /// The files one after another, each one's pages after the previous one's (`PageImport`).
     private func add(_ urls: [URL], at index: Int, failures: [String], done: @escaping ([String]) -> Void) {
-        guard let url = urls.first, let note = editor?.note else { return done(failures) }
-        let rest = Array(urls.dropFirst())
-        let name = url.lastPathComponent
-        let before = note.pageCount
-        let next: (String?) -> Void = { [weak self, weak note] failure in
-            let added = (note?.pageCount ?? before) - before
-            self?.add(rest, at: index + max(added, 0), failures: failures + (failure.map { ["\(name): \($0)"] } ?? []), done: done)
-        }
-        let ext = url.pathExtension.lowercased()
-        if ext == "pdf" {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let data = try? Data(contentsOf: url)
-                DispatchQueue.main.async {
-                    guard let data else { return next("読めません") }
-                    note.insertPDF(data, at: min(index, note.pageCount)) { error in next(error?.localizedDescription) }
-                }
-            }
-            return
-        }
-        let device = note.policy.device
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () throws -> (clip: PageClip, pdfs: [String: Data]) in
-                try Self.readPages(url, extension: ext, device: device)
-            }
-            DispatchQueue.main.async { [weak note] in
-                guard let note else { return done(failures) }
-                switch result {
-                case .success(let (clip, pdfs)):
-                    let count = note.paste(clip, pdfs: pdfs, at: min(index, note.pageCount))
-                    next(count > 0 ? nil : "ページがありません")
-                case .failure(let error):
-                    next(error.localizedDescription)
-                }
-            }
-        }
+        guard let note = editor?.note else { return done(failures) }
+        PageImport.add(urls, to: note, at: index) { more, _ in done(failures + more) }
     }
 
     /// Every page of a `.goodnotes` (built into a note first, in a temporary folder), a

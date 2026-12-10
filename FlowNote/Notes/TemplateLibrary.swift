@@ -45,6 +45,10 @@ final class TemplateLibrary {
              paper: nil, file: nil, color: UInt32(entry.1))
     }
 
+    /// Posted (on the main thread, object: the collection) when the user's items have been read
+    /// in or changed: lists showing them read them again.
+    static let changed = Notification.Name("FlowNoteTemplatesChanged")
+
     let root: URL
     /// The items every device has (papers, or the covers), before the user's own.
     let builtIn: [Item]
@@ -70,6 +74,8 @@ final class TemplateLibrary {
             DispatchQueue.main.async {
                 self.userItems = items + self.userItems.filter { added in !items.contains { $0.id == added.id } }
                 self.pdfData.merge(data) { mine, _ in mine }
+                self.isLoaded = true
+                NotificationCenter.default.post(name: Self.changed, object: self)
                 loaded?()
             }
         }
@@ -78,6 +84,8 @@ final class TemplateLibrary {
     private var indexURL: URL { root.appendingPathComponent("index.json") }
 
     var items: [Item] { builtIn + userItems }
+    /// The user's items have been read in (until then only the built-in ones are listed).
+    private(set) var isLoaded = false
 
     /// One of the built-in items (not the user's: those can be renamed and deleted).
     func isBuiltIn(_ item: Item) -> Bool { builtIn.contains { $0.id == item.id } }
@@ -126,6 +134,7 @@ final class TemplateLibrary {
 
     /// Writes the list in the background (in order with the other writes).
     private func store() throws {
+        NotificationCenter.default.post(name: Self.changed, object: self)
         let data = try JSONEncoder().encode(userItems)
         let url = indexURL
         queue.async { try? NoteFileStore.atomicWrite(data, to: url) }

@@ -496,13 +496,14 @@ final class NoteLibrary {
         return String(here.dropFirst(top.count + 1))
     }
 
-    /// A free name in `directory`: "化学", else "化学 2", "化学 3" … A name is taken by a note or a
-    /// folder of that name (they would look the same in the list). `current` (being renamed)
-    /// does not take its own name.
-    static func freeName(_ base: String, in directory: URL, excluding current: URL? = nil) -> String {
+    /// A free name in `directory`: "化学", else "化学 2", "化学 3" … Notes and folders are kept
+    /// apart: a note's name is taken only by a note of that name, a folder's only by a folder
+    /// (or another file) of that name, so a folder 「化学」 sits beside a note 「化学」.
+    /// `current` (being renamed) does not take its own name.
+    static func freeName(_ base: String, in directory: URL, folder: Bool, excluding current: URL? = nil) -> String {
         func taken(_ name: String) -> Bool {
-            [directory.appendingPathComponent("\(name).\(NoteFormat.fileExtension)"), directory.appendingPathComponent(name)]
-                .contains { NoteFileStore.exists($0) && Self.key($0) != current.map(Self.key) }
+            let url = folder ? directory.appendingPathComponent(name) : directory.appendingPathComponent("\(name).\(NoteFormat.fileExtension)")
+            return NoteFileStore.exists(url) && Self.key(url) != current.map(Self.key)
         }
         var name = base
         var n = 2
@@ -515,7 +516,7 @@ final class NoteLibrary {
 
     private func uniqueURL(for title: String, in directory: URL? = nil, excluding current: URL? = nil) -> URL {
         let directory = directory ?? root
-        let name = Self.freeName(sanitized(title), in: directory, excluding: current)
+        let name = Self.freeName(sanitized(title), in: directory, folder: false, excluding: current)
         return directory.appendingPathComponent("\(name).\(NoteFormat.fileExtension)")
     }
 
@@ -693,7 +694,7 @@ final class NoteLibrary {
         }
         let target: URL
         if entry.isFolder {
-            target = directory.appendingPathComponent(Self.freeName(entry.title, in: directory), isDirectory: true)
+            target = directory.appendingPathComponent(Self.freeName(entry.title, in: directory, folder: true), isDirectory: true)
         } else {
             target = uniqueURL(for: entry.title, in: directory)
         }
@@ -924,7 +925,7 @@ final class NoteLibrary {
     @discardableResult
     func createFolder(named name: String, in parent: String = "") throws -> URL {
         let directory = try existingDirectory(parent)
-        let target = directory.appendingPathComponent(Self.freeName(Self.sanitized(name, empty: "フォルダ"), in: directory),
+        let target = directory.appendingPathComponent(Self.freeName(Self.sanitized(name, empty: "フォルダ"), in: directory, folder: true),
                                                       isDirectory: true)
         var coordinationError: NSError?
         var createError: Error?
@@ -948,7 +949,7 @@ final class NoteLibrary {
     /// Where a folder (or note) goes: renamed in its place.
     private func renamedFolderURL(_ url: URL, to name: String) -> URL {
         let parent = url.deletingLastPathComponent()
-        return parent.appendingPathComponent(Self.freeName(Self.sanitized(name, empty: "フォルダ"), in: parent, excluding: url),
+        return parent.appendingPathComponent(Self.freeName(Self.sanitized(name, empty: "フォルダ"), in: parent, folder: true, excluding: url),
                                              isDirectory: true)
     }
 
@@ -961,7 +962,7 @@ final class NoteLibrary {
             guard destination != key, !destination.hasPrefix(key + "/") else {
                 throw NoteFileError.io("フォルダを、そのフォルダ自身やその中のフォルダには移動できません")
             }
-            return directory.appendingPathComponent(Self.freeName(url.lastPathComponent, in: directory), isDirectory: true)
+            return directory.appendingPathComponent(Self.freeName(url.lastPathComponent, in: directory, folder: true), isDirectory: true)
         }
         return uniqueURL(for: url.deletingPathExtension().lastPathComponent, in: directory)
     }
@@ -1150,7 +1151,7 @@ final class NoteLibrary {
                     let item = staging.appendingPathComponent(name)
                     let isNote = name.hasSuffix(".\(NoteFormat.fileExtension)")
                     let target = isNote ? uniqueURL(for: String(name.dropLast(NoteFormat.fileExtension.count + 1)), in: directory)
-                        : directory.appendingPathComponent(Self.freeName(name, in: directory), isDirectory: true)
+                        : directory.appendingPathComponent(Self.freeName(name, in: directory, folder: true), isDirectory: true)
                     try moveItem(item, to: target)
                     moved.append(target)
                 }

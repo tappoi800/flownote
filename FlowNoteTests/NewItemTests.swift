@@ -91,6 +91,47 @@ final class NewItemTests: XCTestCase {
         XCTAssertFalse(TemplateLibrary.shared.items.contains { $0.name == "自分の表紙" })
     }
 
+    /// Covers added from a PDF and a picture are there after the app starts again: the
+    /// collection says when it has been read in (the lists then show them), and the settings
+    /// list has 「PDF・画像から追加」 as its first row.
+    func testOwnCoversAreListedAgainAfterARelaunch() throws {
+        let folder = root.appendingPathComponent("Covers")
+        let first = expectation(description: "first read")
+        let covers = TemplateLibrary(root: folder, builtIn: TemplateLibrary.coverBuiltIn) { first.fulfill() }
+        wait(for: [first], timeout: 5)
+        XCTAssertTrue(covers.isLoaded)
+        let announced = expectation(forNotification: TemplateLibrary.changed, object: covers)
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            context.beginPage()
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 595, height: 842))
+        }
+        try covers.importPDF(pdf, name: "PDFの表紙")
+        wait(for: [announced], timeout: 1)
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 40)).image { context in
+            UIColor.systemPink.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 30, height: 40))
+        }
+        try covers.importImage(picture, name: "画像の表紙")
+        covers.waitForWrites()
+
+        // The app again: nothing of the user's until read in, then both, with their PDFs.
+        let again = expectation(description: "read again")
+        let relaunched = TemplateLibrary(root: folder, builtIn: TemplateLibrary.coverBuiltIn) { again.fulfill() }
+        let readIn = expectation(forNotification: TemplateLibrary.changed, object: relaunched)
+        wait(for: [again, readIn], timeout: 5)
+        XCTAssertEqual(relaunched.items.suffix(2).map(\.name), ["PDFの表紙", "画像の表紙"])
+        XCTAssertTrue(relaunched.items.suffix(2).allSatisfy { relaunched.pdfPage(of: $0) != nil })
+
+        let screen = TemplatesViewController(library: relaunched, title: "表紙")
+        screen.loadViewIfNeeded()
+        XCTAssertEqual(screen.tableView.numberOfSections, 2)
+        XCTAssertEqual(screen.tableView.numberOfRows(inSection: 0), 1)
+        XCTAssertEqual(screen.tableView.numberOfRows(inSection: 1), TemplateLibrary.coverBuiltIn.count + 2)
+        let add = screen.tableView(screen.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(add.accessibilityIdentifier, "templates.add")
+    }
+
     func testTheChoicesAreRememberedAndADeletedOneFallsBack() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "NewItemTests-\(UUID().uuidString)"))
         let covers = TemplateLibrary(root: root.appendingPathComponent("Covers"), builtIn: TemplateLibrary.coverBuiltIn)
@@ -126,6 +167,33 @@ final class NewItemTests: XCTestCase {
         let second = try library.createFolder(named: NewFolderViewController.folderName(nil))
         XCTAssertEqual(first.lastPathComponent, "名称未設定")
         XCTAssertEqual(second.lastPathComponent, "名称未設定 2")
+    }
+
+    /// The name field stays in sight over the keyboard: where Goodnotes has it with no keyboard
+    /// (or one that does not reach it), just over the keyboard when it is up, the picture made
+    /// smaller (or left out) when the window is too low, never under the buttons.
+    func testTheFolderNameFieldStaysOverTheKeyboard() {
+        typealias Screen = NewFolderViewController
+        let landscape = CGRect(x: 0, y: 0, width: 1210, height: 834)
+        let rest = Screen.layout(in: landscape, keyboardTop: nil)
+        XCTAssertEqual(rest.field.minY, Screen.fieldTop)
+        XCTAssertEqual(rest.picture.size, Screen.picture)
+        XCTAssertEqual(Screen.layout(in: landscape, keyboardTop: 790).field.minY, Screen.fieldTop, "a keyboard bar below it")
+
+        for (bounds, keyboard) in [(landscape, 420.0), (landscape, 360.0), (CGRect(x: 0, y: 0, width: 507, height: 834), 330.0),
+                                   (landscape, 300.0), (CGRect(x: 0, y: 0, width: 700, height: 420), 160.0)] {
+            let placed = Screen.layout(in: bounds, keyboardTop: keyboard)
+            XCTAssertEqual(placed.field.maxY, keyboard - Screen.fieldGap, accuracy: 0.01, "just over the keyboard in \(bounds)")
+            XCTAssertGreaterThanOrEqual(placed.field.minY, Screen.buttonsBottom)
+            XCTAssertLessThanOrEqual(placed.picture.maxY, placed.field.minY)
+            if placed.picture.height > 0 {
+                XCTAssertGreaterThanOrEqual(placed.picture.minY, Screen.buttonsBottom - 0.01, "the picture under the buttons")
+                XCTAssertEqual(placed.picture.width / placed.picture.height, Screen.picture.width / Screen.picture.height, accuracy: 0.01)
+            }
+        }
+        XCTAssertLessThan(Screen.layout(in: landscape, keyboardTop: 300).picture.height, Screen.picture.height, "made smaller")
+        XCTAssertEqual(Screen.layout(in: CGRect(x: 0, y: 0, width: 700, height: 420), keyboardTop: 160).picture.height, 0,
+                       "no room: the field only")
     }
 
     // MARK: Reading files picked together
