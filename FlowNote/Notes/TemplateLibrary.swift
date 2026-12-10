@@ -6,9 +6,15 @@ import UIKit
 /// own templates imported from a PDF or an image (stored as a one-page PDF), kept in
 /// Application Support/Templates. A note copies a template in when it first uses it
 /// (`NoteDocument.adopt`), so changing or deleting a template here never changes a note.
+///
+/// `covers` is a second collection of the same kind for a new note's cover (its first page):
+/// "表紙なし", a few plain colours, then the user's own (Application Support/Covers, this device
+/// only). A cover goes into a note as a PDF template of one page, so notes need nothing new.
 final class TemplateLibrary {
     static let shared = TemplateLibrary(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Templates"))
+    static let covers = TemplateLibrary(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Covers"), builtIn: coverBuiltIn)
 
     struct Item: Codable, Equatable {
         var id: UUID
@@ -16,6 +22,9 @@ final class TemplateLibrary {
         var paper: PaperStyle?
         /// The PDF file (in the collection folder) of an imported template.
         var file: String?
+        /// A built-in cover: one colour all over (0xRRGGBB). Nil for everything else (and in
+        /// index files written before covers existed).
+        var color: UInt32? = nil
     }
 
     static let builtIn: [Item] = [
@@ -25,7 +34,20 @@ final class TemplateLibrary {
         Item(id: UUID(uuidString: "6F1C0000-0000-4000-8000-000000000004")!, name: "ドット", paper: .dots, file: nil),
     ]
 
+    /// "表紙なし": no cover (the note starts with its paper).
+    static let noCover = Item(id: UUID(uuidString: "6F1C0000-0000-4000-8000-0000000000C0")!, name: "表紙なし", paper: nil, file: nil)
+
+    /// The built-in covers: none, then plain colours (muted, of FlowNote's own choosing).
+    static let coverBuiltIn: [Item] = [noCover] + [
+        ("墨", 0x3A3A3C), ("テラコッタ", 0xB5563C), ("オリーブ", 0x6B7B3A), ("砂", 0xCDB892), ("葡萄", 0x6E3B5A),
+    ].enumerated().map { i, entry in
+        Item(id: UUID(uuidString: String(format: "6F1C0000-0000-4000-8000-0000000000C%X", i + 1))!, name: entry.0,
+             paper: nil, file: nil, color: UInt32(entry.1))
+    }
+
     let root: URL
+    /// The items every device has (papers, or the covers), before the user's own.
+    let builtIn: [Item]
     private(set) var userItems: [Item] = []
     /// The user templates' PDFs, read in the background (a note copies one in when it uses it).
     private var pdfData: [String: Data] = [:]
@@ -34,8 +56,9 @@ final class TemplateLibrary {
 
     /// The collection is read in the background (until then only the built-in papers are
     /// listed); `loaded` is for tests.
-    init(root: URL, loaded: (() -> Void)? = nil) {
+    init(root: URL, builtIn: [Item] = TemplateLibrary.builtIn, loaded: (() -> Void)? = nil) {
         self.root = root
+        self.builtIn = builtIn
         let indexURL = root.appendingPathComponent("index.json")
         queue.async {
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -54,23 +77,50 @@ final class TemplateLibrary {
 
     private var indexURL: URL { root.appendingPathComponent("index.json") }
 
-    var items: [Item] { Self.builtIn + userItems }
+    var items: [Item] { builtIn + userItems }
+
+    /// One of the built-in items (not the user's: those can be renamed and deleted).
+    func isBuiltIn(_ item: Item) -> Bool { builtIn.contains { $0.id == item.id } }
 
     /// The template as a note uses it (paper settings, or the PDF to attach).
     func noteTemplate(_ item: Item) -> NoteTemplate {
-        var template = NoteTemplate(id: item.id, name: item.name, paper: item.paper, page: item.file == nil ? nil : 0,
-                                    source: item.id)
-        if let file = item.file {
+        let pdf = item.file != nil || item.color != nil
+        var template = NoteTemplate(id: item.id, name: item.name, paper: item.paper, page: pdf ? 0 : nil, source: item.id)
+        if pdf {
             template.attachment = UUID()  // replaced by the note's own attachment id
-            template.pdfData = pdfData[file]
+            template.pdfData = pdfData(of: item)
         }
         return template
     }
 
     var plain: NoteTemplate { noteTemplate(Self.builtIn[0]) }
 
-    /// A user template's PDF (nil for a built-in paper, or until the collection has been read).
-    func pdfData(of item: Item) -> Data? { item.file.flatMap { pdfData[$0] } }
+    /// A user template's PDF, or a colour cover's (made here); nil for a built-in paper, for
+    /// "表紙なし", or until the collection has been read.
+    func pdfData(of item: Item) -> Data? {
+        if let color = item.color { return Self.colorPDF(color) }
+        return item.file.flatMap { pdfData[$0] }
+    }
+
+    private static var colorPDFs: [UInt32: Data] = [:]
+    private static let colorPDFLock = NSLock()
+
+    /// A one-page A4 PDF in one colour (a built-in cover).
+    static func colorPDF(_ color: UInt32) -> Data {
+        colorPDFLock.lock()
+        defer { colorPDFLock.unlock() }
+        if let data = colorPDFs[color] { return data }
+        let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let fill = UIColor(red: CGFloat((color >> 16) & 0xFF) / 255, green: CGFloat((color >> 8) & 0xFF) / 255,
+                           blue: CGFloat(color & 0xFF) / 255, alpha: 1)
+        let data = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+            context.beginPage()
+            fill.setFill()
+            context.fill(bounds)
+        }
+        colorPDFs[color] = data
+        return data
+    }
 
     func item(_ id: UUID) -> Item? { items.first { $0.id == id } }
 
