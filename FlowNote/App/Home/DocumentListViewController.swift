@@ -16,6 +16,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private var items: [HomeItem] = []
     private var collectionView: UICollectionView!
     private let header = HomeHeaderRow()
+    /// ＋新規 (CI opens its bubble from it).
+    var newButton: UIView { header.newButton }
     private let selectionBar = HomeSelectionBar()
     private let emptyLabel = UILabel()
     private(set) var selecting = false
@@ -74,7 +76,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         emptyLabel.font = .systemFont(ofSize: 15)
         emptyLabel.textColor = .secondaryLabel
         header.showsNewButton = folder != nil && canChange
-        header.onNew = { [unowned self] in self.library.newMenu(in: self.folder ?? "") }
+        header.onNew = { [unowned self] button in self.library.showNewMenu(in: self.folder ?? "", from: button) }
         header.onFilterMenu = { [unowned self] in self.filterMenu() }
         header.onViewMenu = { [unowned self] in self.viewMenu() }
         updateHeader()
@@ -598,19 +600,20 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     }
 }
 
-/// The row under the large title: the filter (☰ すべて) on the left; ＋新規 and the view menu on
-/// the right. Its menus are made when they open.
+/// The row under the large title: the filter (☰ すべて) on the left; ＋新規 (its bubble) and the
+/// view menu on the right. Its menus are made when they open.
 final class HomeHeaderRow: UIView {
     var filterTitle = "すべて"
     var viewIcon = "home-view-list"
     var showsNewButton = true { didSet { newButton.isHidden = !showsNewButton } }
-    var onNew: (() -> UIMenu)?
+    /// ＋新規 was tapped (the button, for its bubble to point at).
+    var onNew: ((UIView) -> Void)?
     var onFilterMenu: (() -> UIMenu)?
     var onViewMenu: (() -> UIMenu)?
     private let filterButton = UIButton(type: .custom)
     private let filterIcon = UIImageView()
     private let filterLabel = UILabel()
-    private let newButton = UIButton(type: .custom)
+    let newButton = UIButton(type: .custom)
     private let viewButton = UIButton(type: .custom)
 
     override init(frame: CGRect) {
@@ -637,10 +640,10 @@ final class HomeHeaderRow: UIView {
         }
         newButton.configuration = config
         newButton.accessibilityIdentifier = "home.new"
-        newButton.showsMenuAsPrimaryAction = true
-        newButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
-            done(self?.onNew?().children ?? [])
-        }])
+        newButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onNew?(self.newButton)
+        }, for: .touchUpInside)
         viewButton.accessibilityLabel = "表示と並べ替え"
         viewButton.accessibilityIdentifier = "home.view"
         viewButton.showsMenuAsPrimaryAction = true
