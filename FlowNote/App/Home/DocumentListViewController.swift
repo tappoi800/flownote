@@ -243,12 +243,14 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         present(alert, animated: true)
     }
 
-    /// The chevron's menu (empty for now).
+    /// The chevron's menu (empty for now). Pointed at where the chevron is now, in this page's
+    /// view: the chevron belongs to a cell that the list may give to another note while the
+    /// bubble is open (the bubble then jumped to that note's chevron).
     private func showChevronMenu(from source: UIView) {
         let popover = HomeEmptyPopover()
         popover.modalPresentationStyle = .popover
-        popover.popoverPresentationController?.sourceView = source
-        popover.popoverPresentationController?.sourceRect = source.bounds
+        popover.popoverPresentationController?.sourceView = view
+        popover.popoverPresentationController?.sourceRect = source.convert(source.bounds, to: view)
         present(popover, animated: true)
     }
 
@@ -300,7 +302,10 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             let arrow = chosen ? HomeIcon.image(options.ascending ? "home-sort-up" : "home-sort-down") : nil
             return UIAction(title: sort.title, image: arrow, state: chosen ? .on : .off) { [weak self] _ in
                 self?.changeOptions { $0.choose(sort) }
-            }
+                // The menu stays open (ascending / descending can be tried in turn) and shows the change.
+                guard let self else { return }
+                self.header.updateVisibleViewMenu(self.viewMenu())
+            }.keepingMenuPresented()
         })
         return UIMenu(children: [UIMenu(options: .displayInline, children: top), layouts, sorts])
     }
@@ -313,6 +318,13 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private lazy var doneButton: GlassButton = {
         let button = GlassButton(.done)
         button.accessibilityIdentifier = "home.selection.done"
+        // Round, as in the page list. Not a bar item: the bar squeezes a custom view into a flat
+        // capsule; it floats over the bar instead (`showDoneButton`).
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: GlassButton.size),
+            button.heightAnchor.constraint(equalToConstant: GlassButton.size),
+        ])
         button.addAction(UIAction { [weak self] _ in self?.setSelecting(false) }, for: .touchUpInside)
         return button
     }()
@@ -320,11 +332,11 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private func updateBarItems() {
         if selecting {
             navigationItem.leftBarButtonItem = selectAllItem
-            let done = UIBarButtonItem(customView: doneButton)
-            if #available(iOS 26.0, *) { done.hidesSharedBackground = true }
-            navigationItem.rightBarButtonItems = [done]
+            navigationItem.rightBarButtonItems = nil
+            showDoneButton(true)
             return
         }
+        showDoneButton(false)
         navigationItem.leftBarButtonItems = nil
         let settings = UIBarButtonItem(image: HomeIcon.image("home-settings"), primaryAction: UIAction { [weak self] _ in
             self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
@@ -344,6 +356,26 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         } else {
             navigationItem.rightBarButtonItems = [settings, search]
         }
+    }
+
+    /// Selection mode's ✓ over the bar's right end, where the settings and search were: its
+    /// centre 40 from the right and 30 under the status bar (as the bar's buttons).
+    private func showDoneButton(_ on: Bool) {
+        guard on, let host = navigationController?.view else {
+            doneButton.removeFromSuperview()
+            return
+        }
+        guard doneButton.superview !== host else { return }
+        host.addSubview(doneButton)
+        NSLayoutConstraint.activate([
+            doneButton.centerXAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -40),
+            doneButton.centerYAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 30),
+        ])
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if selecting { setSelecting(false) }
     }
 
     func setSelecting(_ on: Bool) {
@@ -385,7 +417,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         guard !entries.isEmpty else { return }
         switch action {
         case .export:
-            library.export(entries, from: source)
+            library.export(entries)
         case .duplicate:
             library.duplicate(entries) { [weak self] in self?.setSelecting(false) }
         case .move:
@@ -450,6 +482,11 @@ final class HomeHeaderRow: UIView {
         [filterButton, newButton, viewButton].forEach(addSubview)
     }
 
+    /// The view menu while it is open: shown again as `menu` (a sort chosen, the menu stays).
+    func updateVisibleViewMenu(_ menu: UIMenu) {
+        viewButton.contextMenuInteraction?.updateVisibleMenu { _ in menu }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
@@ -478,5 +515,13 @@ final class HomeHeaderRow: UIView {
         filterLabel.frame.origin = CGPoint(x: 55 - 14, y: 22 - filterLabel.bounds.height / 2)
         viewButton.frame = CGRect(x: w - 36 - 22, y: mid - 22, width: 44, height: 44)
         newButton.frame = CGRect(x: w - 62 - 92, y: mid - 18, width: 92, height: 36)
+    }
+}
+
+private extension UIAction {
+    /// The menu stays open when this is chosen.
+    func keepingMenuPresented() -> UIAction {
+        attributes.insert(.keepsMenuPresented)
+        return self
     }
 }

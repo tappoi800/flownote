@@ -348,29 +348,10 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
 
     // MARK: Selection mode's buttons
 
-    /// Each note as a `.flownotez`, all shared at once.
-    func export(_ entries: [NoteLibrary.Entry], from source: UIView) {
-        var files: [URL] = []
-        var failures: [String] = []
-        func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
-            guard let entry = rest.first else {
-                if !failures.isEmpty { alert("書き出せませんでした", failures.joined(separator: "\n")) }
-                guard !files.isEmpty else { return }
-                let share = UIActivityViewController(activityItems: files, applicationActivities: nil)
-                share.popoverPresentationController?.sourceView = source
-                share.popoverPresentationController?.sourceRect = source.bounds
-                present(share, animated: true)
-                return
-            }
-            NoteLibrary.shared.exportArchive(entry.url) { result in
-                switch result {
-                case .success(let file): files.append(file)
-                case .failure(let error): failures.append("\(entry.title): \(error.localizedDescription)")
-                }
-                next(rest.dropFirst())
-            }
-        }
-        next(entries[...])
+    /// The usual export screen (PDF, イメージ, FlowNote) for the chosen notes, each whole.
+    func export(_ entries: [NoteLibrary.Entry]) {
+        guard !entries.isEmpty else { return }
+        present(ExportViewController(entries: entries), animated: true)
     }
 
     /// A copy of each note ("講義 2"), one after another.

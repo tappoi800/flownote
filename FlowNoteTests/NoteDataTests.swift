@@ -375,6 +375,23 @@ final class NoteDataTests: XCTestCase {
         library.close(note)
     }
 
+    func testExportScreenForHomeNotes() {
+        func entry(_ title: String) -> NoteLibrary.Entry {
+            NoteLibrary.Entry(url: root.appendingPathComponent("\(title).flownote"), id: UUID(), title: title,
+                              modified: Date(), pageCount: 1)
+        }
+        let one = ExportViewController(entries: [entry("講義")])
+        XCTAssertEqual(one.titleText, "書類を書き出す")
+        XCTAssertEqual(one.request.name, "講義")
+        XCTAssertNil(one.request.pages, "whole notes")
+        one.loadViewIfNeeded()
+        XCTAssertTrue(one.doneEnabledForTesting)
+        let two = ExportViewController(entries: [entry("講義"), entry("演習")])
+        XCTAssertEqual(two.titleText, "2個の書類を書き出す")
+        two.loadViewIfNeeded()
+        XCTAssertTrue(two.doneEnabledForTesting, "each file takes its note's name: nothing to type")
+    }
+
     func testArchiveRoundTripIsIdentical() throws {
         let url = try library.create(title: "アーカイブ", pdf: makePDF(pages: 2))
         let note = try library.open(url)
