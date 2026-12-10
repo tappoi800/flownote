@@ -24,6 +24,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      parity:
+        description: "Load a theme that gives every colour its value at this commit (screenshots must then match it)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -111,12 +116,21 @@ jobs:
           xcodebuild build-for-testing -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -configuration Debug                      -derivedDataPath build/DerivedData
 
       - name: Launch and take screenshots
+        env:
+          PARITY_BASE: ${{ inputs.parity }}
         run: |
           set -eu
           APP=build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
           test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
+          if [ -n "${PARITY_BASE:-}" ]; then
+            # Every themed colour as it was at PARITY_BASE: with it, the screenshots must match that commit's.
+            KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/current"
+            mkdir -p "$KEPT"
+            python3 scripts/ci/theme_parity.py --base "$PARITY_BASE" --out "$KEPT/theme.json"
+            cp "$KEPT/theme.json" shots/parity-theme.json
+          fi
 
           assert_running() {
             if ! pgrep -f "FlowNote.app/FlowNote" >/dev/null; then
