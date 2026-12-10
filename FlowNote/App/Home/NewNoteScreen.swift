@@ -253,6 +253,9 @@ final class NewNoteViewController: UIViewController, UICollectionViewDataSource,
 
     // MARK: Cover and paper
 
+    /// CI: the cover's list (its own covers after the built-in ones).
+    func showCovers() { show(.cover) }
+
     private func show(_ part: Part) {
         guard part != self.part else { return }
         self.part = part

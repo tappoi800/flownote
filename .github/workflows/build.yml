@@ -198,6 +198,18 @@ jobs:
             assert_running "home $name"
             xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
           done
+          # Files shared to FlowNote: the sheet on the home screen (one file, several, a zip),
+          # 「場所を選択」 and its filter, over an open note (現在の書類 and its bubble); and
+          # 設定 → 表紙 with a cover added from a picture, then the new-note screen's covers.
+          for shot in "home:" "files:" "place:" "filter:" "zip:" "current:-FlowNoteOpenDemo YES" "position:-FlowNoteOpenDemo YES" "covers:" "new-covers:"; do
+            kind="${shot%%:*}"; extra="${shot#*:}"
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            # shellcheck disable=SC2086
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteShare "$kind" $extra
+            if [ -n "$extra" ]; then sleep 14; else sleep 10; fi
+            assert_running "share $kind"
+            xcrun simctl io "$UDID" screenshot "shots/1-share-$kind.png"
+          done
           # A folder opened (made by the app with a folder and a note in it), list and grid, and
           # the chevron's bubble of a note and of a folder in it.
           for shot in "folder::" "folder-grid:-FlowNoteHomeLayout grid:" "folder-menu-note::-FlowNoteHomeMenu note" "folder-menu-folder::-FlowNoteHomeMenu folder"; do

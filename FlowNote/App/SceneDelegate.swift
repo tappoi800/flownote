@@ -27,12 +27,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         RendererResources.warmUp()
         NoteLibrary.shared.warmUp()
         self.root = root
-        for context in connectionOptions.urlContexts { root.openFile(context.url) }
+        root.receive(connectionOptions.urlContexts.map(\.url))
         for activity in connectionOptions.userActivities { open(activity) }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        for context in URLContexts { root?.openFile(context.url) }
+        // Files shared together arrive together: one sheet for all of them.
+        root?.receive(URLContexts.map(\.url))
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {

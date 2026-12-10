@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 import UniformTypeIdentifiers
 
 /// ＋新規 → 読み込む: files picked together (PDF, .flownotez, .goodnotes, .zip), read into one folder
@@ -44,7 +44,8 @@ final class FileImportBatch {
     private(set) var outcome: Outcome?
     let library: NoteLibrary
     private let queue = DispatchQueue(label: "flownote.file-import", qos: .utility)
-    private var waiting: [URL] = []
+    /// The files still to read: one each, or the pictures together (one note of them).
+    private var waiting: [[URL]] = []
     private var folder = ""
     private var count = 0
     private var imported = 0
@@ -68,8 +69,9 @@ final class FileImportBatch {
             failed = []
             notes = []
         }
-        waiting += urls
-        count += urls.count
+        let jobs = PageImport.groups(urls)
+        waiting += jobs
+        count += jobs.count
         if state == nil { next() }
     }
 
@@ -87,13 +89,17 @@ final class FileImportBatch {
             finished?(result)
             return
         }
-        let url = waiting.removeFirst()
+        let job = waiting.removeFirst()
+        let url = job[0]
         let name = url.lastPathComponent
         state = State(file: url.deletingPathExtension().lastPathComponent, index: count - waiting.count, count: count, part: nil)
         changed()
         guard !library.policy.readOnly else { return done(name, .failure(NoteFileError.io("この端末では見るだけです"))) }
+        if PageImport.isImage(url) { return importImages(job, name: name) }
         switch url.pathExtension.lowercased() {
         case "pdf": importPDF(url, name: name)
+        case NoteFormat.fileExtension:
+            library.importFile(url, in: folder) { [weak self] result in self?.done(name, result.map { [$0] }) }
         case NoteFormat.archiveExtension:
             library.importFile(url, in: folder) { [weak self] result in self?.done(name, result.map { [$0] }) }
         case "goodnotes": importGoodnotes(url, name: name)
@@ -133,6 +139,22 @@ final class FileImportBatch {
             switch data {
             case .failure(let error): self.done(name, .failure(error))
             case .success(let data):
+                self.library.create(title: title, pdf: data, in: folder) { result in self.done(name, result.map { [$0] }) }
+            }
+        }
+    }
+
+    /// Pictures: one note of them in their order (a page each, A4's width), named after the first.
+    private func importImages(_ urls: [URL], name: String) {
+        let title = urls[0].deletingPathExtension().lastPathComponent
+        let folder = self.folder
+        let scoped = urls.map { $0.startAccessingSecurityScopedResource() }
+        queue.async {
+            let pictures = urls.compactMap(PageImport.readImage)
+            for (url, scoped) in zip(urls, scoped) where scoped { url.stopAccessingSecurityScopedResource() }
+            let data = pictures.isEmpty ? nil : ImagePages.pdf(pictures, width: ImagePages.defaultWidth)
+            DispatchQueue.main.async {
+                guard let data else { return self.done(name, .failure(NoteFileError.io("写真を読めませんでした"))) }
                 self.library.create(title: title, pdf: data, in: folder) { result in self.done(name, result.map { [$0] }) }
             }
         }

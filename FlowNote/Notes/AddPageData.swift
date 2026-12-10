@@ -106,6 +106,8 @@ enum ImagePages {
     /// Pictures are kept at most this many pixels on their long side (enough for a full-screen
     /// page on any iPad, and the note stays small).
     static let maxPixels: CGFloat = 2400
+    /// A page made from a picture with nothing to match: A4's width (each as high as its picture's shape).
+    static let defaultWidth: CGFloat = 595
 
     static func pageSize(of image: UIImage, width: CGFloat) -> CGSize {
         let w = max(image.size.width, 1), h = max(image.size.height, 1)
