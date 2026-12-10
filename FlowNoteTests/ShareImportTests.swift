@@ -111,7 +111,6 @@ final class ShareImportTests: XCTestCase {
         XCTAssertTrue(ShareDestination.folder("化学/有機").names(in: library) == ("有機", "化学"))
         let note = try library.createBlank(title: "講義", pages: 1, in: "化学")
         XCTAssertEqual(ShareDestination.note(note).names(in: library).parent, "化学")
-        XCTAssertEqual(ShareDestination.remembered(in: library, defaults: defaults), .folder(""))
     }
 
     // MARK: The files
@@ -244,5 +243,83 @@ final class ShareImportTests: XCTestCase {
         XCTAssertTrue(sheet.modeSwitch.isHidden)
         XCTAssertEqual(sheet.mode, .newDocument)
         XCTAssertEqual(sheet.readButton.accessibilityLabel, "「\(sheet.destination.names().name)」に読み込む")
+    }
+
+    // MARK: Where the files go first
+
+    /// A home screen in a window of its own with `path` open (each folder pushed in turn, as
+    /// tapping it does).
+    private func home(opening path: String, on page: HomePage = .documents) -> (home: LibraryViewController, window: UIWindow) {
+        let home = LibraryViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        window.rootViewController = home
+        window.isHidden = false
+        home.loadViewIfNeeded()
+        home.select(page)
+        var opened = ""
+        for name in path.split(separator: "/") {
+            opened = opened.isEmpty ? String(name) : opened + "/" + name
+            home.stack(of: page)?.pushViewController(DocumentListViewController(page: page, library: home, folder: opened), animated: false)
+        }
+        return (home, window)
+    }
+
+    func testTheFolderOpenOnTheHomeScreenIsWhereFilesGoFirst() {
+        XCTAssertEqual(home(opening: "").home.openFolder, "", "書類 itself: Documents")
+        XCTAssertEqual(home(opening: "化学").home.openFolder, "化学")
+        let deep = home(opening: "化学/化学熱力学/第1回")
+        XCTAssertEqual(deep.home.openFolder, "化学/化学熱力学/第1回", "three folders down")
+        deep.home.stack(of: .documents)?.pushViewController(SettingsViewController(style: .insetGrouped), animated: false)
+        XCTAssertEqual(deep.home.openFolder, "化学/化学熱力学/第1回", "settings over the folder")
+        deep.home.stack(of: .documents)?.popToRootViewController(animated: false)
+        XCTAssertEqual(deep.home.openFolder, "", "back on 書類")
+        XCTAssertEqual(home(opening: "", on: .favorites).home.openFolder, "", "よく使う項目 itself: Documents")
+        XCTAssertEqual(home(opening: "物理", on: .favorites).home.openFolder, "物理", "a folder opened from よく使う項目")
+        let switched = home(opening: "化学")
+        switched.home.select(.favorites)
+        XCTAssertEqual(switched.home.openFolder, "", "the page shown counts, not the other page's folder")
+    }
+
+    func testEachWindowStartsAtTheFolderItHasOpen() throws {
+        let urls = try outside([("配布.pdf", pdf(pages: 1))])
+        let files = try SharedFiles.receive(urls, into: root.deletingLastPathComponent()).files
+        defer { files.discard() }
+        let first = home(opening: "化学/化学熱力学"), second = home(opening: "物理/力学/第2回")
+        for (window, folder, name) in [(first, "化学/化学熱力学", "化学熱力学"), (second, "物理/力学/第2回", "第2回")] {
+            let sheet = ShareImportViewController(files: files, editor: nil, destination: .folder(window.home.openFolder)) { _, _ in }
+            sheet.loadViewIfNeeded()
+            sheet.update()
+            XCTAssertEqual(sheet.destination, .folder(folder))
+            XCTAssertEqual(sheet.readButton.accessibilityLabel, "「\(name)」に読み込む")
+        }
+        let plain = ShareImportViewController(files: files, editor: nil) { _, _ in }
+        XCTAssertEqual(plain.destination, .folder(""), "nothing given: Documents (nothing remembered from before)")
+    }
+
+    func testThePlaceFieldsArrowsSitBesideTheValueInsideTheField() throws {
+        let urls = try outside([("配布.pdf", pdf(pages: 1))])
+        let files = try SharedFiles.receive(urls, into: root.deletingLastPathComponent()).files
+        defer { files.discard() }
+        let sheet = ShareImportViewController(files: files, editor: nil) { _, _ in }
+        sheet.view.frame = CGRect(origin: .zero, size: ShareImportViewController.sheet)
+        for place in ShareImportViewController.Place.allCases {
+            sheet.choose(place)
+            sheet.view.layoutIfNeeded()
+            let (card, value, arrows) = sheet.placeParts
+            XCTAssertEqual(value.text, place.title)
+            let size = try XCTUnwrap(arrows.image).size
+            // The picture as shown (centred in its frame), in the field.
+            let shown = CGRect(x: arrows.frame.midX - size.width / 2, y: arrows.frame.midY - size.height / 2,
+                               width: size.width, height: size.height)
+            XCTAssertTrue(card.bounds.contains(shown), "\(place.title): ⌃⌄ inside the field (\(shown) in \(card.bounds))")
+            XCTAssertLessThanOrEqual(size.width, arrows.frame.width + 0.01)
+            XCTAssertEqual(arrows.frame.midY, value.frame.midY, accuracy: 0.01, "\(place.title): level with the value")
+            XCTAssertEqual(arrows.frame.midY, card.bounds.midY, accuracy: 0.01)
+            // As measured on Goodnotes (05): the value ends at x 535, ⌃⌄ centred on x 546 (the field starts at 16).
+            XCTAssertEqual(card.frame.minX + value.frame.maxX, 535, accuracy: 0.01)
+            XCTAssertEqual(card.frame.minX + arrows.frame.midX, 546, accuracy: 0.01)
+            let needed = value.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 54)).width
+            XCTAssertLessThanOrEqual(needed, value.frame.width, "\(place.title): the value fits (no ⌃⌄ pushed)")
+        }
     }
 }

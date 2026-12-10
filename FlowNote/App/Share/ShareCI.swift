@@ -8,7 +8,8 @@ extension RootViewController {
     /// - `home`: one PDF shared on the home screen; `files`: a PDF and two pictures;
     /// - `place`: 「場所を選択」 with Documents and 化学 open; `filter`: its filter bubble;
     /// - `zip`: a zip shared (only folders can be chosen) and 「場所を選択」;
-    /// - `current` (with `-FlowNoteOpenDemo YES`): a PDF shared over the open note, 現在の書類;
+    /// - `current` (with `-FlowNoteOpenDemo YES`): a PDF shared over the open note, 現在の書類
+    ///   (`current-before`, `current-end`: 「読み込む場所」 現在のページの前, 書類の最後);
     ///   `position`: its 「読み込む場所」 bubble;
     /// - `covers`: 設定 → 表紙 with a cover of one's own added from a picture (as the picker
     ///   would hand it over); `new-covers`: the new-note screen's cover list after it.
@@ -65,8 +66,10 @@ extension RootViewController {
                     if let chemistry = picker.rows.first(where: { $0.title == "化学" }) { picker.toggle(chemistry) }
                     if kind == "filter" { picker.showFilter() }
                 }
-            case "current", "position":
+            case "current", "current-before", "current-end", "position":
                 sheet.modeSwitch.select(1, animated: false)
+                if kind == "current-before" { sheet.choose(.before) }
+                if kind == "current-end" { sheet.choose(.end) }
                 if kind == "position" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { sheet.choosePosition() }
                 }

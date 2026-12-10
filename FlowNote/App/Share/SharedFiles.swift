@@ -135,18 +135,6 @@ enum ShareDestination: Equatable {
     case folder(String)
     case note(URL)
 
-    static let rememberedKey = "FlowNote.share.folder"
-
-    /// The folder used last (nil: Documents), when it is still there.
-    static func remembered(in library: NoteLibrary = .shared, defaults: UserDefaults = .standard) -> ShareDestination {
-        guard let path = defaults.string(forKey: rememberedKey), !path.isEmpty, library.folder(path) != nil else { return .folder("") }
-        return .folder(path)
-    }
-
-    func remember(defaults: UserDefaults = .standard) {
-        if case .folder(let path) = self { defaults.set(path, forKey: Self.rememberedKey) }
-    }
-
     /// The name shown, and the folder it is in (nil for Documents itself).
     func names(in library: NoteLibrary = .shared) -> (name: String, parent: String?) {
         switch self {
