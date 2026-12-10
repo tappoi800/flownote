@@ -78,7 +78,7 @@ extension RootViewController {
 
     private static var ciKept: [AnyObject] = []
 
-    private var ciShareSheet: ShareImportViewController? {
+    var ciShareSheet: ShareImportViewController? {
         var top: UIViewController = self
         while let presented = top.presentedViewController { top = presented }
         return (top as? UINavigationController)?.viewControllers.first as? ShareImportViewController

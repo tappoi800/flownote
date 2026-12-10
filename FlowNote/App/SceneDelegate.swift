@@ -27,13 +27,35 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         RendererResources.warmUp()
         NoteLibrary.shared.warmUp()
         self.root = root
-        root.receive(connectionOptions.urlContexts.map(\.url))
+        if UserDefaults.standard.bool(forKey: "FlowNoteWindowWatch") { CIWindows.watch() }
+        if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.openSessions.count < 2 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
+            }
+        }
+        receive(connectionOptions.urlContexts.map(\.url), in: session)
         for activity in connectionOptions.userActivities { open(activity) }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         // Files shared together arrive together: one sheet for all of them.
-        root?.receive(URLContexts.map(\.url))
+        receive(URLContexts.map(\.url), in: scene.session)
+    }
+
+    private func receive(_ urls: [URL], in session: UISceneSession) {
+        guard !urls.isEmpty else { return }
+        // CI: `flownote-ci://share?path=…` stands for that file (a URL type only CI builds have).
+        let files = urls.map { url -> URL in
+            guard let file = CIWindows.sharedFile(url) else { return url }
+            CIWindows.receivedIn = session.persistentIdentifier
+            CIWindows.watch()
+            return file
+        }
+        root?.receive(files)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        CIWindows.lastActive = scene.session.persistentIdentifier
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {

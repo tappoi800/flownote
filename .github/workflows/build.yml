@@ -96,6 +96,9 @@ jobs:
       - name: Generate Xcode project
         run: |
           brew install xcodegen
+          # CI builds only: a link type (flownote-ci:) standing for a shared file, to check which
+          # window takes it in (the app on TestFlight has no such link).
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict"             -c "Add :CFBundleURLTypes:0:CFBundleURLName string ci" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array"             -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string flownote-ci" FlowNote/Info.plist
           xcodegen generate
 
       - name: Pick an iPad simulator
@@ -819,6 +822,88 @@ jobs:
           pgrep -f "FlowNote.app/FlowNote" >/dev/null || { echo "::error::FlowNote is not running on iPhone (note)"; exit 1; }
           xcrun simctl io "$PHONE" screenshot shots/6-iphone-note.png
           xcrun simctl shutdown "$PHONE" || true
+
+      - name: "Share: windows stay as they are; frame drops of the share screens"
+        run: |
+          set -u
+          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
+          APP=com.tappoi800.flownote
+          run_app() {
+            token="$1-$RANDOM"; shift
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" >/dev/null
+            for i in $(seq 1 300); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::warning::CI run '$*' did not finish"
+          }
+          # Frame drops (asked for at 120 Hz; frameMs says what the simulator gives).
+          for mode in small large; do
+            run_app "share-$mode" -FlowNoteShareTiming "$mode"
+            cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
+          done
+          python3 - <<'PY'
+          import json, os, statistics
+          for mode in ["small", "large"]:
+              f = f"shots/share-timing-{mode}.json"
+              if not os.path.exists(f): continue
+              rows = json.load(open(f))
+              if rows: print(f"SHARE FRAMES {mode}: notes {rows[0]['libraryNotes']}, folders {rows[0]['libraryFolders']}, frame {rows[0]['frameMs']:.1f}ms")
+              for action in ["open", "place", "expand", "scroll", "collapse", "back", "close"]:
+                  xs = [r for r in rows if r["action"] == action]
+                  if not xs: continue
+                  print(f"SHARE FRAMES {mode} {action}: dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
+                        f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
+          PY
+          # Windows: a file shared with one window, two windows, and FlowNote not running.
+          cp shots/1-launch.png "$DATA/tmp/ci-share.png"
+          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/tmp/ci-share.png")"
+          state() { cat "$DATA/Documents/ci-windows.txt" 2>/dev/null || echo "none"; }
+          RESULTS=""
+          share_case() {
+            name="$1"; before="$2"
+            xcrun simctl openurl "$UDID" "$LINK" || echo "::warning::openurl failed ($name)"
+            sleep 10
+            after=$(state)
+            xcrun simctl io "$UDID" screenshot "shots/7-windows-$name.png" || true
+            echo "WINDOWS $name: before [$before] after [$after]"
+            RESULTS="$RESULTS$name|$before|$after"$'\n'
+          }
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          rm -f "$DATA/Documents/ci-windows.txt"
+          xcrun simctl launch "$UDID" $APP -FlowNoteWindowWatch YES >/dev/null; sleep 10
+          share_case one "$(state)"
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          rm -f "$DATA/Documents/ci-windows.txt"
+          xcrun simctl launch "$UDID" $APP -FlowNoteWindowWatch YES -FlowNoteCISecondWindow YES >/dev/null; sleep 14
+          share_case two "$(state)"
+          last=$(state)
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          rm -f "$DATA/Documents/ci-windows.txt"
+          sleep 2
+          share_case notRunning "$last"
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          printf '%s' "$RESULTS" | python3 -c '
+          import sys
+          def parse(s):
+              return dict(p.split("=", 1) for p in s.split() if "=" in p)
+          bad = False
+          for line in sys.stdin.read().splitlines():
+              name, before, after = line.split("|")
+              b, a = parse(before), parse(after)
+              grew = int(a.get("sessions", 99)) > int(b.get("sessions", 0)) or (name != "notRunning" and int(a.get("connected", 99)) > int(b.get("connected", 0)))
+              taken = a.get("received", "") != ""
+              where = name == "notRunning" or a.get("received") == b.get("lastActive")
+              verdict = "OK" if taken and not grew and where else "NG"
+              place = "the window used last" if where else "another window"
+              print("WINDOWS %s: windows %s -> %s, sessions %s -> %s, taken in %s -> %s" % (name, b.get("connected"), a.get("connected"), b.get("sessions"), a.get("sessions"), place, verdict))
+              bad |= grew or not taken or not where
+          if bad:
+              print("::error::Sharing a file made a new window (or did not reach the window used last)")
+              sys.exit(1)
+          '
 
       - name: Upload screenshots
         if: ${{ always() }}

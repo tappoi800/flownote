@@ -1,0 +1,128 @@
+import UIKit
+
+// MARK: - CI: frame drops of the share screens
+
+extension RootViewController {
+    /// CI (`-FlowNoteShareTiming small|large`): the frames that came late while the share
+    /// screens move, three rounds of: the sheet opening, 「場所を選択」 coming in, Documents
+    /// opening, the list scrolling, Documents closing, going back, the sheet closing.
+    /// `large`: with 200 notes and 30 folders in the library. Written to share-timing-<mode>.json.
+    func runShareTiming(_ mode: String) {
+        let library = NoteLibrary.shared
+        if mode == "large", (try? library.existingDirectory("棚01")) == nil {
+            for f in 1...30 { _ = try? library.createFolder(named: String(format: "棚%02d", f)) }
+            for n in 1...200 {
+                let folder = n % 2 == 0 ? "" : String(format: "棚%02d", n % 30 + 1)
+                _ = try? library.createBlank(title: "計測\(n)", pages: 1, in: folder)
+            }
+        }
+        library.refreshList { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.measureShareRound(mode, round: 0, results: []) }
+        }
+    }
+
+    private func measureShareRound(_ mode: String, round: Int, results: [[String: Any]]) {
+        guard round < 3 else {
+            if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
+                try? data.write(to: ciDocuments.appendingPathComponent("share-timing-\(mode).json"))
+            }
+            return finishCIRun()
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ci-timing-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pdfURL = folder.appendingPathComponent("計測資料.pdf")
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            for page in 1...20 {
+                context.beginPage()
+                ("計測 \(page)" as NSString).draw(at: CGPoint(x: 60, y: 80), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 36)])
+            }
+        }
+        try? pdf.write(to: pdfURL)
+        guard let received = try? SharedFiles.receive([pdfURL]) else { return finishCIRun() }
+
+        var picker: PlacePickerViewController? {
+            ciShareSheet?.navigationController?.topViewController as? PlacePickerViewController
+        }
+        let steps: [(String, () -> Void)] = [
+            ("open", { [weak self] in self?.showShareSheet(received.files) }),
+            ("place", { [weak self] in self?.ciShareSheet?.choosePlace() }),
+            ("expand", { if let picker, let documents = picker.rows.first { picker.toggle(documents) } }),
+            ("scroll", {
+                guard let table = picker?.table else { return }
+                var frames = 0
+                DisplayLinkLoop { done in
+                    let most = max(table.contentSize.height - table.bounds.height, 0)
+                    table.contentOffset.y = min(table.contentOffset.y + 10, most)
+                    frames += 1
+                    done = frames >= 90
+                }.start()
+            }),
+            ("collapse", {
+                guard let picker, let documents = picker.rows.first else { return }
+                picker.table.setContentOffset(.zero, animated: false)
+                picker.toggle(documents)
+            }),
+            ("back", { picker?.navigationController?.popViewController(animated: true) }),
+            ("close", { [weak self] in self?.ciShareSheet?.navigationController?.dismiss(animated: true) }),
+        ]
+        var rows = results
+        func step(_ i: Int) {
+            guard i < steps.count else {
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.measureShareRound(mode, round: round + 1, results: rows)
+                }
+            }
+            let recorder = FrameRecorder()
+            recorder.rate = 120
+            recorder.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                recorder.mark()
+                steps[i].1()
+                DispatchQueue.main.asyncAfter(deadline: .now() + (steps[i].0 == "scroll" ? 1.2 : 0.9)) {
+                    var row = recorder.stop()
+                    row["action"] = steps[i].0
+                    row["round"] = round
+                    row["mode"] = mode
+                    row["libraryNotes"] = NoteLibrary.shared.entries.count
+                    row["libraryFolders"] = NoteLibrary.shared.folders.count
+                    rows.append(row)
+                    step(i + 1)
+                }
+            }
+        }
+        step(0)
+    }
+}
+
+// MARK: - CI: windows
+
+/// CI only: how many windows FlowNote has, written to Documents/ci-windows.txt every half
+/// second once a CI build is asked to watch (`-FlowNoteWindowWatch YES`, or a `flownote-ci:`
+/// link, a URL type that only CI builds have): connected scenes, open sessions, the window that
+/// took the last shared file in and the window used last.
+enum CIWindows {
+    static var receivedIn = ""
+    static var lastActive = ""
+    private static var timer: Timer?
+
+    static func watch() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in write() }
+        write()
+    }
+
+    static func write() {
+        let app = UIApplication.shared
+        let line = "connected=\(app.connectedScenes.count) sessions=\(app.openSessions.count) received=\(receivedIn) lastActive=\(lastActive)"
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ci-windows.txt")
+        try? Data(line.utf8).write(to: url, options: .atomic)
+    }
+
+    /// The file a `flownote-ci://share?path=<path>` link stands for (nil: not such a link).
+    static func sharedFile(_ url: URL) -> URL? {
+        guard url.scheme == "flownote-ci",
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value
+        else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+}

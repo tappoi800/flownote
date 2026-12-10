@@ -8,10 +8,12 @@ final class FrameRecorder: NSObject {
     private var times: [CFTimeInterval] = []
     private var markIndex = 0
     private var frameTime: CFTimeInterval = 1.0 / 60
+    /// The frame rate asked for (120: ProMotion; the display gives what it can, `frameMs` says).
+    var rate: Float = 60
 
     func start() {
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         self.link = link
     }
