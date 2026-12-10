@@ -126,7 +126,7 @@ jobs:
           mkdir -p shots
           if [ -n "${PARITY_BASE:-}" ]; then
             # Every themed colour as it was at PARITY_BASE: with it, the screenshots must match that commit's.
-            KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/current"
+            KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/Theme/current"
             mkdir -p "$KEPT"
             python3 scripts/ci/theme_parity.py --base "$PARITY_BASE" --out "$KEPT/theme.json"
             cp "$KEPT/theme.json" shots/parity-theme.json
