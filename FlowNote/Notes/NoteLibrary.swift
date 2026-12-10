@@ -83,7 +83,7 @@ final class NoteLibrary {
             try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
             Self.listQueue.async { [weak self] in
                 self?.purgeTrash()
-                Self.removeStaging(in: root)
+                Self.removeStaging(in: root, keeping: self)
             }
         }
         watch()
@@ -122,7 +122,7 @@ final class NoteLibrary {
             }
             Self.listQueue.async { [weak self] in
                 self?.purgeTrash()
-                Self.removeStaging(in: root)
+                Self.removeStaging(in: root, keeping: self)
             }
         }
         NoteDocument.saveQueue.async { DispatchQueue.main.async { self.watch() } }
@@ -1075,15 +1075,30 @@ final class NoteLibrary {
     /// A hidden folder in the library where a whole import is built before it shows: a crash
     /// leaves nothing half made in the list (`removeStaging` clears what is left at the next start).
     func makeStaging() throws -> URL {
-        let url = root.appendingPathComponent("\(Self.stagingPrefix)\(UUID().uuidString)", isDirectory: true)
+        let name = "\(Self.stagingPrefix)\(UUID().uuidString)"
+        stagingLock.lock()
+        ownStaging.insert(name)
+        stagingLock.unlock()
+        let url = root.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
-    /// Clears imports a crash left half made.
-    private static func removeStaging(in root: URL) {
+    /// Imports this library started: never cleared as left over (an import can start before the
+    /// clearing at launch has run, e.g. a zip that opened the app).
+    private var ownStaging = Set<String>()
+    private let stagingLock = NSLock()
+
+    /// Clears imports a crash left half made (not the ones `library` is making).
+    private static func removeStaging(in root: URL, keeping library: NoteLibrary?) {
         let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(stagingPrefix) {
+        var own = Set<String>()
+        if let library {
+            library.stagingLock.lock()
+            own = library.ownStaging
+            library.stagingLock.unlock()
+        }
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(stagingPrefix) && !own.contains(name) {
             try? fm.removeItem(at: root.appendingPathComponent(name))
         }
     }
