@@ -184,6 +184,17 @@ jobs:
             assert_running "home $name"
             xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
           done
+          # A folder opened (made by the app with a folder and a note in it), list and grid, and
+          # the chevron's bubble of a note and of a folder in it.
+          for shot in "folder::" "folder-grid:-FlowNoteHomeLayout grid:" "folder-menu-note::-FlowNoteHomeMenu note" "folder-menu-folder::-FlowNoteHomeMenu folder"; do
+            name="${shot%%:*}"; rest="${shot#*:}"; layout="${rest%%:*}"; menu="${rest#*:}"
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            # shellcheck disable=SC2086
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteHomeFolder 化学 $layout $menu
+            sleep 9
+            assert_running "home $name"
+            xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
+          done
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           # Baseline without ink for the pixel checks, taken once the PDF has rendered (the very

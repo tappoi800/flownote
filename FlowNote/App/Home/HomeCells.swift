@@ -43,9 +43,22 @@ final class HomePreview: UIView {
     }
 }
 
+/// A folder's picture: the theme's coloured one, else an SF Symbol in the folder colour.
+enum HomeFolderPicture {
+    static func image(size: CGSize) -> UIImage? {
+        if let themed = HomeIcon.original("home-folder") {
+            let scale = min(size.width / themed.size.width, size.height / themed.size.height)
+            let fitted = CGSize(width: themed.size.width * scale, height: themed.size.height * scale)
+            return UIGraphicsImageRenderer(size: fitted).image { _ in themed.draw(in: CGRect(origin: .zero, size: fitted)) }
+        }
+        let config = UIImage.SymbolConfiguration(pointSize: size.height * 0.8, weight: .regular)
+        return UIImage(systemName: "folder.fill", withConfiguration: config)?.withTintColor(HomeColors.folder, renderingMode: .alwaysOriginal)
+    }
+}
+
 /// What a cell shows and does (set by the list each time it is used).
 struct HomeCellModel {
-    let entry: NoteLibrary.Entry
+    let item: HomeItem
     let starred: Bool
     let selecting: Bool
     let checked: Bool
@@ -59,6 +72,8 @@ final class HomeListCell: UICollectionViewCell {
     static let height: CGFloat = 84
 
     let preview = HomePreview()
+    private let folderPicture = UIImageView()
+    private let opens = UIImageView()
     private let name = UILabel()
     private let date = UILabel()
     let chevron = UIButton(type: .custom)
@@ -66,6 +81,7 @@ final class HomeListCell: UICollectionViewCell {
     private let circle = HomeSelectionCircle()
     private let line = UIView()
     private var selecting = false
+    private var isFolder = false
     var onChevron: ((UIView) -> Void)?
     var onStar: (() -> Void)?
 
@@ -82,7 +98,9 @@ final class HomeListCell: UICollectionViewCell {
             self.onChevron?(self.chevron)
         }, for: .touchUpInside)
         star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
-        [preview, name, date, chevron, star, circle, line].forEach(contentView.addSubview)
+        folderPicture.contentMode = .bottom
+        opens.contentMode = .center
+        [preview, folderPicture, opens, name, date, chevron, star, circle, line].forEach(contentView.addSubview)
     }
 
     @available(*, unavailable)
@@ -90,8 +108,18 @@ final class HomeListCell: UICollectionViewCell {
 
     func configure(_ model: HomeCellModel) {
         selecting = model.selecting
-        preview.image = model.entry.thumbnail
-        name.text = model.entry.title
+        isFolder = model.item.isFolder
+        preview.isHidden = isFolder
+        folderPicture.isHidden = !isFolder
+        opens.isHidden = !isFolder || model.selecting
+        if isFolder {
+            folderPicture.image = HomeFolderPicture.image(size: CGSize(width: 63, height: 54.5))
+            opens.image = HomeIcon.image("home-chevron-right")
+            opens.tintColor = HomeColors.folderChevron
+        } else {
+            preview.image = model.item.entry?.thumbnail
+        }
+        name.text = model.item.title
         name.textColor = HomeColors.label
         date.text = model.dateText
         date.textColor = HomeColors.secondaryLabel
@@ -104,7 +132,7 @@ final class HomeListCell: UICollectionViewCell {
         circle.isHidden = !model.selecting
         circle.isChecked = model.checked
         line.backgroundColor = HomeColors.separator
-        accessibilityIdentifier = "note-\(model.entry.title)"
+        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : "note-\(model.item.title)"
         setNeedsLayout()
     }
 
@@ -114,6 +142,8 @@ final class HomeListCell: UICollectionViewCell {
         let shift: CGFloat = selecting ? 50 : 0
         circle.center = CGPoint(x: 32, y: mid)
         preview.place(in: CGRect(x: 18 + shift, y: mid - 27.5, width: 63, height: 55), bottom: false)
+        folderPicture.frame = CGRect(x: 18 + shift, y: mid - 27.25, width: 63, height: 54.5)
+        opens.frame = CGRect(x: w - 20 - 15, y: mid - 15, width: 30, height: 30)
         chevron.frame = CGRect(x: w - 104 - 22, y: mid - 22, width: 44, height: 44)
         star.frame = CGRect(x: w - 60 - 22, y: mid - 22, width: 44, height: 44)
         let textRight = w - 104 - 30
@@ -130,6 +160,8 @@ final class HomeGridCell: UICollectionViewCell {
     static let id = "home.grid"
 
     let preview = HomePreview()
+    private let folderPicture = UIImageView()
+    private var isFolder = false
     private let name = UILabel()
     private let date = UILabel()
     let chevron = UIButton(type: .custom)
@@ -151,7 +183,8 @@ final class HomeGridCell: UICollectionViewCell {
             self.onChevron?(self.chevron)
         }, for: .touchUpInside)
         star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
-        [preview, name, date, chevron, star, circle].forEach(contentView.addSubview)
+        folderPicture.contentMode = .bottom
+        [preview, folderPicture, name, date, chevron, star, circle].forEach(contentView.addSubview)
     }
 
     @available(*, unavailable)
@@ -159,8 +192,16 @@ final class HomeGridCell: UICollectionViewCell {
 
     func configure(_ model: HomeCellModel, metrics: HomeGridMetrics) {
         self.metrics = metrics
-        preview.image = model.entry.thumbnail
-        name.text = model.entry.title
+        isFolder = model.item.isFolder
+        preview.isHidden = isFolder
+        folderPicture.isHidden = !isFolder
+        if isFolder {
+            let width = metrics.box.width
+            folderPicture.image = HomeFolderPicture.image(size: CGSize(width: width, height: width * 124 / 144))
+        } else {
+            preview.image = model.item.entry?.thumbnail
+        }
+        name.text = model.item.title
         name.font = .systemFont(ofSize: metrics.narrow ? 14 : 16)
         name.textColor = HomeColors.label
         date.text = model.dateText
@@ -184,7 +225,7 @@ final class HomeGridCell: UICollectionViewCell {
         star.isHidden = model.selecting || !model.canStar
         circle.isHidden = !model.selecting
         circle.isChecked = model.checked
-        accessibilityIdentifier = "note-\(model.entry.title)"
+        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : "note-\(model.item.title)"
         setNeedsLayout()
     }
 
@@ -192,7 +233,10 @@ final class HomeGridCell: UICollectionViewCell {
         super.layoutSubviews()
         let w = contentView.bounds.width, box = metrics.box
         preview.place(in: CGRect(x: (w - box.width) / 2, y: 10, width: box.width, height: box.height), bottom: true)
-        let cover = preview.pictureFrame.offsetBy(dx: preview.frame.minX, dy: preview.frame.minY)
+        folderPicture.frame = CGRect(x: (w - box.width) / 2, y: 10, width: box.width, height: box.height)
+        let folderHeight = box.width * 124 / 144
+        let cover = isFolder ? CGRect(x: (w - box.width) / 2, y: 10 + box.height - folderHeight, width: box.width, height: folderHeight)
+            : preview.pictureFrame.offsetBy(dx: preview.frame.minX, dy: preview.frame.minY)
         star.frame = CGRect(x: cover.maxX - 17 - 18, y: cover.minY + 17 - 18, width: 36, height: 36)
         circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.narrow ? 24 : 34))
         let maxName = w - 24 - 14

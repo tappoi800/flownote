@@ -59,15 +59,23 @@ final class HomeTests: XCTestCase {
         let c = entry("講義10", created: 2, modified: 20)
         let d = entry("講義2", created: 4, modified: 0)
         var options = HomeViewOptions()
-        XCTAssertEqual(options.arrange([a, b, c, d]).map(\.title), ["a講義", "b講義", "講義2", "講義10"], "names in natural order")
+        XCTAssertEqual(options.arrange([a, b, c, d].map(HomeItem.note)).map(\.title), ["a講義", "b講義", "講義2", "講義10"], "names in natural order")
         options.choose(.modified)
-        XCTAssertEqual(options.arrange([a, b, c, d]).map(\.title), ["a講義", "講義10", "b講義", "講義2"], "newest first")
+        XCTAssertEqual(options.arrange([a, b, c, d].map(HomeItem.note)).map(\.title), ["a講義", "講義10", "b講義", "講義2"], "newest first")
         options.choose(.modified)
-        XCTAssertEqual(options.arrange([a, b, c, d]).map(\.title), ["講義2", "b講義", "講義10", "a講義"])
+        XCTAssertEqual(options.arrange([a, b, c, d].map(HomeItem.note)).map(\.title), ["講義2", "b講義", "講義10", "a講義"])
         options.choose(.created)
-        XCTAssertEqual(options.arrange([a, b, c, d]).map(\.title), ["講義2", "b講義", "講義10", "a講義"])
+        XCTAssertEqual(options.arrange([a, b, c, d].map(HomeItem.note)).map(\.title), ["講義2", "b講義", "講義10", "a講義"])
+        // Folders first; the filter shows one kind.
+        let folder = HomeItem.folder(NoteLibrary.Folder(url: URL(fileURLWithPath: "/x/z化学"), path: "z化学", name: "z化学", parent: "",
+                                                       created: Date(timeIntervalSince1970: 0), modified: Date(timeIntervalSince1970: 0)))
+        let items = [HomeItem.note(a), folder, .note(b)]
+        options = HomeViewOptions()
+        XCTAssertEqual(options.arrange(items).map(\.title), ["z化学", "a講義", "b講義"])
         options.filter = .folders
-        XCTAssertTrue(options.arrange([a, b, c, d]).isEmpty, "there are no folders yet")
+        XCTAssertEqual(options.arrange(items).map(\.title), ["z化学"])
+        options.filter = .documents
+        XCTAssertEqual(options.arrange(items).map(\.title), ["a講義", "b講義"])
     }
 
     // MARK: Favourites

@@ -296,11 +296,3 @@ final class HomeSelectionBar: UIView {
         line.frame = CGRect(x: 0, y: bounds.height - hair, width: bounds.width, height: hair)
     }
 }
-
-/// An empty popover (the chevron's menu: its contents come later).
-final class HomeEmptyPopover: UIViewController {
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        preferredContentSize = CGSize(width: 240, height: 120)
-    }
-}

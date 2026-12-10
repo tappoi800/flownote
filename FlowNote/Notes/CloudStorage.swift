@@ -135,16 +135,34 @@ enum CloudMigration {
         try? fm.createDirectory(at: cloud.root, withIntermediateDirectories: true)
         try? fm.createDirectory(at: cloud.trash, withIntermediateDirectories: true)
 
-        // Notes.
-        let notes = ((try? fm.contentsOfDirectory(atPath: local.root.path)) ?? []).filter { $0.hasSuffix(".\(NoteFormat.fileExtension)") }
-        for name in notes {
-            let source = local.root.appendingPathComponent(name)
-            if moveOne(source, into: cloud.root, keepName: false, backup: backupFolder.appendingPathComponent("Notes")) {
-                summary.moved += 1
-            } else {
-                summary.failed += 1
+        // Notes, in their folders: each folder is made in iCloud Drive (empty ones too), then
+        // the notes in it are moved one by one. The folders left here are not deleted.
+        func moveNotes(in directory: URL, to destination: URL, backup: URL, top: Bool) {
+            let names = ((try? fm.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+            for name in names {
+                let source = directory.appendingPathComponent(name)
+                if name.hasSuffix(".\(NoteFormat.fileExtension)") {
+                    if moveOne(source, into: destination, keepName: false, backup: backup) {
+                        summary.moved += 1
+                    } else {
+                        summary.failed += 1
+                    }
+                    continue
+                }
+                var isDirectory: ObjCBool = false
+                guard NoteLibrary.isFolderName(name, atTop: top), fm.fileExists(atPath: source.path, isDirectory: &isDirectory),
+                      isDirectory.boolValue else { continue }
+                let folder = destination.appendingPathComponent(name, isDirectory: true)
+                do {
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                } catch {
+                    summary.failed += 1
+                    continue
+                }
+                moveNotes(in: source, to: folder, backup: backup.appendingPathComponent(name), top: false)
             }
         }
+        moveNotes(in: local.root, to: cloud.root, backup: backupFolder.appendingPathComponent("Notes"), top: true)
         // Recently deleted: each in its own folder (with the time it was deleted).
         let deleted = ((try? fm.contentsOfDirectory(atPath: local.trash.path)) ?? []).filter { !$0.hasPrefix(".") }
         for name in deleted {
