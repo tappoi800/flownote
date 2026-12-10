@@ -93,6 +93,20 @@ final class FolderZipTests: XCTestCase {
     }
 
     /// A crash while a zip is read leaves only the hidden folder, cleared at the next start.
+    /// Imported notes have no cover until one is drawn from their files (they are never opened).
+    func testImportedNotesGetACoverDrawn() throws {
+        _ = try FolderZipImporter.run(goodnotesZip(), name: "a", library: library, into: "")
+        let notes = NoteLibrary.scan(root: root, open: [:], thumbnails: false).entries
+        XCTAssertFalse(notes.isEmpty)
+        for note in notes {
+            try? FileManager.default.removeItem(at: note.thumbnailURL)
+            XCTAssertTrue(NoteThumbnail.writeMissing(for: note.url), note.title)
+            let cover = try XCTUnwrap(UIImage(contentsOfFile: note.thumbnailURL.path), note.title)
+            XCTAssertGreaterThan(cover.size.width, 0, note.title)
+            XCTAssertFalse(NoteThumbnail.writeMissing(for: note.url), "drawn once: \(note.title)")
+        }
+    }
+
     func testHalfReadZipLeavesNothingAfterACrash() throws {
         let staging = try library.makeStaging()
         try FileManager.default.createDirectory(at: staging.appendingPathComponent("化学/半端.flownote"), withIntermediateDirectories: true)

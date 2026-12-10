@@ -1530,6 +1530,38 @@ extension NoteTemplate {
 enum NoteThumbnail {
     static let width: CGFloat = 240
 
+    /// Draws the cover of a closed note that has none (imported, never opened) from its files and
+    /// writes it into the package. Any thread but the main one. False when nothing could be drawn.
+    @discardableResult
+    static func writeMissing(for package: URL) -> Bool {
+        let file = package.appendingPathComponent(NoteFormat.thumbnailFile)
+        guard !FileManager.default.fileExists(atPath: file.path),
+              let toc = try? NoteFileStore.readTOC(at: package), let first = toc.pages.first else { return false }
+        let background = first.background
+        var attachment: UUID?
+        var number = 0
+        var paper: PaperStyle?
+        if background.kind == .pdf {
+            attachment = background.attachment
+            number = background.page ?? 0
+        } else if background.kind == .template, let template = toc.template(background.template) {
+            paper = template.paper
+            attachment = template.attachment
+            number = template.page ?? 0
+        }
+        func pdfPage(_ id: UUID?, _ index: Int) -> CGPDFPage? {
+            guard let id, let entry = toc.attachments.first(where: { $0.id == id }),
+                  let document = CGPDFDocument(package.appendingPathComponent(entry.file) as CFURL) else { return nil }
+            return document.page(at: index + 1)
+        }
+        let pdf = pdfPage(attachment, number)
+        let overlay = first.overlay.flatMap { pdfPage($0.attachment, $0.page) }
+        let ink = first.ink.flatMap { try? NoteFileStore.readInk(at: package, file: $0) } ?? []
+        guard let data = render(page: first, paper: paper, pdf: pdf, fitPDF: background.kind == .template, overlay: overlay,
+                                ink: ink, unitWidth: toc.unitWidth) else { return false }
+        return (try? data.write(to: file, options: .atomic)) != nil
+    }
+
     static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
                        ink: [PageStroke], unitWidth: Double, width: CGFloat = NoteThumbnail.width) -> Data? {
         image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, overlay: overlay, ink: ink, unitWidth: unitWidth, width: width)?.pngData()

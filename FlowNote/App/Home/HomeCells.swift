@@ -87,11 +87,11 @@ final class HomeListCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        name.font = .systemFont(ofSize: 17)
+        name.font = .systemFont(ofSize: 16)
         name.adjustsFontSizeToFitWidth = true
         name.minimumScaleFactor = 0.75
         name.lineBreakMode = .byTruncatingTail
-        date.font = .systemFont(ofSize: 13)
+        date.font = .systemFont(ofSize: 11)
         chevron.accessibilityLabel = "メニュー"
         chevron.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -147,8 +147,8 @@ final class HomeListCell: UICollectionViewCell {
         chevron.frame = CGRect(x: w - 104 - 22, y: mid - 22, width: 44, height: 44)
         star.frame = CGRect(x: w - 60 - 22, y: mid - 22, width: 44, height: 44)
         let textRight = w - 104 - 30
-        name.frame = CGRect(x: 96 + shift, y: mid - 9 - 11, width: max(0, textRight - 96 - shift), height: 22)
-        date.frame = CGRect(x: 96 + shift, y: mid + 10.5 - 9, width: max(0, textRight - 96 - shift), height: 18)
+        name.frame = CGRect(x: 96 + shift, y: mid - 7.5 - 11, width: max(0, textRight - 96 - shift), height: 22)
+        date.frame = CGRect(x: 96 + shift, y: mid + 10 - 9, width: max(0, textRight - 96 - shift), height: 18)
         let hair = 1 / max(1, traitCollection.displayScale)
         line.frame = CGRect(x: 18 + shift, y: contentView.bounds.height - hair, width: max(0, w - 34 - shift), height: hair)
     }
@@ -237,13 +237,19 @@ final class HomeGridCell: UICollectionViewCell {
         let folderHeight = box.width * 124 / 144
         let cover = isFolder ? CGRect(x: (w - box.width) / 2, y: 10 + box.height - folderHeight, width: box.width, height: folderHeight)
             : preview.pictureFrame.offsetBy(dx: preview.frame.minX, dy: preview.frame.minY)
-        star.frame = CGRect(x: cover.maxX - 17 - 18, y: cover.minY + 17 - 18, width: 36, height: 36)
+        // The star's centre: 17 in from the cover's right and 17 down; on a folder 35 down (on its
+        // front, under the tab), both scaled with the folder (144 wide).
+        let folderScale = cover.width / 144
+        let starCentre = isFolder ? CGPoint(x: cover.maxX - 17 * folderScale, y: cover.minY + 35 * folderScale)
+            : CGPoint(x: cover.maxX - 17, y: cover.minY + 17)
+        star.frame = CGRect(x: starCentre.x - 18, y: starCentre.y - 18, width: 36, height: 36)
         circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.narrow ? 24 : 34))
-        let maxName = w - 24 - 14
+        // The name alone is centred; the small chevron follows it (room kept for it on both sides).
+        let maxName = w - 2 * 24
         let fitted = name.sizeThatFits(CGSize(width: maxName, height: 60))
         let nameSize = CGSize(width: min(maxName, ceil(fitted.width)), height: ceil(fitted.height))
         let nameTop = 10 + box.height + (metrics.narrow ? 10 : 19)
-        name.frame = CGRect(x: (w - nameSize.width) / 2 - 7, y: nameTop, width: nameSize.width, height: nameSize.height)
+        name.frame = CGRect(x: (w - nameSize.width) / 2, y: nameTop, width: nameSize.width, height: nameSize.height)
         let lastLine = name.font.lineHeight / 2
         chevron.frame = CGRect(x: name.frame.maxX + 1, y: name.frame.maxY - lastLine - 11, width: 22, height: 22)
         date.frame = CGRect(x: 4, y: name.frame.maxY + 2, width: w - 8, height: 17)
