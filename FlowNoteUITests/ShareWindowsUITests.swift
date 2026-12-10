@@ -19,8 +19,8 @@ final class ShareWindowsUITests: XCTestCase {
         let end = Date().addingTimeInterval(timeout)
         repeat {
             for app in apps {
-                let element = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND hittable == true", label)).firstMatch
-                if element.exists {
+                let matches = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))
+                if let element = matches.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
                     if long { element.press(forDuration: 1.2) } else { element.tap() }
                     return true
                 }
