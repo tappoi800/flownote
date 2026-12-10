@@ -186,6 +186,8 @@ final class PagePanelPresentation: UIPresentationController {
     }
 
     @objc private func tapOutside() {
+        // A screen that must be closed on purpose (the share sheet) stays.
+        guard !presentedViewController.isModalInPresentation else { return }
         presentedViewController.dismiss(animated: true)
     }
 }

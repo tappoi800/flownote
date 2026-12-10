@@ -78,11 +78,15 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
     /// The sheet in its own stack (「場所を選択」 is pushed on it), as a form sheet.
+    /// In a panel in the middle of the window, as the page list and the export screen are
+    /// (fading in and out where it is); 「場所を選択」 comes in inside it.
     func inSheet() -> UINavigationController {
-        let stack = UINavigationController(rootViewController: self)
+        let stack = SharePanelStack(rootViewController: self)
         stack.setNavigationBarHidden(true, animated: false)
-        stack.modalPresentationStyle = .formSheet
+        stack.modalPresentationStyle = .custom
+        stack.transitioningDelegate = PagePanelTransition.shared
         stack.preferredContentSize = Self.sheet
+        // Closed with × only (a tap beside it would drop the files).
         stack.isModalInPresentation = true
         return stack
     }
@@ -399,4 +403,9 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
         let report = failures.isEmpty ? nil : ("読み込めなかったものがあります", failures.joined(separator: "\n"))
         dismiss(animated: true) { self.finished(open, report) }
     }
+}
+
+/// The share sheet's stack: a panel of the sheet's size.
+final class SharePanelStack: UINavigationController, SizedPanel {
+    var panelSize: CGSize { ShareImportViewController.sheet }
 }
