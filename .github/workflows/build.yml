@@ -828,21 +828,63 @@ jobs:
           set -u
           DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
           APP=com.tappoi800.flownote
+          crash_report() {
+            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
+              echo "FlowNote is still running (stuck): main thread"
+              sample "$PID" 2 -mayDie -file /tmp/stuck.txt >/dev/null 2>&1 || true
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/stuck.txt | cut -c1-200 | head -120 || true
+            fi
+            for f in ~/Library/Logs/DiagnosticReports/FlowNote*.ips; do
+              [ -f "$f" ] || continue
+              cp "$f" shots/ || true
+              python3 - "$f" <<'PY' || true
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text[text.index("\n") + 1:])
+          print("CRASH:", body.get("exception"), "thread", body.get("faultingThread"))
+          t = body.get("threads", [])[body.get("faultingThread", 0)]
+          for f in t.get("frames", [])[:20]:
+              print("   ", body["usedImages"][f["imageIndex"]].get("name", "?"), f.get("symbol", "?"))
+          PY
+            done
+          }
           run_app() {
             token="$1-$RANDOM"; shift
             xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
             rm -f "$DATA/Documents/ci-status.txt"
             xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" >/dev/null
-            for i in $(seq 1 300); do
+            for i in $(seq 1 400); do
               if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
               sleep 1
             done
             echo "::warning::CI run '$*' did not finish"
+            crash_report
           }
-          # Frame drops (asked for at 120 Hz; frameMs says what the simulator gives).
+          # Frame drops (asked for at 120 Hz; frameMs says what the simulator gives), with the
+          # main thread sampled meanwhile: where the time goes.
           for mode in small large; do
+            ( sleep 4; PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); [ -n "$PID" ] && sample "$PID" 70 1 -mayDie -file "/tmp/share-sample-$mode.txt" >/dev/null 2>&1 ) &
+            SAMPLER=$!
             run_app "share-$mode" -FlowNoteShareTiming "$mode"
+            wait $SAMPLER || true
             cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
+            cp "/tmp/share-sample-$mode.txt" "shots/share-sample-$mode.txt" 2>/dev/null || true
+            python3 - "/tmp/share-sample-$mode.txt" "$mode" <<'PY' || true
+          import re, sys
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          start = next((i for i, l in enumerate(lines) if "com.apple.main-thread" in l), None)
+          if start is None: raise SystemExit
+          out = 0
+          for l in lines[start + 1:]:
+              if re.match(r"^\s*\d+ Thread_", l): break
+              m = re.match(r"^([\s+!:|]*)(\d+)\s+(.*)$", l)
+              if not m or int(m.group(2)) < 150: continue
+              depth = len(m.group(1)) // 2
+              if depth > 60: continue
+              print(f"SAMPLE {sys.argv[2]} {m.group(2):>6} {'.' * min(depth, 40)} {m.group(3)[:150]}")
+              out += 1
+              if out >= 140: break
+          PY
           done
           python3 - <<'PY'
           import json, os, statistics
@@ -857,57 +899,24 @@ jobs:
                   print(f"SHARE FRAMES {mode} {action}: dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
                         f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
           PY
-          # Windows: a file shared with one window, two windows, and FlowNote not running.
+          # Windows: a file shared with one window, two windows, and FlowNote not running (the UI
+          # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
           cp shots/1-launch.png "$DATA/tmp/ci-share.png"
           LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/tmp/ci-share.png")"
-          state() { cat "$DATA/Documents/ci-windows.txt" 2>/dev/null || echo "none"; }
-          RESULTS=""
-          share_case() {
-            name="$1"; before="$2"
-            xcrun simctl openurl "$UDID" "$LINK" || echo "::warning::openurl failed ($name)"
-            # iOS asks "Open in FlowNote?" for the link (as for any app's link from outside):
-            # Return chooses Open, its default button.
-            sleep 3
-            osascript -e 'tell application "Simulator" to activate' -e 'tell application "System Events" to key code 36' || echo "::warning::could not press Return ($name)"
-            sleep 10
-            after=$(state)
-            xcrun simctl io "$UDID" screenshot "shots/7-windows-$name.png" || true
-            echo "WINDOWS $name: before [$before] after [$after]"
-            RESULTS="$RESULTS$name|$before|$after"$'\n'
-          }
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          rm -f "$DATA/Documents/ci-windows.txt"
-          xcrun simctl launch "$UDID" $APP -FlowNoteWindowWatch YES >/dev/null; sleep 10
-          share_case one "$(state)"
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          rm -f "$DATA/Documents/ci-windows.txt"
-          xcrun simctl launch "$UDID" $APP -FlowNoteWindowWatch YES -FlowNoteCISecondWindow YES >/dev/null; sleep 14
-          share_case two "$(state)"
-          last=$(state)
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          rm -f "$DATA/Documents/ci-windows.txt"
-          sleep 2
-          share_case notRunning "$last"
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          printf '%s' "$RESULTS" | python3 -c '
-          import sys
-          def parse(s):
-              return dict(p.split("=", 1) for p in s.split() if "=" in p)
-          bad = False
-          for line in sys.stdin.read().splitlines():
-              name, before, after = line.split("|")
-              b, a = parse(before), parse(after)
-              grew = int(a.get("sessions", 99)) > int(b.get("sessions", 0)) or (name != "notRunning" and int(a.get("connected", 99)) > int(b.get("connected", 0)))
-              taken = a.get("received", "") != ""
-              where = name == "notRunning" or a.get("received") == b.get("lastActive")
-              verdict = "OK" if taken and not grew and where else "NG"
-              place = "the window used last" if where else "another window"
-              print("WINDOWS %s: windows %s -> %s, sessions %s -> %s, taken in %s -> %s" % (name, b.get("connected"), a.get("connected"), b.get("sessions"), a.get("sessions"), place, verdict))
-              bad |= grew or not taken or not where
-          if bad:
-              print("::error::Sharing a file made a new window (or did not reach the window used last)")
-              sys.exit(1)
-          '
+          set +e
+          TEST_RUNNER_FLOWNOTE_WINDOWS_FILE="$DATA/Documents/ci-windows.txt" TEST_RUNNER_FLOWNOTE_SHARE_LINK="$LINK" \
+            xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+            -only-testing:FlowNoteUITests/ShareWindowsUITests -resultBundlePath build/windows.xcresult > /tmp/windows.log 2>&1
+          STATUS=$?
+          set -e
+          grep -E "WINDOWS |error:|Test Case .*(passed|failed|skipped)" /tmp/windows.log | cut -c1-300
+          if [ "$STATUS" != 0 ]; then
+            tail -30 /tmp/windows.log
+            echo "::error::Sharing a file made a new window, did not reach FlowNote, or did not go to the window used last"
+            exit 1
+          fi
 
       - name: Upload screenshots
         if: ${{ always() }}
