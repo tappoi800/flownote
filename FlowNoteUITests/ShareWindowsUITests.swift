@@ -35,7 +35,6 @@ final class ShareWindowsUITests: XCTestCase {
     private func shareFromFiles() {
         let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let sharing = XCUIApplication(bundleIdentifier: "com.apple.ShareSheetUI")
         files.launch()
         sleep(4)
         shot("files-1-launched")
@@ -51,7 +50,7 @@ final class ShareWindowsUITests: XCTestCase {
         guard tap("Share", in: [files]) else { return shot("files-x-no-share") }
         sleep(3)
         shot("files-4-sheet")
-        if !tap("FlowNote", in: [files, sharing, springboard]) { shot("files-x-no-flownote") }
+        if !tap("FlowNote", in: [files, springboard]) { shot("files-x-no-flownote") }
         sleep(2)
         if springboard.buttons["Open"].exists { springboard.buttons["Open"].tap() }
         shot("files-5-after")
