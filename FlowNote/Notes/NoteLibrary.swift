@@ -309,28 +309,37 @@ final class NoteLibrary {
 
     // MARK: - Creating
 
-    /// A new note of A4 portrait pages of one template (blank paper by default).
+    /// A new note of A4 portrait pages of one template (blank paper by default). With `cover` (a
+    /// PDF template: a built-in colour or the user's own), page 1 is the cover and `pages` pages of
+    /// paper follow it.
     @discardableResult
-    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, in folder: String = "") throws -> URL {
+    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
+                     in folder: String = "") throws -> URL {
         let size = CGSize(width: 595, height: 842)
-        var def = template ?? TemplateLibrary.builtInPlain
-        def.id = UUID()
         var attachments: [(file: String, data: Data)] = []
         var entries: [NoteAttachment] = []
-        if let data = template?.pdfData {
-            let id = UUID()
-            let file = NoteFormat.attachmentFile(id)
-            attachments.append((file, data))
-            entries.append(NoteAttachment(id: id, file: file, sha256: NoteDocument.sha256(data)))
-            def.attachment = id
-            def.page = 0
+        /// The template as this note keeps it: a new id, and its PDF (if any) attached.
+        func adopted(_ given: NoteTemplate) -> NoteTemplate {
+            var def = given
+            def.id = UUID()
+            if let data = given.pdfData {
+                let id = UUID()
+                let file = NoteFormat.attachmentFile(id)
+                attachments.append((file, data))
+                entries.append(NoteAttachment(id: id, file: file, sha256: NoteDocument.sha256(data)))
+                def.attachment = id
+                def.page = 0
+            }
+            return def
+        }
+        let paper = adopted(template ?? TemplateLibrary.builtInPlain)
+        let first = cover.map(adopted)
+        func page(_ def: NoteTemplate) -> NotePage {
+            NotePage(id: UUID(), width: Double(size.width), height: Double(size.height), background: .template(def.id), ink: nil)
         }
         let toc = NoteTOC(id: UUID(), title: title, created: Date(), modified: Date(), unitWidth: Double(size.width),
-                          pages: (0..<max(pages, 1)).map { _ in
-                              NotePage(id: UUID(), width: Double(size.width), height: Double(size.height),
-                                       background: .template(def.id), ink: nil)
-                          },
-                          attachments: entries, templates: [def])
+                          pages: (first.map { [page($0)] } ?? []) + (0..<max(pages, 1)).map { _ in page(paper) },
+                          attachments: entries, templates: (first.map { [$0] } ?? []) + [paper])
         let url = uniqueURL(for: title, in: try existingDirectory(folder))
         try NoteFileStore.create(at: url, toc: toc, attachments: attachments)
         changed()
@@ -726,9 +735,9 @@ final class NoteLibrary {
         inBackground(work, done: done)
     }
 
-    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, in folder: String = "",
-                     done: @escaping (Result<URL, Error>) -> Void) {
-        changing({ try self.createBlank(title: title, pages: pages, template: template, in: folder) }, done: done)
+    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
+                     in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
+        changing({ try self.createBlank(title: title, pages: pages, template: template, cover: cover, in: folder) }, done: done)
     }
 
     func create(title: String, pdf data: Data, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {

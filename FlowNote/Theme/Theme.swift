@@ -455,6 +455,11 @@ enum ThemeIcons {
         add("folder-back", "フォルダの中：戻る", "chevron.backward", 17, .semibold)
         add("item-move", "ホームの吹き出し：移動", "arrow.right.square", 17)
         add("item-export", "ホームの吹き出し：書き出す", "square.and.arrow.up", 17)
+        // ＋新規's bubble: the four blocks (a theme's icon is drawn in the box `NewItemBubble` gives it).
+        add("new-note", "＋新規：ノート", "book.closed", 22)
+        add("new-folder", "＋新規：フォルダ", "folder", 22)
+        add("new-import", "＋新規：読み込む", "square.and.arrow.down", 22)
+        add("new-image", "＋新規：イメージ", "photo", 22)
         return p
     }()
 

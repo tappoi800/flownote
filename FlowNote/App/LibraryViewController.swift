@@ -1,3 +1,4 @@
+import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -13,9 +14,9 @@ protocol LibraryViewControllerDelegate: AnyObject {
 
 /// The home screen (Goodnotes' look): the sidebar with 書類 and よく使う項目 — in a narrow window
 /// a floating bar at the bottom instead — and the chosen page's list of notes, each page in its
-/// own navigation stack (settings open in it). ＋新規 holds new notes and every way of bringing
-/// notes in; the trash and templates are in settings.
-final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
+/// own navigation stack (settings open in it). ＋新規 makes notes and folders and brings files and
+/// pictures in; the trash, templates and covers are in settings.
+final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
     weak var delegate: LibraryViewControllerDelegate?
     private(set) var page: HomePage = .documents
     private var lists: [HomePage: DocumentListViewController] = [:]
@@ -76,6 +77,26 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         super.viewDidAppear(animated)
         showImportResultsIfDone()
         ciOpenFolderIfAsked()
+        ciNewIfAsked()
+    }
+
+    /// CI screenshots: `-FlowNoteHomeNew bubble` opens ＋新規's bubble on the documents page;
+    /// `note` and `folder` its new-note and new-folder screens.
+    private var ciNewPending = UserDefaults.standard.string(forKey: "FlowNoteHomeNew")
+
+    private func ciNewIfAsked() {
+        guard let kind = ciNewPending else { return }
+        ciNewPending = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            switch kind {
+            case "note": self.new(.note, in: "")
+            case "folder": self.new(.folder, in: "")
+            default:
+                guard let button = self.lists[.documents]?.newButton else { return }
+                self.showNewMenu(in: "", from: button)
+            }
+        }
     }
 
     /// CI screenshots: `-FlowNoteHomeFolder 化学` opens that folder from the documents page (made
@@ -173,63 +194,26 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
 
     // MARK: ＋新規 (new notes and bringing notes in)
 
-    /// ＋新規 in a folder ("" the top): what is made or brought in goes there.
-    func newMenu(in folder: String) -> UIMenu {
-        let newFolder = UIAction(title: "フォルダを作成", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
-            self?.createFolder(in: folder)
-        }
-        let templates = UIMenu(title: "新規ノート", image: UIImage(systemName: "doc.badge.plus"), children: [
-            UIDeferredMenuElement.uncached { completion in
-                completion(TemplateLibrary.shared.items.map { item in
-                    UIAction(title: item.name) { [weak self] _ in self?.create(template: item, in: folder) }
-                })
-            },
-        ])
-        let bringIn = UIMenu(options: .displayInline, children: [
-            UIAction(title: "PDFを取り込む", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in self?.pickPDF(into: folder) },
-            UIAction(title: "Goodnotesから取り込む（ノート・フォルダのzip）", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.pickGoodnotes(into: folder)
-            },
-            UIAction(title: "FlowNoteを読み込む（ノート・フォルダのzip）", image: UIImage(systemName: "tray.and.arrow.down")) { [weak self] _ in
-                self?.pickNotes(into: folder)
-            },
-        ])
-        let developer = UIMenu(title: "開発用", image: UIImage(systemName: "hammer"), children: [
-            UIAction(title: "テストPDFから") { [weak self] _ in self?.createFromTestPDF() },
-            UIAction(title: "PencilKit版") { [weak self] _ in self?.showPencilKit() },
-        ])
-        return UIMenu(children: [UIMenu(options: .displayInline, children: [newFolder, templates]), bringIn, developer])
+    /// ＋新規 in a folder ("" the top): its bubble (ノート, フォルダ, 読み込む, イメージ) out of
+    /// `button`; what is made or brought in goes there.
+    func showNewMenu(in folder: String, from button: UIView) {
+        NewItemBubble.show(from: button, by: self) { [weak self] kind in self?.new(kind, in: folder) }
     }
 
-    /// A name, then the folder ("フォルダ 2" when the name is taken there). Empty names are not taken.
-    private func createFolder(in parent: String) {
-        let alert = UIAlertController(title: "フォルダを作成", message: nil, preferredStyle: .alert)
-        let create = UIAlertAction(title: "作成", style: .default) { [weak self, weak alert] _ in
-            let name = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return }
-            NoteLibrary.shared.createFolder(named: name, in: parent) { result in
+    func new(_ kind: NewItemKind, in folder: String) {
+        switch kind {
+        case .note:
+            present(NewNoteViewController(folder: folder) { [weak self] in self?.created($0) }, animated: true)
+        case .folder:
+            present(NewFolderViewController(folder: folder) { [weak self] result in
                 guard let self else { return }
                 if case .failure(let error) = result { return self.alert("作成できませんでした", error.localizedDescription) }
                 self.reload()
-            }
-        }
-        alert.addTextField { field in
-            field.text = "フォルダ"
-            field.clearButtonMode = .whileEditing
-            field.accessibilityIdentifier = "newFolder.name"
-            field.addAction(UIAction { [weak create, weak field] _ in
-                create?.isEnabled = !(field?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }, for: .editingChanged)
-        }
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(create)
-        alert.preferredAction = create
-        present(alert, animated: true)
-    }
-
-    private func create(template item: TemplateLibrary.Item, in folder: String) {
-        NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item), in: folder) { [weak self] result in
-            self?.created(result)
+            }, animated: true)
+        case .importFiles:
+            pickFiles(into: folder)
+        case .image:
+            pickImages(into: folder)
         }
     }
 
@@ -243,82 +227,93 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         }
     }
 
-    private func createFromTestPDF() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let pdf = NoteLibrary.bundledPDF else { return }
-            DispatchQueue.main.async {
-                NoteLibrary.shared.create(title: "テストPDF", pdf: pdf) { [weak self] in self?.created($0) }
-            }
-        }
-    }
-
     /// Where picked files go ("" the top).
     private var pickFolder = ""
-
-    private func pickPDF(into folder: String) {
-        pickFolder = folder
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
-        picker.delegate = self
-        present(picker, animated: true)
-    }
 
     /// The `.flownotez` file type (declared by the app).
     static let archiveType = UTType(NoteFormat.archiveTypeIdentifier)
         ?? UTType(filenameExtension: NoteFormat.archiveExtension) ?? .data
 
-    private func pickNotes(into folder: String) {
+    /// 読み込む: PDFs, FlowNote notes, Goodnotes notes and zips of folders, several at once.
+    private func pickFiles(into folder: String) {
         pickFolder = folder
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType, .zip], asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.delegate = self
-        present(picker, animated: true)
-    }
-
-    /// Goodnotes notes, or Goodnotes' folder zips (several at once): copied in by the picker,
-    /// then imported in the background.
-    private func pickGoodnotes(into folder: String) {
-        pickFolder = folder
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType, .zip], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: FileImportBatch.types, asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
         present(picker, animated: true)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        FileImportBatch.shared.run(urls, into: pickFolder)
+    }
+
+    /// イメージ: pictures from the photo library, numbered in the order chosen; they become the
+    /// pages of one new note (each page the picture's shape), which then opens.
+    private func pickImages(into folder: String) {
+        pickFolder = folder
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 0
+        config.selection = .ordered
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard !results.isEmpty else { return }
         let folder = pickFolder
-        let goodnotes = urls.filter { $0.pathExtension.lowercased() == "goodnotes" }
-        GoodnotesImporter.shared.importFiles(goodnotes, into: folder)
-        FolderZipImporter.shared.importZips(urls.filter { $0.pathExtension.lowercased() == "zip" }, into: folder)
-        let notes = urls.filter { $0.pathExtension.lowercased() == NoteFormat.archiveExtension }
-        importNotes(notes, into: folder, failures: [])
-        for url in urls where url.pathExtension.lowercased() == "pdf" { delegate?.library(self, importPDFAsNewNote: url, in: folder) }
-    }
-
-    /// FlowNote notes (`.flownotez`, several at once): each becomes a new note in the library
-    /// (named as the note inside, a number after it when the name is taken), one after another.
-    private func importNotes(_ urls: [URL], into folder: String, failures: [String]) {
-        guard let url = urls.first else {
-            if !failures.isEmpty { alert("読み込めませんでした", failures.joined(separator: "\n")) }
-            return
-        }
-        NoteLibrary.shared.importFile(url, in: folder) { [weak self] result in
-            var failures = failures
-            if case .failure(let error) = result {
-                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+        showWorking(true)
+        var images = [UIImage?](repeating: nil, count: results.count)
+        let group = DispatchGroup()
+        for (i, result) in results.enumerated() where result.itemProvider.canLoadObject(ofClass: UIImage.self) {
+            group.enter()
+            result.itemProvider.loadObject(ofClass: UIImage.self) { object, _ in
+                DispatchQueue.main.async {
+                    images[i] = object as? UIImage
+                    group.leave()
+                }
             }
-            self?.reload()
-            self?.importNotes(Array(urls.dropFirst()), into: folder, failures: failures)
+        }
+        group.notify(queue: .main) { [weak self] in
+            let chosen = images.compactMap { $0 }
+            guard !chosen.isEmpty else {
+                self?.showWorking(false)
+                self?.alert("作成できませんでした", "写真を読めませんでした")
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = ImagePages.pdf(chosen, width: Self.imagePageWidth)
+                DispatchQueue.main.async {
+                    NoteLibrary.shared.create(title: Self.imageNoteTitle, pdf: data, in: folder) { [weak self] result in
+                        self?.showWorking(false)
+                        self?.created(result)
+                    }
+                }
+            }
         }
     }
 
-    private func showPencilKit() {
-        let vc = PencilKitNoteViewController()
-        let nav = UINavigationController(rootViewController: vc)
-        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in
-            nav?.dismiss(animated: true)
-        })
-        nav.modalPresentationStyle = .fullScreen
-        present(nav, animated: true)
+    /// A note made from pictures: its pages are A4's width, each as high as its picture's shape.
+    static let imagePageWidth: CGFloat = 595
+    static let imageNoteTitle = "イメージ"
+
+    /// A spinner over the home screen while pictures are being made into a note.
+    private func showWorking(_ on: Bool) {
+        let tag = 0x1A6E
+        if on {
+            guard view.viewWithTag(tag) == nil else { return }
+            let spinner = UIActivityIndicatorView(style: .large)
+            spinner.tag = tag
+            spinner.color = .gray
+            spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            spinner.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+            view.addSubview(spinner)
+            spinner.startAnimating()
+        } else {
+            view.viewWithTag(tag)?.removeFromSuperview()
+        }
     }
 
     // MARK: Import progress and results
@@ -327,6 +322,11 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     /// the library is on screen (not over a note being written in); otherwise when it comes back.
     private func showImportResultsIfDone() {
         guard FolderZipImporter.shared.state == nil, isViewLoaded, view.window != nil, presentedViewController == nil else { return }
+        if FileImportBatch.shared.state == nil, let batch = FileImportBatch.shared.takeOutcome() {
+            reload()
+            let title = batch.imported == batch.total ? "読み込みました" : "読み込めなかったものがあります"
+            return alert(title, FileImportBatch.describe(batch))
+        }
         let zips = FolderZipImporter.shared.takeOutcomes()
         if !zips.isEmpty {
             reload()
@@ -351,7 +351,10 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     /// Notes coming in from Goodnotes, or moving to iCloud Drive: a line over the title.
     private func showStorageState() {
         let prompt: String?
-        if let state = FolderZipImporter.shared.state {
+        if let state = FileImportBatch.shared.state {
+            let part = state.part.map { "（\($0.done)/\($0.all)）" } ?? ""
+            prompt = "読み込み中：\(state.index)/\(state.count)「\(state.file)」\(part)"
+        } else if let state = FolderZipImporter.shared.state {
             let notes = state.notes > 0 ? "\(state.note)/\(state.notes)冊" : "準備中"
             prompt = "フォルダのzipを読み込み中：「\(state.file)」\(notes)"
         } else if let state = GoodnotesImporter.shared.state {
