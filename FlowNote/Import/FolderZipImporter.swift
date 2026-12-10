@@ -124,7 +124,7 @@ final class FolderZipImporter {
         let device = library.policy.device
         for (index, note) in plan.notes.enumerated() {
             let directory = note.folder.isEmpty ? staging : staging.appendingPathComponent(note.folder, isDirectory: true)
-            let title = NoteLibrary.freeName(note.name, in: directory)
+            let title = NoteLibrary.freeName(note.name, in: directory, folder: false)
             let package = directory.appendingPathComponent("\(title).\(NoteFormat.fileExtension)", isDirectory: true)
             do {
                 try autoreleasepool {

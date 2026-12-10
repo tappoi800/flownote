@@ -130,8 +130,8 @@ final class FolderTests: XCTestCase {
         try library.createFolder(named: "空", in: "化学/有機")
         let inner = try note("1.合成", in: "化学/有機")
         XCTAssertEqual(NoteLibrary.key(inner.deletingLastPathComponent()), NoteLibrary.key(root.appendingPathComponent("化学/有機")))
-        // A note's name is taken by a folder too (they would look the same).
-        XCTAssertEqual(try note("化学").lastPathComponent, "化学 3.flownote")
+        // Notes and folders are kept apart: a note 「化学」 beside the folders 「化学」.
+        XCTAssertEqual(try note("化学").lastPathComponent, "化学.flownote")
         XCTAssertEqual(try library.createFolder(named: "  ").lastPathComponent, "フォルダ")
         XCTAssertEqual(try library.createFolder(named: ".x.flownote").lastPathComponent, "x")
 
@@ -139,12 +139,70 @@ final class FolderTests: XCTestCase {
         XCTAssertEqual(Set(folders.map(\.path)), ["化学", "化学 2", "化学/有機", "化学/有機/空", "フォルダ", "x"])
         XCTAssertEqual(folders.first { $0.path == "化学/有機/空" }?.parent, "化学/有機")
         XCTAssertEqual(entries.first { $0.title == "1.合成" }?.folder, "化学/有機")
-        XCTAssertEqual(entries.first { $0.title == "化学 3" }?.folder, "")
+        XCTAssertEqual(entries.first { $0.title == "化学" }?.folder, "")
         // Copies stay beside the note.
         let copy = try library.duplicate(inner)
         XCTAssertEqual(copy.lastPathComponent, "1.合成 2.flownote")
         XCTAssertEqual(NoteLibrary.key(copy.deletingLastPathComponent()), NoteLibrary.key(inner.deletingLastPathComponent()))
         XCTAssertThrowsError(try library.createBlank(title: "x", in: "ない"))
+    }
+
+    /// A number follows a name only when a note meets a note (or a folder a folder) of that name:
+    /// made, renamed, copied, read in, moved (dragged), put back from the trash, or brought in
+    /// from a zip.
+    func testFoldersAndNotesKeepTheirNamesApart() throws {
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 140)).pdfData { $0.beginPage() }
+        // Made.
+        try note("化学")
+        XCTAssertEqual(try library.createFolder(named: "化学").lastPathComponent, "化学")
+        XCTAssertEqual(try note("化学").lastPathComponent, "化学 2.flownote")
+        XCTAssertEqual(try library.createFolder(named: "化学").lastPathComponent, "化学 2")
+        // Read in (a PDF made a note).
+        try library.createFolder(named: "物理")
+        XCTAssertEqual(try library.create(title: "物理", pdf: pdf).lastPathComponent, "物理.flownote")
+        XCTAssertEqual(try library.create(title: "物理", pdf: pdf).lastPathComponent, "物理 2.flownote")
+        // Renamed.
+        let folder = try library.createFolder(named: "仮")
+        XCTAssertEqual(try library.renameFolder(folder, to: "物理 2").lastPathComponent, "物理 2")
+        XCTAssertEqual(try library.renameFolder(root.appendingPathComponent("物理 2"), to: "化学").lastPathComponent, "化学 3")
+        let draft = try note("下書き")
+        XCTAssertEqual(try library.rename(draft, to: "化学 3").lastPathComponent, "化学 3.flownote")
+        // Copied (a folder of the copy's name does not take it).
+        try library.createFolder(named: "生物 2")
+        let biology = try note("生物")
+        XCTAssertEqual(try library.duplicate(biology).lastPathComponent, "生物 2.flownote")
+        // Moved (also what a drag does): into a folder holding a folder of the note's name.
+        try library.createFolder(named: "棚")
+        try library.createFolder(named: "生物", in: "棚")
+        XCTAssertEqual(try library.move(biology, into: "棚").lastPathComponent, "生物.flownote")
+        let shelfFolder = try library.createFolder(named: "地学")
+        try note("地学", in: "棚")
+        XCTAssertEqual(try library.move(shelfFolder, into: "棚").lastPathComponent, "地学")
+        try library.createFolder(named: "地学")
+        XCTAssertEqual(try library.move(root.appendingPathComponent("地学"), into: "棚").lastPathComponent, "地学 2")
+        // Back from the trash: a note beside a folder of its name, a folder beside a note.
+        let lost = try note("数学")
+        try library.delete(lost)
+        try library.createFolder(named: "数学")
+        XCTAssertEqual(try library.restore(library.trashed()[0]).lastPathComponent, "数学.flownote")
+        let lostFolder = try library.createFolder(named: "英語")
+        try library.deleteFolder(lostFolder)
+        try note("英語")
+        XCTAssertEqual(try library.restore(library.trashed()[0]).lastPathComponent, "英語")
+        // Brought in from a zip (built in a staging folder, then moved in).
+        let staging = try library.makeStaging()
+        try FileManager.default.createDirectory(at: staging.appendingPathComponent("数学"), withIntermediateDirectories: true)
+        let other = NoteLibrary(root: staging)
+        _ = try other.createBlank(title: "英語", pages: 1)
+        NoteDocument.saveQueue.sync {}
+        let adopted = try library.adoptStaged(staging, into: "").map(\.lastPathComponent)
+        XCTAssertEqual(Set(adopted), ["数学 2", "英語 2.flownote"])
+
+        let (entries, folders) = NoteLibrary.scan(root: root, open: [:], thumbnails: false)
+        XCTAssertEqual(Set(folders.map(\.path)), ["化学", "化学 2", "化学 3", "物理", "生物 2", "棚", "棚/生物", "棚/地学", "棚/地学 2",
+                                                 "数学", "数学 2", "英語"])
+        XCTAssertEqual(Set(entries.map { $0.folder.isEmpty ? $0.title : "\($0.folder)/\($0.title)" }),
+                       ["化学", "化学 2", "化学 3", "物理", "物理 2", "生物 2", "棚/生物", "棚/地学", "数学", "英語", "英語 2"])
     }
 
     func testRenamingAndMovingAFolderTakesItsOpenNotesAlong() throws {
