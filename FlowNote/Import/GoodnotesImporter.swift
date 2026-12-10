@@ -39,7 +39,7 @@ final class GoodnotesImporter {
     }
     /// Every outcome since the app started (the library takes `outcomes` to show them; CI reads this).
     private(set) var history: [Outcome] = []
-    private var waiting: [URL] = []
+    private var waiting: [(url: URL, folder: String)] = []
     private var total = 0
     private var done = 0
     private let queue = DispatchQueue(label: "flownote.goodnotes-import", qos: .utility)
@@ -50,8 +50,9 @@ final class GoodnotesImporter {
         self.library = library
     }
 
-    /// Main thread. Files picked in the app or opened from the Files app / share sheet.
-    func importFiles(_ urls: [URL]) {
+    /// Main thread. Files picked in the app (into the folder shown, "" the top) or opened from
+    /// the Files app / share sheet.
+    func importFiles(_ urls: [URL], into folder: String = "") {
         guard !urls.isEmpty else { return }
         guard !library.policy.readOnly else {
             outcomes += urls.map { .failed($0.lastPathComponent, "この端末では見るだけです") }
@@ -61,7 +62,7 @@ final class GoodnotesImporter {
             total = 0
             done = 0
         }
-        waiting += urls
+        waiting += urls.map { ($0, folder) }
         total += urls.count
         if state == nil { next() }
     }
@@ -76,7 +77,7 @@ final class GoodnotesImporter {
             state = nil
             return changed()
         }
-        let url = waiting.removeFirst()
+        let (url, target) = waiting.removeFirst()
         done += 1
         let name = url.deletingPathExtension().lastPathComponent
         state = State(file: name, fileIndex: done, fileCount: total, page: 0, pages: 0)
@@ -102,7 +103,7 @@ final class GoodnotesImporter {
             DispatchQueue.main.async {
                 switch result {
                 case .success(let (folder, report)):
-                    self.library.adopt(folder, title: name) { adopted in
+                    self.library.adopt(folder, title: name, in: target) { adopted in
                         try? FileManager.default.removeItem(at: folder.deletingLastPathComponent())
                         switch adopted {
                         case .success(let url): self.outcomes.append(.imported(url, report))
@@ -147,7 +148,7 @@ final class GoodnotesImporter {
 extension NoteLibrary {
     /// Moves a note package built elsewhere (an import) into the library under `title`, in one
     /// step, without the main thread waiting.
-    func adopt(_ package: URL, title: String, done: @escaping (Result<URL, Error>) -> Void) {
-        adoptImported(package, title: title, done: done)
+    func adopt(_ package: URL, title: String, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
+        adoptImported(package, title: title, in: folder, done: done)
     }
 }

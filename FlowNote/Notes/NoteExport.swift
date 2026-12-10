@@ -242,7 +242,8 @@ enum NoteExport {
 /// A small zip writer / reader (no external code): deflate via Apple's Compression framework,
 /// CRC-32 checked on reading, entry paths checked so nothing is written outside the target.
 enum Zip {
-    static func write(_ entries: [(path: String, data: Data)]) -> Data {
+    /// `compress: false` stores every file as it is (as Goodnotes' folder zips do).
+    static func write(_ entries: [(path: String, data: Data)], compress: Bool = true) -> Data {
         var out = Data()
         var central = Data()
         for entry in entries {
@@ -250,7 +251,7 @@ enum Zip {
             let crc = crc32(entry.data)
             var method: UInt16 = 0
             var body = entry.data
-            if let deflated = deflate(entry.data), deflated.count < entry.data.count {
+            if compress, let deflated = deflate(entry.data), deflated.count < entry.data.count {
                 method = 8
                 body = deflated
             }
@@ -346,6 +347,83 @@ enum Zip {
             found.append((name, content))
         }
         return found
+    }
+
+    /// One file (or directory, its name ending in "/") in a zip, not unpacked.
+    struct Item {
+        let name: String
+        let method: Int
+        let crc: UInt32
+        let compressed: Int
+        let size: Int
+        /// Where its local header starts.
+        let local: Int
+        var isDirectory: Bool { name.hasSuffix("/") }
+    }
+
+    /// The zip's table of contents, nothing unpacked: a big zip (read mapped) is then read one
+    /// file at a time (`content`). Names are as written (UTF-8); no absolute paths or "..".
+    static func index(_ data: Data) throws -> [Item] {
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [Item] in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let n = bytes.count
+            let broken = NoteFileError.io("壊れたzipです")
+            func u16(_ at: Int) throws -> Int {
+                guard at >= 0, at + 2 <= n else { throw broken }
+                return Int(bytes[at]) | Int(bytes[at + 1]) << 8
+            }
+            func u32(_ at: Int) throws -> Int {
+                guard at >= 0, at + 4 <= n else { throw broken }
+                return Int(bytes[at]) | Int(bytes[at + 1]) << 8 | Int(bytes[at + 2]) << 16 | Int(bytes[at + 3]) << 24
+            }
+            var end = -1
+            var i = n - 22
+            while i >= max(0, n - 22 - 65_535) {
+                if try u32(i) == 0x0605_4b50 { end = i; break }
+                i -= 1
+            }
+            guard end >= 0 else { throw NoteFileError.io("zipではありません") }
+            let count = try u16(end + 10)
+            var at = try u32(end + 16)
+            guard count != 0xffff, at != 0xffff_ffff else { throw NoteFileError.io("大きすぎるzip（Zip64）には対応していません") }
+            var items: [Item] = []
+            for _ in 0..<count {
+                guard try u32(at) == 0x0201_4b50 else { throw broken }
+                let nameLength = try u16(at + 28), extraLength = try u16(at + 30), commentLength = try u16(at + 32)
+                guard at + 46 + nameLength <= n else { throw broken }
+                let name = String(decoding: UnsafeBufferPointer(rebasing: bytes[(at + 46)..<(at + 46 + nameLength)]), as: UTF8.self)
+                let parts = name.split(separator: "/")
+                guard !name.hasPrefix("/"), !parts.contains("..") else { throw NoteFileError.io("不正なパスです: \(name)") }
+                items.append(Item(name: name, method: try u16(at + 10), crc: UInt32(try u32(at + 16)), compressed: try u32(at + 20),
+                                  size: try u32(at + 24), local: try u32(at + 42)))
+                at += 46 + nameLength + extraLength + commentLength
+            }
+            return items
+        }
+    }
+
+    /// One file of the zip, unpacked and checked.
+    static func content(_ item: Item, in data: Data) throws -> Data {
+        let start = try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            func u16(_ at: Int) throws -> Int {
+                guard at >= 0, at + 2 <= bytes.count else { throw NoteFileError.io("壊れたzipです") }
+                return Int(bytes[at]) | Int(bytes[at + 1]) << 8
+            }
+            guard item.local + 30 <= bytes.count, bytes[item.local] == 0x50, bytes[item.local + 1] == 0x4b,
+                  bytes[item.local + 2] == 3, bytes[item.local + 3] == 4 else { throw NoteFileError.io("壊れたzipです") }
+            return try item.local + 30 + u16(item.local + 26) + u16(item.local + 28)
+        }
+        guard start + item.compressed <= data.count else { throw NoteFileError.io("壊れたzipです") }
+        let body = data.subdata(in: (data.startIndex + start)..<(data.startIndex + start + item.compressed))
+        let content: Data
+        switch item.method {
+        case 0: content = body
+        case 8: content = try inflate(body, size: item.size)
+        default: throw NoteFileError.io("対応していない圧縮方式です")
+        }
+        guard crc32(content) == item.crc else { throw NoteFileError.io("zipの中身が壊れています: \(item.name)") }
+        return content
     }
 
     // MARK: - Helpers
