@@ -19,6 +19,9 @@ protocol SubBarFitting: UIView {
 final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDelegate,
     UIColorPickerViewControllerDelegate, UIEditMenuInteractionDelegate {
 
+    /// The chevron on the pen type button.
+    static var penChevronColor: UIColor { ThemeColor.color("pen.chevron", ThemeColor.hex(0x7A6A5E)) }
+
     /// Positions (points from the bar's left), measured on Goodnotes: the pen type button 45.5
     /// wide, the options circle's centre 67.75, the line at 94, the widths' and colours'
     /// centres 44 apart, the first width 26.25 after the line.
@@ -99,7 +102,7 @@ final class PenBarView: UIView, SubBarFitting, UIPopoverPresentationControllerDe
         penType.addSubview(penChevron)
         buildPenIcon()
         NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
-        penChevron.tintColor = UIColor(red: 103 / 255, green: 124 / 255, blue: 130 / 255, alpha: 1)
+        penChevron.tintColor = Self.penChevronColor
         penType.addAction(UIAction { [weak self] _ in self?.openPlaceholder("ペンの種類（準備中）", from: self?.penType) }, for: .touchUpInside)
 
         options.setImage(ChromeStyle.barChevron, for: .normal)
@@ -1083,6 +1086,8 @@ final class StrokeSettingsViewController: ScrollingPopoverController {
 
 /// A line style's card: a blue preview of the line and its name; selected, a white card.
 final class StyleCard: UIControl {
+    /// The line drawn in the card to show its style.
+    static var previewColor: UIColor { ThemeColor.color("pen.preview", ThemeColor.hex(0xD9771E)) }
     private let preview = CAShapeLayer()
     private let label = UILabel()
     override var isSelected: Bool { didSet { backgroundColor = isSelected ? .white : .clear } }
@@ -1096,7 +1101,7 @@ final class StyleCard: UIControl {
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
         addSubview(label)
-        preview.strokeColor = UIColor(red: 0, green: 122 / 255, blue: 1, alpha: 1).cgColor
+        preview.strokeColor = Self.previewColor.cgColor
         preview.lineWidth = 1.5
         // Within 16.5: three dashes, or five dots.
         switch style {

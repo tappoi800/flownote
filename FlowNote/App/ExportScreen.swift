@@ -31,15 +31,19 @@ final class ExportFormatBlock: UIControl {
     }
 
     static let size = CGSize(width: 157, height: 90)
-    static let looks: [ExportRequest.Format: Look] = [
-        .pdf: Look(title: "PDF", icon: "export-pdf", color: UIColor(red: 214 / 255, green: 65 / 255, blue: 42 / 255, alpha: 1),
-                   fill: UIColor(red: 240 / 255, green: 218 / 255, blue: 214 / 255, alpha: 1)),
-        .image: Look(title: "イメージ", icon: "export-image", color: UIColor(red: 0, green: 128 / 255, blue: 137 / 255, alpha: 1),
-                     fill: UIColor(red: 208 / 255, green: 229 / 255, blue: 230 / 255, alpha: 1)),
-        .flownote: Look(title: "FlowNote", icon: "export-flownote",
-                        color: UIColor(red: 52 / 255, green: 98 / 255, blue: 162 / 255, alpha: 1),
-                        fill: UIColor(red: 216 / 255, green: 223 / 255, blue: 232 / 255, alpha: 1)),
-    ]
+    static var looks: [ExportRequest.Format: Look] {
+        [
+            .pdf: Look(title: "PDF", icon: "export-pdf",
+                       color: ThemeColor.color("export.pdf", ThemeColor.hex(0xB23A2E)),
+                       fill: ThemeColor.color("export.pdfFill", ThemeColor.hex(0xF2DCD8))),
+            .image: Look(title: "イメージ", icon: "export-image",
+                         color: ThemeColor.color("export.image", ThemeColor.hex(0x5E7A3A)),
+                         fill: ThemeColor.color("export.imageFill", ThemeColor.hex(0xE2EAD6))),
+            .flownote: Look(title: "FlowNote", icon: "export-flownote",
+                            color: ThemeColor.color("export.flownote", ThemeColor.hex(0x6B4A36)),
+                            fill: ThemeColor.color("export.flownoteFill", ThemeColor.hex(0xE8DDD3))),
+        ]
+    }
 
     let format: ExportRequest.Format
     private let look: Look
@@ -104,7 +108,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     static let rowHeight: CGFloat = 44
     static let optionsGap: CGFloat = 50
     static let bottom: CGFloat = 26.5
-    static let grey = UIColor(red: 133 / 255, green: 134 / 255, blue: 136 / 255, alpha: 1)
+    static var grey: UIColor { ThemeColor.color("panel.grey", ThemeColor.hex(0x8C8279)) }
 
     /// What is exported: an open note (all or some pages), a whole note from the home screen, or
     /// folders and several items from it (one zip: `FolderArchive`).

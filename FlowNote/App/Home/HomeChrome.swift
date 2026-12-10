@@ -57,7 +57,7 @@ final class HomeSidebar: UIView {
             row.pill.backgroundColor = chosen ? HomeColors.sidebarSelected : .clear
             row.icon.image = chosen ? (HomeIcon.original("\(row.page.icon)-selected") ?? HomeIcon.image(row.page.icon))
                 : HomeIcon.image(row.page.icon)
-            row.icon.tintColor = chosen ? .systemBlue : HomeColors.label
+            row.icon.tintColor = chosen ? HomeColors.sidebarSelectedIcon : HomeColors.label
             row.label.textColor = HomeColors.label
             row.button.accessibilityTraits = chosen ? [.button, .selected] : .button
         }
@@ -136,7 +136,7 @@ final class HomeBottomBar: UIView {
             let chosen = item.page == selected
             item.icon.image = chosen ? (HomeIcon.original("\(item.page.icon)-selected") ?? HomeIcon.image(item.page.icon))
                 : HomeIcon.image(item.page.icon)
-            item.icon.tintColor = chosen ? .systemBlue : HomeColors.label
+            item.icon.tintColor = chosen ? HomeColors.tabBarSelectedIcon : HomeColors.label
             item.label.textColor = HomeColors.label
             item.button.accessibilityTraits = chosen ? [.button, .selected] : .button
         }

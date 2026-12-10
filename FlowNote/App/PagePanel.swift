@@ -5,17 +5,17 @@ enum PagePanelStyle {
     /// The panel: about 580 × 660, its corners rounded; nearly the whole window when it is small.
     static let size = CGSize(width: 580, height: 660)
     static let cornerRadius: CGFloat = 30
-    static let background = UIColor(white: 245 / 255, alpha: 1)
+    static var background: UIColor { ThemeColor.color("panel.background", ThemeColor.hex(0xF3EEE8)) }
     /// The header: buttons centred 37.5 from the sides, everything centred 38 from the top.
     static let headerHeight: CGFloat = 76
     static let headerSide: CGFloat = 37.5
-    /// Blue of the selection toolbar's buttons, and of the current page's frame.
-    static let toolBlue = UIColor(red: 17 / 255, green: 123 / 255, blue: 197 / 255, alpha: 1)
-    static let frameBlue = UIColor(red: 2 / 255, green: 134 / 255, blue: 252 / 255, alpha: 1)
-    static let disabled = UIColor(white: 156 / 255, alpha: 1)
-    static let trashRed = UIColor(red: 214 / 255, green: 65 / 255, blue: 42 / 255, alpha: 1)
-    static let separator = UIColor(red: 210 / 255, green: 210 / 255, blue: 208 / 255, alpha: 1)
-    static let number = UIColor(white: 65 / 255, alpha: 1)
+    /// The selection toolbar's buttons, and the current page's frame.
+    static var toolBlue: UIColor { ThemeColor.color("panel.toolBlue", ThemeColor.hex(0xC2611A)) }
+    static var frameBlue: UIColor { ThemeColor.color("panel.frameBlue", ThemeColor.hex(0xE07B1F)) }
+    static var disabled: UIColor { ThemeColor.color("panel.disabled", ThemeColor.hex(0xA39689)) }
+    static var trashRed: UIColor { ThemeColor.color("panel.trashRed", ThemeColor.hex(0xB23A2E)) }
+    static var separator: UIColor { ThemeColor.color("panel.separator", ThemeColor.hex(0xD6CCC2)) }
+    static var number: UIColor { ThemeColor.color("panel.number", ThemeColor.hex(0x4F4640)) }
     /// The grid, as Goodnotes in a 580 wide panel: every page fitted in a 157 × 171 box (a
     /// slide fills its width, a portrait page its height), 37 between boxes, 17.5 at the sides,
     /// a row every 264. A narrower panel scales all of it (the pictures keep the same share of
@@ -329,12 +329,15 @@ final class ConfirmDialog: UIViewController {
 
 // MARK: - Selection circles
 
-/// The circle under a page in selection mode (Goodnotes' look, measured): not chosen, a grey
-/// ring (2 wide, 32 across) over frosted glass that lets the page show through faintly; chosen,
-/// a blue disc (28 across) in a light blue ring with a white check.
+/// The circle under a page in selection mode: not chosen, a pale ring (2 wide, 32 across) over
+/// frosted glass that lets the page show through faintly; chosen, a filled disc (28 across) in a
+/// faint ring of the same colour with a white check.
 final class PageCheckCircle: UIView {
     static let size: CGFloat = 32
-    static let blue = UIColor(red: 0, green: 114 / 255, blue: 206 / 255, alpha: 1)
+    /// The chosen disc; the glass's tint and the ring when not chosen.
+    static var blue: UIColor { ThemeColor.color("check.fill", ThemeColor.hex(0xE07B1F)) }
+    static var glassTint: UIColor { ThemeColor.color("check.glass", ThemeColor.hex(0xF4EFE8, alpha: 0.55)) }
+    static var ringColor: UIColor { ThemeColor.color("check.ring", ThemeColor.hex(0xCFC3B8)) }
     private let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialLight))
     private let tint = UIView()
     private let ring = CAShapeLayer()
@@ -350,7 +353,7 @@ final class PageCheckCircle: UIView {
         glass.layer.cornerRadius = 14
         glass.clipsToBounds = true
         tint.frame = glass.bounds
-        tint.backgroundColor = UIColor(white: 244 / 255, alpha: 0.55)
+        tint.backgroundColor = Self.glassTint
         glass.contentView.addSubview(tint)
         addSubview(glass)
         ring.fillColor = nil
@@ -379,14 +382,14 @@ final class PageCheckCircle: UIView {
         disc.isHidden = !isChecked
         check.isHidden = !isChecked
         ring.strokeColor = isChecked ? Self.blue.withAlphaComponent(0.15).cgColor
-            : UIColor(red: 209 / 255, green: 205 / 255, blue: 204 / 255, alpha: 1).cgColor
+            : Self.ringColor.cgColor
         CATransaction.commit()
     }
 }
 
 // MARK: - A page's menu (its chevron)
 
-/// The menu a page's chevron opens, as Goodnotes draws it: a light grey card (34 round) with an
+/// The menu a page's chevron opens, as Goodnotes draws it: a light card (34 round) with an
 /// arrow pointing at the chevron (`PageMenuBubble`), a white card inside it (25 round, 16 in),
 /// rows 52 high with a 24 pt icon centred 29.5 from the inner card's left, the title (17 pt)
 /// 56.5 from it, and a line between rows from the title to 20 from the right. Shown as a bubble
@@ -403,7 +406,7 @@ final class MenuCardView: UIView {
     }
 
     static let innerRadius: CGFloat = 25
-    static let lineColor = UIColor(red: 231 / 255, green: 231 / 255, blue: 232 / 255, alpha: 1)
+    static var lineColor: UIColor { ThemeColor.color("menu.line", ThemeColor.hex(0xE6DED5)) }
     /// Measured on Goodnotes: icon centre 29.5 in, title from 56.5, hairline from 56 to 20 short
     /// of the right edge.
     static let iconCentre: CGFloat = 29.5
@@ -537,11 +540,11 @@ final class PageMenu: UIViewController {
     }
 }
 
-/// The page menu's bubble: a light grey card (34 round) with a rounded arrow 13 deep and 30
+/// The page menu's bubble: a light card (34 round) with a rounded arrow 13 deep and 30
 /// wide, and a large soft shadow (as measured on Goodnotes).
 final class PageMenuBubble: UIPopoverBackgroundView {
     static let radius: CGFloat = 34
-    static let color = UIColor(white: 245 / 255, alpha: 1)
+    static var color: UIColor { ThemeColor.color("menu.bubble", ThemeColor.hex(0xF3EEE8)) }
     private let card = CAShapeLayer()
     private let arrow = CAShapeLayer()
     private var offset: CGFloat = 0

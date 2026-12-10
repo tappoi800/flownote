@@ -293,31 +293,34 @@ struct HomeGridMetrics: Equatable {
     }
 }
 
-/// The home screen's colours: the theme's ("home.…" in its colors), else the system's plain ones.
+/// The home screen's colours: the theme's ("home.…" in its colors), else FlowNote's plain look.
 enum HomeColors {
     static func color(_ id: String, _ standard: UIColor) -> UIColor {
         Theme.shared.color("home.\(id)") ?? standard
     }
 
-    static var sidebar: UIColor { color("sidebar.background", .secondarySystemBackground) }
-    static var sidebarSelected: UIColor { color("sidebar.selected", .systemFill) }
-    static var tabBarSelected: UIColor { color("tabbar.selected", .systemFill) }
+    static var sidebar: UIColor { color("sidebar.background", ThemeColor.hex(0xEFE7DD)) }
+    static var sidebarSelected: UIColor { color("sidebar.selected", ThemeColor.hex(0xE0D3C4)) }
+    static var tabBarSelected: UIColor { color("tabbar.selected", ThemeColor.hex(0xE9E1D7)) }
+    /// The chosen page's icon in the sidebar and in the tab bar.
+    static var sidebarSelectedIcon: UIColor { color("sidebar.selectedIcon", ThemeColor.hex(0xC2611A)) }
+    static var tabBarSelectedIcon: UIColor { color("tabbar.selectedIcon", ThemeColor.hex(0xC2611A)) }
     static var label: UIColor { color("label", .label) }
     static var secondaryLabel: UIColor { color("secondaryLabel", .secondaryLabel) }
     static var separator: UIColor { color("separator", .separator) }
-    static var newButton: UIColor { color("newButton", .systemBlue) }
+    static var newButton: UIColor { color("newButton", ThemeColor.hex(0xC2611A)) }
     static var newButtonText: UIColor { color("newButtonText", .white) }
-    static var selectionCircle: UIColor { color("selectionCircle", .systemBlue) }
+    static var selectionCircle: UIColor { color("selectionCircle", ThemeColor.hex(0xD9771E)) }
     static var selectionCircleEmpty: UIColor { color("selectionCircleEmpty", .systemFill) }
-    static var star: UIColor { color("star", .systemOrange) }
+    static var star: UIColor { color("star", ThemeColor.hex(0xE0A030)) }
     static var toolbarEnabled: UIColor { color("toolbar.enabled", .label) }
     static var toolbarDisabled: UIColor { color("toolbar.disabled", .tertiaryLabel) }
     static var toolbarDisabledLabel: UIColor { color("toolbar.disabledLabel", .tertiaryLabel) }
     static var toolbarDestructive: UIColor { color("toolbar.destructive", .systemRed) }
     static var chevron: UIColor { color("chevron", .label) }
     static var chevronSmall: UIColor { color("chevronSmall", .tertiaryLabel) }
-    static var folder: UIColor { color("folder", .systemGray2) }
+    static var folder: UIColor { color("folder", ThemeColor.hex(0xC9A27A)) }
     static var folderChevron: UIColor { color("disclosure", .tertiaryLabel) }
     static var menuDestructive: UIColor { color("menu.destructive", .systemRed) }
-    static var nameField: UIColor { color("menu.nameField", .tertiarySystemFill) }
+    static var nameField: UIColor { color("menu.nameField", ThemeColor.hex(0xECE5DD)) }
 }
