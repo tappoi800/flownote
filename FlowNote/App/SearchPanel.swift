@@ -1,12 +1,11 @@
 import UIKit
 
-/// The look of search in a note, measured on Goodnotes' screen (points; its colours from
-/// Display P3 to sRGB).
+/// The look of search in a note, measured on Goodnotes' screen (points).
 enum SearchStyle {
     /// The panel: 375 wide (its edge line included), from under the tool bar to the bottom.
     static let panelWidth: CGFloat = 375
-    static let panelBackground = UIColor(white: 249 / 255, alpha: 1)
-    static let panelEdge = UIColor(red: 210 / 255, green: 210 / 255, blue: 208 / 255, alpha: 1)
+    static var panelBackground: UIColor { ThemeColor.color("search.panelBackground", ThemeColor.hex(0xFAF7F3)) }
+    static var panelEdge: UIColor { ThemeColor.color("search.panelEdge", ThemeColor.hex(0xD6CCC2)) }
     /// "検索" (17 pt semibold) centred 31 from the top; × centred 37.5 from the right.
     static let titleCentre: CGFloat = 31
     static let closeCentreFromRight: CGFloat = 37.5
@@ -29,26 +28,26 @@ enum SearchStyle {
     static let picture: CGFloat = 110
     static let pictureInset: CGFloat = 9.5
     /// The chosen page's row; the line between rows (16 in at both ends).
-    static let chosen = UIColor(red: 223 / 255, green: 223 / 255, blue: 224 / 255, alpha: 1)
-    static let line = UIColor(red: 226 / 255, green: 226 / 255, blue: 227 / 255, alpha: 1)
+    static var chosen: UIColor { ThemeColor.color("search.chosen", ThemeColor.hex(0xE6DCD2)) }
+    static var line: UIColor { ThemeColor.color("search.line", ThemeColor.hex(0xE6DED5)) }
     /// The colour behind a match (in the list's text); on the page and in the pictures it is
     /// laid over the page (`markOver`), which comes out the same on white and keeps text dark.
-    static let match = UIColor(red: 248 / 255, green: 228 / 255, blue: 214 / 255, alpha: 1)
-    static let markOver = UIColor(red: 220 / 255, green: 120 / 255, blue: 48 / 255, alpha: 0.2)
+    static var match: UIColor { ThemeColor.color("search.match", ThemeColor.hex(0xF7E3C8)) }
+    static var markOver: UIColor { ThemeColor.color("search.markOver", ThemeColor.hex(0xD9771E, alpha: 0.2)) }
     /// The foot: 48 high (above the bottom's safe area), nearly white with the list showing
-    /// through; "一致するものがN件見つかりました" (13 pt grey) and ‹ › (28 round, pale blue
-    /// with a blue chevron, 7 apart, 8 from the panel's right; 16 from the strip's).
+    /// through; "一致するものがN件見つかりました" (13 pt grey) and ‹ › (28 round, a pale fill
+    /// with a coloured chevron, 7 apart, 8 from the panel's right; 16 from the strip's).
     static let footHeight: CGFloat = 48
-    static let message = UIColor(red: 137 / 255, green: 138 / 255, blue: 140 / 255, alpha: 1)
-    static let stepFill = UIColor(red: 219 / 255, green: 234 / 255, blue: 246 / 255, alpha: 1)
-    static let stepMark = UIColor(red: 2 / 255, green: 127 / 255, blue: 255 / 255, alpha: 1)
+    static var message: UIColor { ThemeColor.color("search.message", ThemeColor.hex(0x8C8279)) }
+    static var stepFill: UIColor { ThemeColor.color("search.stepFill", ThemeColor.hex(0xF3E2CF)) }
+    static var stepMark: UIColor { ThemeColor.color("search.stepMark", ThemeColor.hex(0xC2611A)) }
     static let stepSize: CGFloat = 28
     /// The strip left at the bottom when the panel is closed: 60 high (above the safe area),
-    /// white at 90 % (the note shows through); "閉じる" (14 pt blue) 17.5 in, the search word in a
+    /// white at 90 % (the note shows through); "閉じる" (14 pt, `closeBlue`) 17.5 in, the search word in a
     /// grey box (13 pt, 25 high, 8.5 around the text, 15.5 after "閉じる").
     static let stripHeight: CGFloat = 60
     static let stripBackground = UIColor(white: 1, alpha: 0.9)
-    static let closeBlue = UIColor(red: 0, green: 136 / 255, blue: 254 / 255, alpha: 1)
+    static var closeBlue: UIColor { ThemeColor.color("search.closeBlue", ThemeColor.hex(0xC2611A)) }
     static let chip = UIColor(white: 0, alpha: 0.09)
     static let chipText = UIColor(white: 0.45, alpha: 1)
     /// How the panel comes and goes, the strip too (as a tool switch).

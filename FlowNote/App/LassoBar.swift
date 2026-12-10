@@ -1,16 +1,15 @@
 import simd
 import UIKit
 
-/// The lasso's look, as Goodnotes (measured on its screenshots, 2 px = 1 pt, colours in sRGB).
+/// The lasso's look, as Goodnotes (sizes measured on its screenshots, 2 px = 1 pt).
 enum LassoStyle {
     // The button bar: a capsule 44 high, buttons 44 apart, the first and last centre 26.5 in from
-    // its ends; filled (245, 245, 245) with a 0.5 line (188, 189, 191) and a wide, faint shadow
-    // falling down.
+    // its ends; filled, with a 0.5 line and a wide, faint shadow falling down.
     static let barHeight: CGFloat = 44
     static let pitch: CGFloat = 44
     static let endToCentre: CGFloat = 26.5
-    static let fill = UIColor(white: 245 / 255, alpha: 1)
-    static let edge = UIColor(red: 188 / 255, green: 189 / 255, blue: 191 / 255, alpha: 1)
+    static var fill: UIColor { ThemeColor.color("lasso.fill", ThemeColor.hex(0xF3EEE8)) }
+    static var edge: UIColor { ThemeColor.color("lasso.edge", ThemeColor.hex(0xC4B8AC)) }
     static let edgeWidth: CGFloat = 0.5
     static let shadowOpacity: Float = 0.06
     static let shadowRadius: CGFloat = 32
@@ -22,11 +21,11 @@ enum LassoStyle {
     /// The icons' box (the theme's are drawn 24 x 24).
     static let icon: CGFloat = 24
     static let iconColor = UIColor.black
-    static let deleteColor = PagePanelStyle.trashRed
+    static var deleteColor: UIColor { PagePanelStyle.trashRed }
 
-    // The lasso: a blue dashed line 2 wide, 5 drawn and 5 left out, round ends (each dash shows
+    // The lasso: a dashed line 2 wide, 5 drawn and 5 left out, round ends (each dash shows
     // about 7 long).
-    static let line = UIColor(red: 0, green: 114 / 255, blue: 207 / 255, alpha: 1)
+    static var line: UIColor { ThemeColor.color("lasso.line", ThemeColor.hex(0xD9771E)) }
     static let lineWidth: CGFloat = 2
     static let dash: [NSNumber] = [5, 5]
 

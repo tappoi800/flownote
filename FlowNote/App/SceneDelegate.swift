@@ -5,6 +5,7 @@ import UIKit
 /// opens here, and "open in a new window" from the library arrives as a user activity.
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var themeObserver: NSObjectProtocol?
     private var root: RootViewController?
 
     func scene(
@@ -14,6 +15,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
+        window.tintColor = ThemeColor.tint
+        themeObserver = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak window] _ in
+            window?.tintColor = ThemeColor.tint
+        }
         let root = RootViewController(sessionID: session.persistentIdentifier)
         window.rootViewController = root
         window.makeKeyAndVisible()

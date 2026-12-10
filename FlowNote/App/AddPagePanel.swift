@@ -37,7 +37,7 @@ final class AddPageViewController: UIViewController {
     static let sizeCentre: CGFloat = 368
     static let listTop: CGFloat = 379
     static let noteText = "こちらに表示されているテンプレートには、できる限り、\n現在のページ属性が引き継がれます。"
-    static let grey = UIColor(red: 133 / 255, green: 134 / 255, blue: 136 / 255, alpha: 1)
+    static var grey: UIColor { ThemeColor.color("panel.grey", ThemeColor.hex(0x8C8279)) }
 
     private weak var host: AddPageHost?
     private let titleLabel = UILabel()
@@ -176,13 +176,12 @@ final class AddPageViewController: UIViewController {
     }
 }
 
-/// Before / after / last page: a grey pill with the chosen part in white (Goodnotes' look:
-/// track 229, the white pill 2 in).
+/// Before / after / last page: a pale pill with the chosen part in white (the white pill 2 in).
 final class PositionSwitch: UIControl {
     private(set) var chosen: Int
     private let knob = UIView()
     private var labels: [UILabel] = []
-    static let track = UIColor(white: 229 / 255, alpha: 1)
+    static var track: UIColor { ThemeColor.color("panel.track", ThemeColor.hex(0xE5DDD4)) }
 
     init(titles: [String], selected: Int) {
         self.chosen = selected

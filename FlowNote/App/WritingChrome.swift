@@ -1,50 +1,50 @@
 import UIKit
 
-/// The writing screen's chrome, as in Goodnotes (iPad): a dark blue band under the status bar
+/// The writing screen's chrome, as in Goodnotes (iPad): a dark band under the status bar
 /// with the tabs, the tool bar under it (the open tab is its colour, so they join), and the
 /// sub bar under that (undo and redo, then the selected tool's options), edge to edge. The
 /// pages start under the sub bar.
 ///
-/// Every size and colour below was measured on Goodnotes screenshots (iPad, 2 pixels a point):
+/// Every size below was measured on Goodnotes screenshots (iPad, 2 pixels a point):
 /// see the comments for the pixel values.
 enum ChromeStyle {
-    // Colours (measured on a Goodnotes PNG screenshot).
-    // All colours are sRGB (UIColor(red:green:blue:) is sRGB). iPad screenshots are Display P3:
-    // their raw numbers differ (#2C5288 reads #355184 there).
-    /// Status bar and tab strip: #294C7F.
-    static let band = UIColor(red: 41 / 255, green: 76 / 255, blue: 127 / 255, alpha: 1)
-    /// Tool bar and the open tab: #3462A2.
-    static let toolBar = UIColor(red: 52 / 255, green: 98 / 255, blue: 162 / 255, alpha: 1)
-    /// Line between closed tabs: #203B63.
-    static let tabSeparator = UIColor(red: 32 / 255, green: 59 / 255, blue: 99 / 255, alpha: 1)
-    /// A closed tab's title and close mark, and the home mark: #A9B7CC. The open tab's title is
-    /// white, its close mark #AEC0DA.
-    static let tabTitle = UIColor(red: 169 / 255, green: 183 / 255, blue: 204 / 255, alpha: 1)
-    static let tabClose = tabTitle
-    static let openTabClose = UIColor(red: 174 / 255, green: 192 / 255, blue: 218 / 255, alpha: 1)
-    static let home = tabTitle
-    /// A selected left / right tool's square (search, export...): #2C5288, the mark white.
-    static let sideSelected = UIColor(red: 44 / 255, green: 82 / 255, blue: 136 / 255, alpha: 1)
-    /// The tool bar's dividing line: #6084B6.
-    static let toolSeparator = UIColor(red: 96 / 255, green: 132 / 255, blue: 182 / 255, alpha: 1)
-    /// Sub bar (245) and the line under it (210).
-    static let subBar = UIColor(white: 245 / 255, alpha: 1)
-    static let subBarLine = UIColor(white: 210 / 255, alpha: 1)
-    /// Undo / redo marks: black when they can be pressed, pale grey (150) when not.
-    static let historyMark = UIColor(white: 150 / 255, alpha: 1)
+    // Colours: each has a theme key ("chrome.<name>"); without a theme, the plain look.
+    /// Status bar and tab strip.
+    static var band: UIColor { ThemeColor.color("chrome.band", ThemeColor.hex(0x3B2F2A)) }
+    /// Tool bar and the open tab.
+    static var toolBar: UIColor { ThemeColor.color("chrome.toolBar", ThemeColor.hex(0x5A463C)) }
+    /// Line between closed tabs.
+    static var tabSeparator: UIColor { ThemeColor.color("chrome.tabSeparator", ThemeColor.hex(0x2A211D)) }
+    /// A closed tab's title and close mark, and the home mark. The open tab's title is white,
+    /// its close mark `openTabClose`.
+    static var tabTitle: UIColor { ThemeColor.color("chrome.tabTitle", ThemeColor.hex(0xCDBFB4)) }
+    static var tabClose: UIColor { tabTitle }
+    static var openTabClose: UIColor { ThemeColor.color("chrome.openTabClose", ThemeColor.hex(0xD8CABF)) }
+    static var home: UIColor { tabTitle }
+    /// A selected left / right tool's square (search, export...), the mark white.
+    static var sideSelected: UIColor { ThemeColor.color("chrome.sideSelected", ThemeColor.hex(0x4A3A32)) }
+    /// The tool bar's dividing line.
+    static var toolSeparator: UIColor { ThemeColor.color("chrome.toolSeparator", ThemeColor.hex(0x7D675A)) }
+    /// Sub bar and the line under it.
+    static var subBar: UIColor { ThemeColor.color("chrome.subBar", ThemeColor.hex(0xF3EEE8)) }
+    static var subBarLine: UIColor { ThemeColor.color("chrome.subBarLine", ThemeColor.hex(0xD6CCC2)) }
+    /// Undo / redo marks: black when they can be pressed, pale when not.
+    static var historyMark: UIColor { ThemeColor.color("chrome.historyMark", ThemeColor.hex(0xA39689)) }
     static let historyMarkEnabled = UIColor.black
-    /// The pen kind button #A9DAE5, the round options button (224), the width marks (74) and
-    /// the selected width's box (217), the ring around the selected colour #D8D8D9.
-    static let penKind = UIColor(red: 169 / 255, green: 218 / 255, blue: 229 / 255, alpha: 1)
-    static let optionsButton = UIColor(white: 224 / 255, alpha: 1)
-    static let widthMark = UIColor(white: 74 / 255, alpha: 1)
-    static let selectedBox = UIColor(white: 217 / 255, alpha: 1)
-    static let colorRing = UIColor(red: 216 / 255, green: 216 / 255, blue: 217 / 255, alpha: 1)
-    /// The sub bar's popovers (stroke settings...): 245.
-    static let popover = UIColor(white: 245 / 255, alpha: 1)
-    /// The eraser's sizes: the selected one's ring (48, 112, 199), the others' (175).
-    static let eraserSelected = UIColor(red: 48 / 255, green: 112 / 255, blue: 199 / 255, alpha: 1)
-    static let eraserRing = UIColor(white: 175 / 255, alpha: 1)
+    /// The pen kind button, the round options button, the width marks and the selected
+    /// width's box, the ring around the selected colour.
+    static var penKind: UIColor { ThemeColor.color("chrome.penKind", ThemeColor.hex(0xE8C9A0)) }
+    static var optionsButton: UIColor { ThemeColor.color("chrome.optionsButton", ThemeColor.hex(0xE3DAD0)) }
+    static var widthMark: UIColor { ThemeColor.color("chrome.widthMark", ThemeColor.hex(0x4F4640)) }
+    static var selectedBox: UIColor { ThemeColor.color("chrome.selectedBox", ThemeColor.hex(0xDDD2C6)) }
+    static var colorRing: UIColor { ThemeColor.color("chrome.colorRing", ThemeColor.hex(0xD9CFC5)) }
+    /// The sub bar's popovers (stroke settings...).
+    static var popover: UIColor { ThemeColor.color("chrome.popover", ThemeColor.hex(0xF3EEE8)) }
+    /// The eraser's sizes: the selected one's ring, the others'.
+    static var eraserSelected: UIColor { ThemeColor.color("chrome.eraserSelected", ThemeColor.hex(0xD9771E)) }
+    static var eraserRing: UIColor { ThemeColor.color("chrome.eraserRing", ThemeColor.hex(0xB5A89B)) }
+    /// A sub bar note's button when it can be pressed (lasso, search).
+    static var action: UIColor { ThemeColor.color("chrome.action", ThemeColor.hex(0xC2611A)) }
 
     // Sizes (points; the screenshot has 2 pixels a point).
     /// Tab strip under the status bar: 38 (the open tab's top 2 under it; as Goodnotes: on the
@@ -847,7 +847,7 @@ final class SubBarView: UIView {
 /// The eraser's kind button, as Goodnotes' (measured on its screenshot, 2 px = 1 pt): a white
 /// box 133 x 36 with corners of 12.5, the eraser (the tool bar's icon, black, about 21 across,
 /// its middle 40.25 from the left), "普通" (16 pt, black, its middle at 71.25) and the chevron
-/// (grey 138, its middle at 96.25), all on the box's middle line.
+/// (grey, its middle at 96.25), all on the box's middle line.
 final class EraserKindButton: UIControl {
     static let size = CGSize(width: 133, height: 36)
     static let corner: CGFloat = 12.5
@@ -855,7 +855,7 @@ final class EraserKindButton: UIControl {
     static let titleMiddle: CGFloat = 71.25
     static let chevronMiddle: CGFloat = 96.25
     static let iconBox: CGFloat = 30
-    static let chevronGrey = UIColor(white: 138 / 255, alpha: 1)
+    static var chevronGrey: UIColor { ThemeColor.color("chrome.chevronGrey", ThemeColor.hex(0x8C8279)) }
 
     private let icon = UIImageView()
     let title = UILabel()
@@ -967,7 +967,7 @@ enum SubBarItems {
     static func note(_ text: String, action: (() -> Void)? = nil) -> [UIView] {
         var config = UIButton.Configuration.plain()
         config.title = text
-        config.baseForegroundColor = action == nil ? .secondaryLabel : .systemBlue
+        config.baseForegroundColor = action == nil ? .secondaryLabel : ChromeStyle.action
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action?() })
         button.isUserInteractionEnabled = action != nil
         return [button]

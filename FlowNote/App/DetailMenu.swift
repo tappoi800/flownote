@@ -17,8 +17,8 @@ final class DetailMenu: UIViewController {
     static let titleX: CGFloat = 60
     /// The page's picture: fitted in 36 × 50, 20 from the card's right.
     static let pictureBox = CGSize(width: 36, height: 50)
-    static let lineColor = MenuCardView.lineColor
-    static let pictureEdge = UIColor(white: 173 / 255, alpha: 1)
+    static var lineColor: UIColor { MenuCardView.lineColor }
+    static var pictureEdge: UIColor { ThemeColor.color("menu.pictureEdge", ThemeColor.hex(0xB5A89B)) }
 
     private let note: NoteDocument
     private let pageIndex: Int

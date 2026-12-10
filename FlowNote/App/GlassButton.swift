@@ -2,7 +2,7 @@ import UIKit
 
 /// A round header button: on iPadOS 26 Apple's Liquid Glass button (`.glass()`, or the tinted
 /// `.prominentGlass()` for "done"); before that a plain round button of the same size. Shared
-/// by the panels' headers: close (×), back (‹) and done (✓, blue, grey while it cannot be
+/// by the panels' headers: close (×), back (‹) and done (✓, coloured, grey while it cannot be
 /// pressed).
 final class GlassButton: UIButton {
     enum Kind {
@@ -26,11 +26,11 @@ final class GlassButton: UIButton {
     }
 
     static let size: CGFloat = 44
-    /// Goodnotes' blue "done" (selection mode's check).
-    static let blue = UIColor(red: 16 / 255, green: 121 / 255, blue: 195 / 255, alpha: 1)
-    /// Goodnotes' disabled check and its close button (measured on its export screen).
-    static let disabledFill = UIColor(white: 210 / 255, alpha: 1)
-    static let plainFill = UIColor(white: 236 / 255, alpha: 1)
+    /// The "done" button's fill (selection mode's check).
+    static var blue: UIColor { ThemeColor.color("glass.done", ThemeColor.hex(0xD9771E)) }
+    /// The done button while it cannot be pressed, and the plain (close / back) button's fill.
+    static var disabledFill: UIColor { ThemeColor.color("glass.disabled", ThemeColor.hex(0xD6CCC2)) }
+    static var plainFill: UIColor { ThemeColor.color("glass.plain", ThemeColor.hex(0xECE5DD)) }
 
     let kind: Kind
 

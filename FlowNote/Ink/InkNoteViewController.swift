@@ -1394,7 +1394,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let b = UIButton(type: .system)
             b.backgroundColor = color.ui
             b.layer.cornerRadius = 12
-            b.layer.borderColor = UIColor.systemBlue.cgColor
+            b.layer.borderColor = ChromeStyle.action.cgColor
             b.layer.borderWidth = index == penColorIndex ? 3 : 0
             b.accessibilityLabel = color.name
             b.widthAnchor.constraint(equalToConstant: 24).isActive = true
@@ -1548,7 +1548,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         pullLabel.textColor = .white
-        pullLabel.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.9)
+        pullLabel.backgroundColor = ThemeColor.pullLabel.withAlphaComponent(0.9)
         pullLabel.textAlignment = .center
         pullLabel.layer.cornerRadius = 14
         pullLabel.clipsToBounds = true
