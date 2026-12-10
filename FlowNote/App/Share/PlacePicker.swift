@@ -203,16 +203,13 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
 
     /// A rounded glass surface (Liquid Glass on iPadOS 26; a light material before).
     static func glassView() -> UIVisualEffectView {
-        let effect: UIVisualEffect?
-        if GlassButton.ciPlain {
-            effect = nil
-        } else if #available(iOS 26.0, *) {
+        let effect: UIVisualEffect
+        if #available(iOS 26.0, *) {
             effect = UIGlassEffect()
         } else {
             effect = UIBlurEffect(style: .systemThinMaterialLight)
         }
         let view = UIVisualEffectView(effect: effect)
-        if effect == nil { view.backgroundColor = GlassButton.plainFill }
         view.clipsToBounds = true
         view.layer.cornerCurve = .continuous
         return view

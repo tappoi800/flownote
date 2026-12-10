@@ -26,9 +26,6 @@ final class GlassButton: UIButton {
     }
 
     static let size: CGFloat = 44
-    /// CI only (`-FlowNoteCIPlainGlass YES`): plain fills instead of Liquid Glass, to tell what
-    /// the glass costs to draw from the rest.
-    static let ciPlain = UserDefaults.standard.bool(forKey: "FlowNoteCIPlainGlass")
     /// The "done" button's fill (selection mode's check).
     static var blue: UIColor { ThemeColor.color("glass.done", ThemeColor.hex(0xD9771E)) }
     /// The done button while it cannot be pressed, and the plain (close / back) button's fill.
@@ -45,7 +42,7 @@ final class GlassButton: UIButton {
         let image = UIImage(systemName: kind.symbol,
                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: weight))
         var config: UIButton.Configuration
-        if #available(iOS 26.0, *), !Self.ciPlain {
+        if #available(iOS 26.0, *) {
             config = kind == .done ? .prominentGlass() : .glass()
         } else {
             config = .filled()
@@ -69,7 +66,7 @@ final class GlassButton: UIButton {
     private func restyle() {
         guard var config = configuration else { return }
         let glass: Bool
-        if #available(iOS 26.0, *), !Self.ciPlain { glass = true } else { glass = false }
+        if #available(iOS 26.0, *) { glass = true } else { glass = false }
         switch kind {
         case .done:
             let fill = isEnabled ? Self.blue : Self.disabledFill
