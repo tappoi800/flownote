@@ -361,7 +361,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         for item in dragged {
             if case .folder(let folder) = item,
                target.path == folder.path || target.path.hasPrefix(folder.path + "/") { return nil }
-            if item.key == target.key { return nil }
+            if item.key == HomeItem.folder(target).key { return nil }
         }
         return target
     }
