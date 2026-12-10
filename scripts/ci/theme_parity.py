@@ -36,6 +36,8 @@ SYSTEM = {
 # key -> ("system", name) | (path, regex whose group 1 is the old expression at <base>)
 OVERRIDES = {
     "chrome.action": ("system", "systemBlue"),
+    "app.tint": ("system", "systemBlue"),
+    "pull.label": ("system", "systemBlue"),
     "home.sidebar.selectedIcon": ("system", "systemBlue"),
     "home.tabbar.selectedIcon": ("system", "systemBlue"),
     # Home colours whose plain value changed: before, the system's (light appearance).
