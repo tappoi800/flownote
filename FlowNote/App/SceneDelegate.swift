@@ -14,6 +14,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        // Files shared to FlowNote go to a window already open (the one used last), never a new one.
+        windowScene.activationConditions.canActivateForTargetContentIdentifierPredicate = NSPredicate(format: "TRUEPREDICATE")
+        Self.takeSharedFiles(in: windowScene)
         let window = UIWindow(windowScene: windowScene)
         window.tintColor = ThemeColor.tint
         themeObserver = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak window] _ in
@@ -56,6 +59,23 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         CIWindows.lastActive = scene.session.persistentIdentifier
+        Self.takeSharedFiles(in: scene)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        // A window closed: it no longer asks for shared files (the one used next will).
+        scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "FALSEPREDICATE")
+    }
+
+    /// Without this every window may take a shared file in but none asks to, and iPadOS opens a
+    /// new window for each file. The window used last asks for them; the others do not.
+    static func takeSharedFiles(in chosen: UIScene) {
+        for scene in UIApplication.shared.connectedScenes {
+            scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate =
+                NSPredicate(format: scene === chosen ? "TRUEPREDICATE" : "FALSEPREDICATE")
+        }
+        // While it is still connecting it is not among them yet.
+        chosen.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "TRUEPREDICATE")
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
