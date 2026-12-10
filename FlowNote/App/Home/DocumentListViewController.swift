@@ -503,6 +503,27 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         showLibrary()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        ciMenuIfAsked()
+    }
+
+    /// CI screenshots: `-FlowNoteHomeMenu note` (or `folder`) opens the chevron's bubble of the
+    /// first note (folder) of a folder's list.
+    private var ciMenuPending = UserDefaults.standard.string(forKey: "FlowNoteHomeMenu")
+
+    private func ciMenuIfAsked() {
+        guard isFolder, let kind = ciMenuPending else { return }
+        ciMenuPending = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, let index = self.items.firstIndex(where: { $0.isFolder == (kind == "folder") }) else { return }
+            let path = IndexPath(item: index, section: 0)
+            let cell = self.collectionView.cellForItem(at: path)
+            guard let chevron = (cell as? HomeListCell)?.chevron ?? (cell as? HomeGridCell)?.chevron else { return }
+            self.showItemMenu(self.items[index], from: chevron)
+        }
+    }
+
     /// Selection mode's ✓ over the bar's right end, where the settings and search were: its
     /// centre 40 from the right and 30 under the status bar (as the bar's buttons).
     private func showDoneButton(_ on: Bool) {

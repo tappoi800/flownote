@@ -317,7 +317,7 @@ enum HomeColors {
     static var chevron: UIColor { color("chevron", .label) }
     static var chevronSmall: UIColor { color("chevronSmall", .tertiaryLabel) }
     static var folder: UIColor { color("folder", .systemGray2) }
-    static var folderChevron: UIColor { color("folderChevron", .tertiaryLabel) }
+    static var folderChevron: UIColor { color("disclosure", .tertiaryLabel) }
     static var menuDestructive: UIColor { color("menu.destructive", .systemRed) }
     static var nameField: UIColor { color("menu.nameField", .tertiarySystemFill) }
 }

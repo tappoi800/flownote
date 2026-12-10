@@ -75,6 +75,27 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         showImportResultsIfDone()
+        ciOpenFolderIfAsked()
+    }
+
+    /// CI screenshots: `-FlowNoteHomeFolder 化学` opens that folder from the documents page (made
+    /// first, with a folder and a note in it, when it is not there).
+    private var ciFolderPending = UserDefaults.standard.string(forKey: "FlowNoteHomeFolder")
+
+    private func ciOpenFolderIfAsked() {
+        guard let name = ciFolderPending, let list = lists[.documents] else { return }
+        ciFolderPending = nil
+        let library = NoteLibrary.shared
+        if (try? library.existingDirectory(name)) == nil {
+            _ = try? library.createFolder(named: name)
+            _ = try? library.createFolder(named: "有機化学", in: name)
+            _ = try? library.createBlank(title: "講義ノート", pages: 2, in: name)
+        }
+        library.refreshList { [weak self] _ in
+            self?.allLists.forEach { $0.showLibrary() }
+            guard let folder = library.folder(name) else { return }
+            list.open(folder)
+        }
     }
 
     override func viewDidLayoutSubviews() {
