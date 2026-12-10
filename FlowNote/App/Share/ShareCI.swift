@@ -86,6 +86,11 @@ extension RootViewController {
 
     private func runCoversDemo(_ kind: String) {
         let covers = TemplateLibrary.covers
+        // Only once the collection has been read in (else it would be added again each run).
+        guard covers.isLoaded else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.runCoversDemo(kind) }
+            return
+        }
         if !covers.items.contains(where: { $0.name == "CIの表紙" }) {
             let picture = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 424)).image { context in
                 UIColor.systemTeal.setFill()
