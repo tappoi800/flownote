@@ -72,8 +72,9 @@ extension RootViewController {
                     self?.measureShareRound(mode, round: round + 1, results: rows)
                 }
             }
+            // At 60 Hz as the other measurements here (the simulator gives 60; a mix of rates
+            // between the two display links counted frames as late that were not).
             let recorder = FrameRecorder()
-            recorder.rate = 120
             recorder.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 recorder.mark()
@@ -116,7 +117,25 @@ enum CIWindows {
         let line = "connected=\(app.connectedScenes.count) sessions=\(app.openSessions.count) received=\(receivedIn) lastActive=\(lastActive)"
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ci-windows.txt")
         try? Data(line.utf8).write(to: url, options: .atomic)
+        // The UI test reads it here (it cannot read the app's files): a tiny label on each window.
+        for case let scene as UIWindowScene in app.connectedScenes {
+            for window in scene.windows where window.rootViewController != nil {
+                let label = (window.viewWithTag(Self.labelTag) as? UILabel) ?? {
+                    let made = UILabel(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+                    made.tag = Self.labelTag
+                    made.alpha = 0.05
+                    made.isAccessibilityElement = true
+                    made.accessibilityIdentifier = "ci-windows"
+                    window.addSubview(made)
+                    return made
+                }()
+                label.accessibilityLabel = line
+                window.bringSubviewToFront(label)
+            }
+        }
     }
+
+    private static let labelTag = 0xC1_0E
 
     /// The file a `flownote-ci://share?path=<path>` link stands for (nil: not such a link).
     static func sharedFile(_ url: URL) -> URL? {
