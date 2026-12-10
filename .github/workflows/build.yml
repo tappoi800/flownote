@@ -862,10 +862,12 @@ jobs:
           }
           # Frame drops (asked for at 120 Hz; frameMs says what the simulator gives), with the
           # main thread sampled meanwhile: where the time goes.
-          for mode in small large; do
+          # "plain": as "small" with plain fills instead of Liquid Glass (what the glass costs).
+          for mode in small large plain; do
             ( sleep 4; PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); [ -n "$PID" ] && sample "$PID" 70 1 -mayDie -file "/tmp/share-sample-$mode.txt" >/dev/null 2>&1 ) &
             SAMPLER=$!
-            run_app "share-$mode" -FlowNoteShareTiming "$mode"
+            if [ "$mode" = plain ]; then run_app "share-$mode" -FlowNoteShareTiming "$mode" -FlowNoteCIPlainGlass YES
+            else run_app "share-$mode" -FlowNoteShareTiming "$mode"; fi
             wait $SAMPLER || true
             cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
             cp "/tmp/share-sample-$mode.txt" "shots/share-sample-$mode.txt" 2>/dev/null || true
@@ -888,7 +890,7 @@ jobs:
           done
           python3 - <<'PY'
           import json, os, statistics
-          for mode in ["small", "large"]:
+          for mode in ["small", "large", "plain"]:
               f = f"shots/share-timing-{mode}.json"
               if not os.path.exists(f): continue
               rows = json.load(open(f))
