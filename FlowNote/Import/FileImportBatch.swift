@@ -148,10 +148,10 @@ final class FileImportBatch {
     private func importImages(_ urls: [URL], name: String) {
         let title = urls[0].deletingPathExtension().lastPathComponent
         let folder = self.folder
-        let scoped = urls.map { $0.startAccessingSecurityScopedResource() }
+        let access = urls.map { $0.startAccessingSecurityScopedResource() }
         queue.async {
             let pictures = urls.compactMap(PageImport.readImage)
-            for (url, scoped) in zip(urls, scoped) where scoped { url.stopAccessingSecurityScopedResource() }
+            for (url, scoped) in Swift.zip(urls, access) where scoped { url.stopAccessingSecurityScopedResource() }
             let data = pictures.isEmpty ? nil : ImagePages.pdf(pictures, width: ImagePages.defaultWidth)
             DispatchQueue.main.async {
                 guard let data else { return self.done(name, .failure(NoteFileError.io("写真を読めませんでした"))) }
