@@ -169,6 +169,33 @@ final class NewItemTests: XCTestCase {
         XCTAssertEqual(second.lastPathComponent, "名称未設定 2")
     }
 
+    /// The name field stays in sight over the keyboard: where Goodnotes has it with no keyboard
+    /// (or one that does not reach it), just over the keyboard when it is up, the picture made
+    /// smaller (or left out) when the window is too low, never under the buttons.
+    func testTheFolderNameFieldStaysOverTheKeyboard() {
+        typealias Screen = NewFolderViewController
+        let landscape = CGRect(x: 0, y: 0, width: 1210, height: 834)
+        let rest = Screen.layout(in: landscape, keyboardTop: nil)
+        XCTAssertEqual(rest.field.minY, Screen.fieldTop)
+        XCTAssertEqual(rest.picture.size, Screen.picture)
+        XCTAssertEqual(Screen.layout(in: landscape, keyboardTop: 790).field.minY, Screen.fieldTop, "a keyboard bar below it")
+
+        for (bounds, keyboard) in [(landscape, 420.0), (landscape, 360.0), (CGRect(x: 0, y: 0, width: 507, height: 834), 330.0),
+                                   (landscape, 300.0), (CGRect(x: 0, y: 0, width: 700, height: 420), 160.0)] {
+            let placed = Screen.layout(in: bounds, keyboardTop: keyboard)
+            XCTAssertEqual(placed.field.maxY, keyboard - Screen.fieldGap, accuracy: 0.01, "just over the keyboard in \(bounds)")
+            XCTAssertGreaterThanOrEqual(placed.field.minY, Screen.buttonsBottom)
+            XCTAssertLessThanOrEqual(placed.picture.maxY, placed.field.minY)
+            if placed.picture.height > 0 {
+                XCTAssertGreaterThanOrEqual(placed.picture.minY, Screen.buttonsBottom - 0.01, "the picture under the buttons")
+                XCTAssertEqual(placed.picture.width / placed.picture.height, Screen.picture.width / Screen.picture.height, accuracy: 0.01)
+            }
+        }
+        XCTAssertLessThan(Screen.layout(in: landscape, keyboardTop: 300).picture.height, Screen.picture.height, "made smaller")
+        XCTAssertEqual(Screen.layout(in: CGRect(x: 0, y: 0, width: 700, height: 420), keyboardTop: 160).picture.height, 0,
+                       "no room: the field only")
+    }
+
     // MARK: Reading files picked together
 
     private func file(_ name: String, _ data: Data) throws -> URL {
