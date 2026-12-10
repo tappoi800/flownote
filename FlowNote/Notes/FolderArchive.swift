@@ -32,6 +32,9 @@ enum FolderArchive {
     struct Plan {
         var folders: [String]
         var notes: [Note]
+        /// Files left out because FlowNote cannot read their kind (not counting hidden files and
+        /// the folder lists).
+        var unsupported = 0
     }
 
     /// A folder path as made in the library: each name NFC and usable as a file name.
@@ -45,6 +48,7 @@ enum FolderArchive {
         let items = try Zip.index(data)
         var folders = Set<String>()
         var notes: [Note] = []
+        var unsupported = 0
         func addFolder(_ path: String) {
             var parts: [String] = []
             for part in clean(path).split(separator: "/") {
@@ -74,6 +78,7 @@ enum FolderArchive {
             } else if lowered.hasSuffix(".pdf") {
                 kind = .pdf
             } else {
+                unsupported += 1
                 continue
             }
             parts.removeLast()
@@ -86,7 +91,7 @@ enum FolderArchive {
             let da = a.split(separator: "/").count, db = b.split(separator: "/").count
             return da != db ? da < db : a < b
         }
-        return Plan(folders: ordered, notes: notes)
+        return Plan(folders: ordered, notes: notes, unsupported: unsupported)
     }
 
     /// The folder paths in a list file (FlowNote's or Goodnotes').
