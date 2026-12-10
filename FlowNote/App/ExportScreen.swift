@@ -106,14 +106,14 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     static let bottom: CGFloat = 26.5
     static let grey = UIColor(red: 133 / 255, green: 134 / 255, blue: 136 / 255, alpha: 1)
 
-    /// What is exported: an open note (all or some pages), or whole notes from the home screen.
+    /// What is exported: an open note (all or some pages), a whole note from the home screen, or
+    /// folders and several items from it (one zip: `FolderArchive`).
     private enum Target {
         case note(NoteDocument)
-        case entries([NoteLibrary.Entry])
+        case entry(NoteLibrary.Entry)
+        case zip([HomeItem], FolderArchive.Layout)
     }
     private let target: Target
-    /// Several notes: each file is named after its note (no name to type).
-    private var several: Bool { if case .entries(let e) = target { return e.count > 1 } else { return false } }
     private(set) var request: ExportRequest
     private let allPages: Bool
     private let closeButton = GlassButton(.close)
@@ -141,11 +141,21 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         preferredContentSize = panelSize
     }
 
-    /// The home screen's selection: each note whole.
-    init(entries: [NoteLibrary.Entry]) {
-        target = .entries(entries)
+    /// The home screen's chosen items: one note, whole; else one zip of them (folders keep
+    /// their nesting; each note is named after itself in it), named after the one folder chosen,
+    /// else "書類".
+    init(items: [HomeItem]) {
         allPages = true
-        request = ExportRequest(name: entries.count == 1 ? entries[0].title : "", pages: nil)
+        if items.count == 1, case .note(let entry) = items[0] {
+            target = .entry(entry)
+            request = ExportRequest(name: entry.title, pages: nil)
+        } else {
+            let library = NoteLibrary.shared
+            let layout = FolderArchive.layout(notes: items.compactMap(\.entry), folders: items.compactMap(\.folder),
+                                              allNotes: library.entries, allFolders: library.folders)
+            target = .zip(items, layout)
+            request = ExportRequest(name: layout.name, pages: nil)
+        }
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .custom
         transitioningDelegate = PagePanelTransition.shared
@@ -157,8 +167,12 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
 
     /// The title: all pages, or some; the home screen's notes.
     var titleText: String {
-        if case .entries(let entries) = target {
-            return entries.count == 1 ? "書類を書き出す" : "\(entries.count)個の書類を書き出す"
+        switch target {
+        case .entry: return "書類を書き出す"
+        case .zip(let items, _):
+            if items.count == 1 { return "フォルダを書き出す" }
+            return items.contains(where: \.isFolder) ? "\(items.count)個の項目を書き出す" : "\(items.count)個の書類を書き出す"
+        case .note: break
         }
         return allPages ? "すべてを書き出す" : "選択中のページを書き出す"
     }
@@ -181,7 +195,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     }
 
     /// ✓ can be pressed: a file name, and nothing being made.
-    var canExport: Bool { (several || !NoteExporter.fileName(nameField.text ?? request.name).isEmpty) && !isWorking }
+    var canExport: Bool { !NoteExporter.fileName(nameField.text ?? request.name).isEmpty && !isWorking }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -220,12 +234,6 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         nameField.delegate = self
         nameField.accessibilityIdentifier = "export.name"
         nameField.addAction(UIAction { [weak self] _ in self?.nameChanged() }, for: .editingChanged)
-        if several {
-            // Each file takes its note's name.
-            nameField.text = "それぞれのノートの名前"
-            nameField.textColor = Self.grey
-            nameField.isEnabled = false
-        }
         optionsCard.backgroundColor = .white
         optionsCard.layer.cornerRadius = 13
         optionsCard.layer.cornerCurve = .continuous
@@ -406,13 +414,14 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     func export() {
         guard canExport else { return }
         nameField.resignFirstResponder()
-        if !several { request.name = nameField.text ?? request.name }
+        request.name = nameField.text ?? request.name
         setWorking(true)
-        let request = self.request, ownNames = several
+        let request = self.request
         let make: (@escaping (Result<[URL], Error>) -> Void) -> Void
         switch target {
         case .note(let note): make = { done in NoteExporter.make(request, note: note, done: done) }
-        case .entries(let entries): make = { done in Self.make(request, entries: entries, ownNames: ownNames, done: done) }
+        case .entry(let entry): make = { done in Self.make(request, entry: entry, done: done) }
+        case .zip(_, let layout): make = { done in Self.makeZip(request, layout: layout, done: done) }
         }
         make { [weak self] result in
             guard let self else { return }
@@ -429,35 +438,54 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         }
     }
 
-    /// The home screen's notes, one after another: each is read in, made, then let go. A note
-    /// that fails stops the export (its name in the message).
-    private static func make(_ request: ExportRequest, entries: [NoteLibrary.Entry], ownNames: Bool,
-                             done: @escaping (Result<[URL], Error>) -> Void) {
-        var files: [URL] = []
-        func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
-            guard let entry = rest.first else { return done(.success(files)) }
-            func fail(_ error: Error) {
-                done(.failure(NoteFileError.io("\(entry.title): \(error.localizedDescription)")))
-            }
-            NoteLibrary.shared.open(entry.url) { opened in
-                switch opened {
-                case .failure(let error): fail(error)
-                case .success(let note):
-                    var one = request
-                    if ownNames { one.name = entry.title }
-                    NoteExporter.make(one, note: note) { result in
-                        NoteLibrary.shared.close(note)
-                        switch result {
-                        case .failure(let error): fail(error)
-                        case .success(let made):
-                            files += made
-                            next(rest.dropFirst())
-                        }
-                    }
+    /// One note of the home screen: read in, made, then let go.
+    private static func make(_ request: ExportRequest, entry: NoteLibrary.Entry, done: @escaping (Result<[URL], Error>) -> Void) {
+        NoteLibrary.shared.open(entry.url) { opened in
+            switch opened {
+            case .failure(let error): done(.failure(error))
+            case .success(let note):
+                NoteExporter.make(request, note: note) { result in
+                    NoteLibrary.shared.close(note)
+                    done(result)
                 }
             }
         }
-        next(entries[...])
+    }
+
+    /// The zip: each note made in turn (named after itself, in its folder of the zip), then the
+    /// zip with the folders' list. A note that fails stops the export (its name in the message).
+    private static func makeZip(_ request: ExportRequest, layout: FolderArchive.Layout,
+                                done: @escaping (Result<[URL], Error>) -> Void) {
+        var files: [(path: String, url: URL)] = []
+        var used = Set<String>()
+        func finish() {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { () throws -> [URL] in
+                    let data = try FolderArchive.zip(files, folders: layout.folders)
+                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let file = folder.appendingPathComponent("\(NoteExporter.fileName(request.name)).zip")
+                    try data.write(to: file)
+                    return [file]
+                }
+                DispatchQueue.main.async { done(result) }
+            }
+        }
+        func next(_ rest: ArraySlice<FolderArchive.Job>) {
+            guard let job = rest.first else { return finish() }
+            var one = request
+            one.name = job.entry.title
+            make(one, entry: job.entry) { result in
+                switch result {
+                case .failure(let error):
+                    done(.failure(NoteFileError.io("\(job.entry.title): \(error.localizedDescription)")))
+                case .success(let made):
+                    files += FolderArchive.paths(for: made, title: job.entry.title, directory: job.directory, used: &used)
+                    next(rest.dropFirst())
+                }
+            }
+        }
+        next(layout.jobs[...])
     }
 
     private func share(_ files: [URL]) {

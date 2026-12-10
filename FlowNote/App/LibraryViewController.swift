@@ -6,7 +6,7 @@ protocol LibraryViewControllerDelegate: AnyObject {
     func library(_ library: LibraryViewController, openInNewWindow url: URL)
     func library(_ library: LibraryViewController, willDelete url: URL)
     func library(_ library: LibraryViewController, didRename url: URL)
-    func library(_ library: LibraryViewController, importPDFAsNewNote url: URL)
+    func library(_ library: LibraryViewController, importPDFAsNewNote url: URL, in folder: String)
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?)
     func libraryOpensSearch(_ library: LibraryViewController)
 }
@@ -124,14 +124,19 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
             stack.didMove(toParent: self)
         }
         view.setNeedsLayout()
-        lists[page]?.show(NoteLibrary.shared.entries)
+        lists[page]?.showLibrary()
+    }
+
+    /// Every list on screen or under it: each page and the folders opened in it.
+    private var allLists: [DocumentListViewController] {
+        stacks.values.flatMap { $0.viewControllers.compactMap { $0 as? DocumentListViewController } }
     }
 
     /// Shows the list as last read at once, and reads it again in the background.
     func reload() {
-        lists.values.forEach { $0.show(NoteLibrary.shared.entries) }
-        NoteLibrary.shared.refreshList { [weak self] entries in
-            self?.lists.values.forEach { $0.show(entries) }
+        allLists.forEach { $0.showLibrary() }
+        NoteLibrary.shared.refreshList { [weak self] _ in
+            self?.allLists.forEach { $0.showLibrary() }
         }
     }
 
@@ -147,32 +152,62 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
 
     // MARK: ＋新規 (new notes and bringing notes in)
 
-    func newMenu() -> UIMenu {
+    /// ＋新規 in a folder ("" the top): what is made or brought in goes there.
+    func newMenu(in folder: String) -> UIMenu {
+        let newFolder = UIAction(title: "フォルダを作成", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+            self?.createFolder(in: folder)
+        }
         let templates = UIMenu(title: "新規ノート", image: UIImage(systemName: "doc.badge.plus"), children: [
             UIDeferredMenuElement.uncached { completion in
                 completion(TemplateLibrary.shared.items.map { item in
-                    UIAction(title: item.name) { [weak self] _ in self?.create(template: item) }
+                    UIAction(title: item.name) { [weak self] _ in self?.create(template: item, in: folder) }
                 })
             },
         ])
         let bringIn = UIMenu(options: .displayInline, children: [
-            UIAction(title: "PDFを取り込む", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in self?.pickPDF() },
-            UIAction(title: "Goodnotesから取り込む", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.pickGoodnotes()
+            UIAction(title: "PDFを取り込む", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in self?.pickPDF(into: folder) },
+            UIAction(title: "Goodnotesから取り込む（ノート・フォルダのzip）", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                self?.pickGoodnotes(into: folder)
             },
-            UIAction(title: "FlowNoteを読み込む", image: UIImage(systemName: "tray.and.arrow.down")) { [weak self] _ in
-                self?.pickNotes()
+            UIAction(title: "FlowNoteを読み込む（ノート・フォルダのzip）", image: UIImage(systemName: "tray.and.arrow.down")) { [weak self] _ in
+                self?.pickNotes(into: folder)
             },
         ])
         let developer = UIMenu(title: "開発用", image: UIImage(systemName: "hammer"), children: [
             UIAction(title: "テストPDFから") { [weak self] _ in self?.createFromTestPDF() },
             UIAction(title: "PencilKit版") { [weak self] _ in self?.showPencilKit() },
         ])
-        return UIMenu(children: [templates, bringIn, developer])
+        return UIMenu(children: [UIMenu(options: .displayInline, children: [newFolder, templates]), bringIn, developer])
     }
 
-    private func create(template item: TemplateLibrary.Item) {
-        NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item)) { [weak self] result in
+    /// A name, then the folder ("フォルダ 2" when the name is taken there). Empty names are not taken.
+    private func createFolder(in parent: String) {
+        let alert = UIAlertController(title: "フォルダを作成", message: nil, preferredStyle: .alert)
+        let create = UIAlertAction(title: "作成", style: .default) { [weak self, weak alert] _ in
+            let name = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            NoteLibrary.shared.createFolder(named: name, in: parent) { result in
+                guard let self else { return }
+                if case .failure(let error) = result { return self.alert("作成できませんでした", error.localizedDescription) }
+                self.reload()
+            }
+        }
+        alert.addTextField { field in
+            field.text = "フォルダ"
+            field.clearButtonMode = .whileEditing
+            field.accessibilityIdentifier = "newFolder.name"
+            field.addAction(UIAction { [weak create, weak field] _ in
+                create?.isEnabled = !(field?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }, for: .editingChanged)
+        }
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alert.addAction(create)
+        alert.preferredAction = create
+        present(alert, animated: true)
+    }
+
+    private func create(template item: TemplateLibrary.Item, in folder: String) {
+        NoteLibrary.shared.createBlank(title: "ノート", template: TemplateLibrary.shared.noteTemplate(item), in: folder) { [weak self] result in
             self?.created(result)
         }
     }
@@ -196,7 +231,11 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         }
     }
 
-    private func pickPDF() {
+    /// Where picked files go ("" the top).
+    private var pickFolder = ""
+
+    private func pickPDF(into folder: String) {
+        pickFolder = folder
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
         picker.delegate = self
         present(picker, animated: true)
@@ -206,43 +245,48 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     static let archiveType = UTType(NoteFormat.archiveTypeIdentifier)
         ?? UTType(filenameExtension: NoteFormat.archiveExtension) ?? .data
 
-    private func pickNotes() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType], asCopy: true)
+    private func pickNotes(into folder: String) {
+        pickFolder = folder
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [Self.archiveType, .zip], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
         present(picker, animated: true)
     }
 
-    /// Goodnotes notes (several at once): copied in by the picker, then imported in the background.
-    private func pickGoodnotes() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType], asCopy: true)
+    /// Goodnotes notes, or Goodnotes' folder zips (several at once): copied in by the picker,
+    /// then imported in the background.
+    private func pickGoodnotes(into folder: String) {
+        pickFolder = folder
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [GoodnotesImporter.fileType, .zip], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
         present(picker, animated: true)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let folder = pickFolder
         let goodnotes = urls.filter { $0.pathExtension.lowercased() == "goodnotes" }
-        GoodnotesImporter.shared.importFiles(goodnotes)
+        GoodnotesImporter.shared.importFiles(goodnotes, into: folder)
+        FolderZipImporter.shared.importZips(urls.filter { $0.pathExtension.lowercased() == "zip" }, into: folder)
         let notes = urls.filter { $0.pathExtension.lowercased() == NoteFormat.archiveExtension }
-        importNotes(notes, failures: [])
-        for url in urls where url.pathExtension.lowercased() == "pdf" { delegate?.library(self, importPDFAsNewNote: url) }
+        importNotes(notes, into: folder, failures: [])
+        for url in urls where url.pathExtension.lowercased() == "pdf" { delegate?.library(self, importPDFAsNewNote: url, in: folder) }
     }
 
     /// FlowNote notes (`.flownotez`, several at once): each becomes a new note in the library
     /// (named as the note inside, a number after it when the name is taken), one after another.
-    private func importNotes(_ urls: [URL], failures: [String]) {
+    private func importNotes(_ urls: [URL], into folder: String, failures: [String]) {
         guard let url = urls.first else {
             if !failures.isEmpty { alert("読み込めませんでした", failures.joined(separator: "\n")) }
             return
         }
-        NoteLibrary.shared.importFile(url) { [weak self] result in
+        NoteLibrary.shared.importFile(url, in: folder) { [weak self] result in
             var failures = failures
             if case .failure(let error) = result {
                 failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
             self?.reload()
-            self?.importNotes(Array(urls.dropFirst()), failures: failures)
+            self?.importNotes(Array(urls.dropFirst()), into: folder, failures: failures)
         }
     }
 
@@ -261,8 +305,13 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
     /// When every file is imported: what came in, and what could not (page by page). Only while
     /// the library is on screen (not over a note being written in); otherwise when it comes back.
     private func showImportResultsIfDone() {
-        guard GoodnotesImporter.shared.state == nil, isViewLoaded, view.window != nil, presentedViewController == nil,
-              !GoodnotesImporter.shared.outcomes.isEmpty else { return }
+        guard FolderZipImporter.shared.state == nil, isViewLoaded, view.window != nil, presentedViewController == nil else { return }
+        let zips = FolderZipImporter.shared.takeOutcomes()
+        if !zips.isEmpty {
+            reload()
+            return alert("フォルダのzipを読み込みました", zips.map(Self.describe).joined(separator: "\n\n"))
+        }
+        guard GoodnotesImporter.shared.state == nil, !GoodnotesImporter.shared.outcomes.isEmpty else { return }
         let outcomes = GoodnotesImporter.shared.takeOutcomes()
         guard !outcomes.isEmpty else { return }
         reload()
@@ -270,10 +319,21 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         present(UINavigationController(rootViewController: results), animated: true)
     }
 
+    /// One zip's result: how many of how many, and the notes that could not be read.
+    static func describe(_ outcome: FolderZipImporter.Outcome) -> String {
+        if let error = outcome.error { return "「\(outcome.file)」を読み込めませんでした：\(error)" }
+        var text = "「\(outcome.file)」：\(outcome.total)冊中\(outcome.imported)冊を読み込みました。"
+        if !outcome.failed.isEmpty { text += "\n読み込めなかったノート：\n" + outcome.failed.joined(separator: "\n") }
+        return text
+    }
+
     /// Notes coming in from Goodnotes, or moving to iCloud Drive: a line over the title.
     private func showStorageState() {
         let prompt: String?
-        if let state = GoodnotesImporter.shared.state {
+        if let state = FolderZipImporter.shared.state {
+            let notes = state.notes > 0 ? "\(state.note)/\(state.notes)冊" : "準備中"
+            prompt = "フォルダのzipを読み込み中：「\(state.file)」\(notes)"
+        } else if let state = GoodnotesImporter.shared.state {
             let pages = state.pages > 0 ? "（\(state.page)/\(state.pages)ページ）" : ""
             prompt = "Goodnotesから取り込み中：\(state.fileIndex)/\(state.fileCount)「\(state.file)」\(pages)"
         } else if CloudStorage.shared.migrating {
@@ -281,7 +341,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         } else {
             prompt = nil
         }
-        lists.values.forEach { $0.navigationItem.prompt = prompt }
+        allLists.forEach { $0.navigationItem.prompt = prompt }
     }
 
     // MARK: A note's menu (long press)
@@ -321,7 +381,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
                 }
             },
             UIAction(title: "削除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                self?.trash([entry], from: self, done: {})
+                self?.trash([.note(entry)], from: self, done: {})
             },
         ])
     }
@@ -348,10 +408,11 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
 
     // MARK: Selection mode's buttons
 
-    /// The usual export screen (PDF, イメージ, FlowNote) for the chosen notes, each whole.
-    func export(_ entries: [NoteLibrary.Entry]) {
-        guard !entries.isEmpty else { return }
-        present(ExportViewController(entries: entries), animated: true)
+    /// The usual export screen (PDF, イメージ, FlowNote) for the chosen notes and folders, each
+    /// note whole. Folders or several items make one zip.
+    func export(_ items: [HomeItem]) {
+        guard !items.isEmpty else { return }
+        present(ExportViewController(items: items), animated: true)
     }
 
     /// A copy of each note ("講義 2"), one after another.
@@ -371,31 +432,126 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate {
         next(entries[...])
     }
 
-    /// Into "最近削除した項目" (30 days; in settings), after asking. Their tabs close first.
-    func trash(_ entries: [NoteLibrary.Entry], from presenter: UIViewController?, done: @escaping () -> Void) {
-        guard !entries.isEmpty else { return }
-        let title = entries.count == 1 ? "「\(entries[0].title)」をゴミ箱に入れますか？" : "\(entries.count)個の書類をゴミ箱に入れますか？"
+    /// Into "最近削除した項目" (30 days; in settings), after asking: notes, and folders with what
+    /// is in them. The tabs of the notes close first.
+    func trash(_ items: [HomeItem], from presenter: UIViewController?, done: @escaping () -> Void) {
+        guard !items.isEmpty else { return }
+        let title = items.count == 1 ? "「\(items[0].title)」をゴミ箱に入れますか？" : "\(items.count)個の項目をゴミ箱に入れますか？"
         let alert = UIAlertController(title: title, message: "「最近削除した項目」（設定から開けます）に移します。30日以内なら元に戻せます。",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
         alert.addAction(UIAlertAction(title: "ゴミ箱に入れる", style: .destructive) { [weak self] _ in
             guard let self else { return }
             var failures: [String] = []
-            func next(_ rest: ArraySlice<NoteLibrary.Entry>) {
-                guard let entry = rest.first else {
+            func next(_ rest: ArraySlice<HomeItem>) {
+                guard let item = rest.first else {
                     self.reload()
                     if !failures.isEmpty { self.alert("削除できませんでした", failures.joined(separator: "\n")) }
                     return done()
                 }
-                self.delegate?.library(self, willDelete: entry.url)
-                NoteLibrary.shared.delete(entry.url) { result in
-                    if case .failure(let error) = result { failures.append("\(entry.title): \(error.localizedDescription)") }
+                let finished: (Result<Void, Error>) -> Void = { result in
+                    if case .failure(let error) = result { failures.append("\(item.title): \(error.localizedDescription)") }
                     next(rest.dropFirst())
                 }
+                switch item {
+                case .note(let entry):
+                    self.delegate?.library(self, willDelete: entry.url)
+                    NoteLibrary.shared.delete(entry.url, done: finished)
+                case .folder(let folder):
+                    for entry in NoteLibrary.shared.entries where entry.folder == folder.path || entry.folder.hasPrefix(folder.path + "/") {
+                        self.delegate?.library(self, willDelete: entry.url)
+                    }
+                    NoteLibrary.shared.deleteFolder(folder.url) { result in
+                        if case .success = result { self.folderGone(folder.path) }
+                        finished(result)
+                    }
+                }
             }
-            next(entries[...])
+            next(items[...])
         })
         (presenter ?? self).present(alert, animated: true)
+    }
+
+    // MARK: Folders renamed, moved, gone
+
+    /// A new name from the chevron's bubble; `done` gets the name it was given.
+    func rename(_ item: HomeItem, to name: String, done: @escaping (String) -> Void) {
+        switch item {
+        case .note(let entry):
+            NoteLibrary.shared.rename(entry.url, to: name) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let url):
+                    done(url.deletingPathExtension().lastPathComponent)
+                    self.reload()
+                    self.delegate?.library(self, didRename: url)
+                case .failure(let error):
+                    done(entry.title)
+                    self.alert("変更できませんでした", error.localizedDescription)
+                }
+            }
+        case .folder(let folder):
+            NoteLibrary.shared.renameFolder(folder.url, to: name) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let url):
+                    done(url.lastPathComponent)
+                    self.folderMoved(from: folder.path, to: NoteLibrary.shared.folderPath(of: url) ?? folder.path)
+                case .failure(let error):
+                    done(folder.name)
+                    self.alert("変更できませんでした", error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// Notes and folders dragged onto a folder, one after another.
+    func move(_ items: [HomeItem], into folder: String) {
+        var failures: [String] = []
+        func next(_ rest: ArraySlice<HomeItem>) {
+            guard let item = rest.first else {
+                reload()
+                if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "\n")) }
+                return
+            }
+            NoteLibrary.shared.move(item.url, into: folder) { [weak self] result in
+                switch result {
+                case .success(let url):
+                    if case .folder(let moved) = item {
+                        self?.folderMoved(from: moved.path, to: NoteLibrary.shared.folderPath(of: url) ?? moved.path)
+                    } else if let self {
+                        self.delegate?.library(self, didRename: url)
+                    }
+                case .failure(let error):
+                    failures.append("\(item.title): \(error.localizedDescription)")
+                }
+                next(rest.dropFirst())
+            }
+        }
+        next(items[...])
+    }
+
+    /// A folder is somewhere else now: its settings, its star and its open lists follow it.
+    private func folderMoved(from old: String, to new: String) {
+        guard old != new else { return reload() }
+        HomeViewOptions.moveFolder(from: old, to: new)
+        HomeFavorites.shared.moveFolder(from: old, to: new)
+        for list in allLists {
+            guard let path = list.folder, path == old || path.hasPrefix(old + "/") else { continue }
+            list.folderMoved(to: new + path.dropFirst(old.count))
+        }
+        reload()
+    }
+
+    /// A folder went to the trash: its lists (and the ones inside it) close.
+    private func folderGone(_ path: String) {
+        for stack in stacks.values {
+            guard let index = stack.viewControllers.firstIndex(where: {
+                guard let list = $0 as? DocumentListViewController, let shown = list.folder else { return false }
+                return shown == path || shown.hasPrefix(path + "/")
+            }), index > 0 else { continue }
+            stack.popToViewController(stack.viewControllers[index - 1], animated: true)
+        }
     }
 
     private func alert(_ title: String, _ message: String) {

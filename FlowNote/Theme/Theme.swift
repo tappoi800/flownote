@@ -452,6 +452,9 @@ enum ThemeIcons {
         add("home-select-on", "ホーム：選んだ丸（色付き）", nil)
         add("home-select-off", "ホーム：選んでいない丸（色付き）", nil)
         add("home-folder", "ホーム：フォルダの絵（色付き）", nil)
+        add("folder-back", "フォルダの中：戻る", "chevron.backward", 17, .semibold)
+        add("item-move", "ホームの吹き出し：移動", "arrow.right.square", 17)
+        add("item-export", "ホームの吹き出し：書き出す", "square.and.arrow.up", 17)
         return p
     }()
 

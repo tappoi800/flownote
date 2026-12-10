@@ -380,16 +380,22 @@ final class NoteDataTests: XCTestCase {
             NoteLibrary.Entry(url: root.appendingPathComponent("\(title).flownote"), id: UUID(), title: title,
                               modified: Date(), pageCount: 1)
         }
-        let one = ExportViewController(entries: [entry("講義")])
+        let one = ExportViewController(items: [.note(entry("講義"))])
         XCTAssertEqual(one.titleText, "書類を書き出す")
         XCTAssertEqual(one.request.name, "講義")
         XCTAssertNil(one.request.pages, "whole notes")
         one.loadViewIfNeeded()
         XCTAssertTrue(one.doneEnabledForTesting)
-        let two = ExportViewController(entries: [entry("講義"), entry("演習")])
+        let two = ExportViewController(items: [.note(entry("講義")), .note(entry("演習"))])
         XCTAssertEqual(two.titleText, "2個の書類を書き出す")
+        XCTAssertEqual(two.request.name, "書類", "several items: one zip named 書類")
         two.loadViewIfNeeded()
-        XCTAssertTrue(two.doneEnabledForTesting, "each file takes its note's name: nothing to type")
+        XCTAssertTrue(two.doneEnabledForTesting)
+        let folder = NoteLibrary.Folder(url: root.appendingPathComponent("化学"), path: "化学", name: "化学", parent: "",
+                                        created: Date(), modified: Date())
+        let oneFolder = ExportViewController(items: [.folder(folder)])
+        XCTAssertEqual(oneFolder.titleText, "フォルダを書き出す")
+        XCTAssertEqual(oneFolder.request.name, "化学", "one folder: the zip has its name")
     }
 
     func testArchiveRoundTripIsIdentical() throws {

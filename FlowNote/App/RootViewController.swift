@@ -316,9 +316,9 @@ final class RootViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    private func createNote(fromPDF data: Data, name: String) {
+    private func createNote(fromPDF data: Data, name: String, in folder: String = "") {
         showLoading(true)
-        NoteLibrary.shared.create(title: name, pdf: data) { [weak self] result in
+        NoteLibrary.shared.create(title: name, pdf: data, in: folder) { [weak self] result in
             self?.showLoading(false)
             switch result {
             case .success(let url): self?.openNote(at: url, newTab: true)
@@ -855,9 +855,9 @@ extension RootViewController: UIDocumentPickerDelegate {
 }
 
 extension RootViewController: LibraryViewControllerDelegate {
-    func library(_ library: LibraryViewController, importPDFAsNewNote url: URL) {
+    func library(_ library: LibraryViewController, importPDFAsNewNote url: URL, in folder: String) {
         readInBackground(url) { [weak self] data in
-            self?.createNote(fromPDF: data, name: url.deletingPathExtension().lastPathComponent)
+            self?.createNote(fromPDF: data, name: url.deletingPathExtension().lastPathComponent, in: folder)
         }
     }
 

@@ -411,27 +411,31 @@ final class MenuCardView: UIView {
 
     let items: [Item]
     let rowHeight: CGFloat
+    /// The icons' centre from the left (the home screen's bubble has them further in).
+    let iconX: CGFloat
     /// A row was tapped (its index).
     var onChoose: ((Int) -> Void)?
     private var rows: [UIButton] = []
     private var lines: [UIView] = []
 
-    init(items: [Item], rowHeight: CGFloat) {
+    init(items: [Item], rowHeight: CGFloat, iconX: CGFloat = MenuCardView.iconCentre,
+         destructiveColor: UIColor = PagePanelStyle.trashRed) {
         self.items = items
         self.rowHeight = rowHeight
+        self.iconX = iconX
         super.init(frame: .zero)
         backgroundColor = .white
         layer.cornerRadius = Self.innerRadius
         clipsToBounds = true
         for (i, item) in items.enumerated() {
-            let color = item.destructive ? PagePanelStyle.trashRed : UIColor.black
+            let color = item.destructive ? destructiveColor : UIColor.black
             let row = UIButton(type: .custom)
             row.accessibilityLabel = item.title
             row.accessibilityIdentifier = item.id ?? "pageMenu.\(item.icon)"
             let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
             icon.tintColor = color
             icon.contentMode = .center  // a theme's 24 pt icon fills it; an SF Symbol keeps its size
-            icon.frame = CGRect(x: Self.iconCentre - 12, y: (rowHeight - 1) / 2 - 12, width: 24, height: 24)
+            icon.frame = CGRect(x: iconX - 12, y: (rowHeight - 1) / 2 - 12, width: 24, height: 24)
             icon.isUserInteractionEnabled = false
             row.addSubview(icon)
             let title = UILabel()

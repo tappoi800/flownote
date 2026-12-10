@@ -1,13 +1,19 @@
 import UIKit
 
-/// One page of the home screen (書類, or よく使う項目): the large title, the row with the filter,
-/// ＋新規 and the view menu (it scrolls away with the list), then the notes as a list or a grid.
-/// Selection mode (from the view menu) shows the four buttons under the navigation bar.
-final class DocumentListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+/// One place of the home screen: a page (書類, or よく使う項目) or a folder opened from either.
+/// A page has the large title; a folder has its name small and bold at the top from the start,
+/// and the round back button. Then the row with the filter, ＋新規 and the view menu (it scrolls
+/// away with the list), then the folders and notes as a list or a grid. Selection mode (from
+/// the view menu) shows the four buttons under the navigation bar. Notes and folders are
+/// dragged onto a folder to move them into it.
+final class DocumentListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
+    UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     let page: HomePage
+    /// The folder shown (its path; "" the top), or nil for the favourites page itself.
+    private(set) var folder: String?
     private unowned let library: LibraryViewController
     private(set) var options: HomeViewOptions
-    private var items: [NoteLibrary.Entry] = []
+    private var items: [HomeItem] = []
     private var collectionView: UICollectionView!
     private let header = HomeHeaderRow()
     private let selectionBar = HomeSelectionBar()
@@ -16,16 +22,17 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private var checked: Set<String> = []
     private var observers: [NSObjectProtocol] = []
 
-    init(page: HomePage, library: LibraryViewController) {
+    init(page: HomePage, library: LibraryViewController, folder: String? = nil) {
         self.page = page
         self.library = library
-        options = HomeViewOptions.load(page)
+        self.folder = folder ?? (page == .documents ? "" : nil)
+        options = HomeViewOptions.load(page, folder: folder ?? "")
         // CI screenshots: `-FlowNoteHomeLayout grid` (for this run only; nothing is kept).
         if let layout = UserDefaults.standard.string(forKey: "FlowNoteHomeLayout").flatMap(HomeLayout.init) {
             options.layout = layout
         }
         super.init(nibName: nil, bundle: nil)
-        title = page.title
+        title = isFolder ? Self.name(of: folder ?? "") : page.title
     }
 
     @available(*, unavailable)
@@ -33,23 +40,30 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
+    /// A folder (not one of the pages).
+    var isFolder: Bool { !(folder ?? "").isEmpty }
+    private static func name(of path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
+    private var optionsFolder: String { folder ?? "" }
     private var narrow: Bool { traitCollection.horizontalSizeClass == .compact }
     private var canChange: Bool { !CloudStorage.viewingOnly }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        navigationItem.largeTitleDisplayMode = .always
+        navigationItem.largeTitleDisplayMode = isFolder ? .never : .always
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeLayout())
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .systemBackground
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.dragDelegate = self
+        collectionView.dropDelegate = self
+        collectionView.dragInteractionEnabled = canChange
         collectionView.register(HomeListCell.self, forCellWithReuseIdentifier: HomeListCell.id)
         collectionView.register(HomeGridCell.self, forCellWithReuseIdentifier: HomeGridCell.id)
         collectionView.register(UICollectionReusableView.self, forSupplementaryViewOfKind: Self.headerKind, withReuseIdentifier: Self.headerKind)
-        collectionView.accessibilityIdentifier = "home.\(page.rawValue)"
+        collectionView.accessibilityIdentifier = isFolder ? "home.folder" : "home.\(page.rawValue)"
         view.addSubview(collectionView)
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action, source in self?.run(action, from: source) }
@@ -59,15 +73,15 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         emptyLabel.textAlignment = .center
         emptyLabel.font = .systemFont(ofSize: 15)
         emptyLabel.textColor = .secondaryLabel
-        header.showsNewButton = page == .documents && canChange
-        header.onNew = { [unowned self] in self.library.newMenu() }
+        header.showsNewButton = folder != nil && canChange
+        header.onNew = { [unowned self] in self.library.newMenu(in: self.folder ?? "") }
         header.onFilterMenu = { [unowned self] in self.filterMenu() }
         header.onViewMenu = { [unowned self] in self.viewMenu() }
         updateHeader()
         updateBarItems()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: HomeFavorites.changed, object: nil, queue: .main) { [weak self] _ in
-            self?.show(NoteLibrary.shared.entries)
+            self?.showLibrary()
         })
         observers.append(center.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
             self?.themeChanged()
@@ -76,7 +90,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             self.collectionView.collectionViewLayout.invalidateLayout()
             self.collectionView.reloadData()
         }
-        show(NoteLibrary.shared.entries)
+        showLibrary()
     }
 
     /// CI screenshots: `-FlowNoteHomeSelect YES` opens selection mode with the first note chosen,
@@ -84,10 +98,11 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private var ciSelectPending = UserDefaults.standard.bool(forKey: "FlowNoteHomeSelect")
 
     private func ciSelectIfAsked() {
-        guard ciSelectPending, page == .documents, canChange, let first = items.first else { return }
+        guard ciSelectPending, page == .documents, !isFolder, canChange,
+              let first = items.first(where: { !$0.isFolder }) ?? items.first else { return }
         ciSelectPending = false
         setSelecting(true)
-        checked.insert(NoteLibrary.key(first.url))
+        checked.insert(first.key)
         collectionView.reloadData()
         selectionChanged()
     }
@@ -107,26 +122,53 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.reloadData()
     }
 
-    // MARK: The notes
+    /// The folder was renamed or moved (the list now shows it at `path`).
+    func folderMoved(to path: String) {
+        folder = path
+        title = Self.name(of: path)
+    }
 
-    /// Shows the library's notes (this page's, filtered and sorted).
-    func show(_ entries: [NoteLibrary.Entry]) {
-        var shown = page == .favorites ? entries.filter { HomeFavorites.shared.contains($0.id) } : entries
+    // MARK: The notes and folders
+
+    /// Shows what the library holds here (filtered and sorted): the folder's own folders and
+    /// notes; on the favourites page, the starred ones wherever they are.
+    func showLibrary() {
+        let shared = NoteLibrary.shared
+        var shown: [HomeItem]
+        if let folder {
+            shown = shared.folders.filter { $0.parent == folder }.map(HomeItem.folder)
+                + shared.entries.filter { $0.folder == folder }.map(HomeItem.note)
+        } else {
+            let starred = HomeFavorites.shared.folders
+            shown = shared.folders.filter { starred.contains($0.path) }.map(HomeItem.folder)
+                + shared.entries.filter { HomeFavorites.shared.contains($0.id) }.map(HomeItem.note)
+        }
         shown = options.arrange(shown)
         items = shown
-        let keys = Set(shown.map { NoteLibrary.key($0.url) })
-        checked.formIntersection(keys)
+        checked.formIntersection(Set(shown.map(\.key)))
         guard isViewLoaded else { return }
         collectionView.reloadData()
-        collectionView.backgroundView = page == .favorites && items.isEmpty && options.filter != .folders ? emptyLabel : nil
+        collectionView.backgroundView = folder == nil && items.isEmpty && options.filter != .folders ? emptyLabel : nil
         if selecting { selectionChanged() }
         ciSelectIfAsked()
     }
 
-    private func model(_ entry: NoteLibrary.Entry, gridNarrow: Bool) -> HomeCellModel {
-        let date = entry.id == nil ? "iCloudから読み込み中…" : HomeDate.text(entry.modified, withTime: !gridNarrow)
-        return HomeCellModel(entry: entry, starred: HomeFavorites.shared.contains(entry.id), selecting: selecting,
-                             checked: checked.contains(NoteLibrary.key(entry.url)), dateText: date, canStar: entry.id != nil)
+    private func starred(_ item: HomeItem) -> Bool {
+        switch item {
+        case .note(let entry): return HomeFavorites.shared.contains(entry.id)
+        case .folder(let folder): return HomeFavorites.shared.contains(folder: folder.path)
+        }
+    }
+
+    private func model(_ item: HomeItem, gridNarrow: Bool) -> HomeCellModel {
+        let date: String
+        if let entry = item.entry, entry.id == nil {
+            date = "iCloudから読み込み中…"
+        } else {
+            date = HomeDate.text(item.modified, withTime: !gridNarrow)
+        }
+        return HomeCellModel(item: item, starred: starred(item), selecting: selecting, checked: checked.contains(item.key),
+                             dateText: date, canStar: item.isFolder || item.entry?.id != nil)
     }
 
     // MARK: Layout
@@ -174,19 +216,19 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let entry = items[indexPath.item]
+        let item = items[indexPath.item]
         if options.layout == .list {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: HomeListCell.id, for: indexPath) as! HomeListCell
-            cell.configure(model(entry, gridNarrow: false))
-            cell.onStar = { [weak self] in self?.toggleStar(entry) }
-            cell.onChevron = { [weak self] source in self?.showChevronMenu(from: source) }
+            cell.configure(model(item, gridNarrow: false))
+            cell.onStar = { [weak self] in self?.toggleStar(item) }
+            cell.onChevron = { [weak self] source in self?.showItemMenu(item, from: source) }
             return cell
         }
         let metrics = gridMetrics
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: HomeGridCell.id, for: indexPath) as! HomeGridCell
-        cell.configure(model(entry, gridNarrow: metrics.narrow), metrics: metrics)
-        cell.onStar = { [weak self] in self?.toggleStar(entry) }
-        cell.onChevron = { [weak self] source in self?.showChevronMenu(from: source) }
+        cell.configure(model(item, gridNarrow: metrics.narrow), metrics: metrics)
+        cell.onStar = { [weak self] in self?.toggleStar(item) }
+        cell.onChevron = { [weak self] source in self?.showItemMenu(item, from: source) }
         return cell
     }
 
@@ -206,12 +248,22 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
-        let entry = items[indexPath.item]
-        guard selecting else { return library.open(entry) }
-        let key = NoteLibrary.key(entry.url)
-        if checked.contains(key) { checked.remove(key) } else { checked.insert(key) }
+        let item = items[indexPath.item]
+        guard selecting else {
+            switch item {
+            case .note(let entry): return library.open(entry)
+            case .folder(let folder): return open(folder)
+            }
+        }
+        if checked.contains(item.key) { checked.remove(item.key) } else { checked.insert(item.key) }
         reconfigure(indexPath)
         selectionChanged()
+    }
+
+    /// The folder's own list, pushed on this page's stack (from the favourites page too).
+    func open(_ folder: NoteLibrary.Folder) {
+        let list = DocumentListViewController(page: page, library: library, folder: folder.path)
+        navigationController?.pushViewController(list, animated: true)
     }
 
     private func reconfigure(_ indexPath: IndexPath) {
@@ -225,8 +277,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !selecting, let indexPath = indexPaths.first else { return nil }
-        let entry = items[indexPath.item]
+        guard !selecting, let indexPath = indexPaths.first, case .note(let entry) = items[indexPath.item] else { return nil }
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             guard let self else { return nil }
             return self.library.contextMenu(for: entry, source: { [weak self] in self?.collectionView.cellForItem(at: indexPath) })
@@ -234,24 +285,99 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     }
 
     /// The star: on at once; off after asking.
-    private func toggleStar(_ entry: NoteLibrary.Entry) {
-        guard let id = entry.id else { return }
-        guard HomeFavorites.shared.contains(id) else { return HomeFavorites.shared.set(id, starred: true) }
-        let alert = UIAlertController(title: "「\(entry.title)」をよく使う項目から外しますか？", message: nil, preferredStyle: .alert)
+    private func toggleStar(_ item: HomeItem) {
+        let set: (Bool) -> Void
+        switch item {
+        case .note(let entry):
+            guard let id = entry.id else { return }
+            set = { HomeFavorites.shared.set(id, starred: $0) }
+        case .folder(let folder):
+            set = { HomeFavorites.shared.set(folder: folder.path, starred: $0) }
+        }
+        guard starred(item) else { return set(true) }
+        let alert = UIAlertController(title: "「\(item.title)」をよく使う項目から外しますか？", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "外す", style: .destructive) { _ in HomeFavorites.shared.set(id, starred: false) })
+        alert.addAction(UIAlertAction(title: "外す", style: .destructive) { _ in set(false) })
         present(alert, animated: true)
     }
 
-    /// The chevron's menu (empty for now). Pointed at where the chevron is now, in this page's
-    /// view: the chevron belongs to a cell that the list may give to another note while the
-    /// bubble is open (the bubble then jumped to that note's chevron).
-    private func showChevronMenu(from source: UIView) {
-        let popover = HomeEmptyPopover()
-        popover.modalPresentationStyle = .popover
-        popover.popoverPresentationController?.sourceView = view
-        popover.popoverPresentationController?.sourceRect = source.convert(source.bounds, to: view)
-        present(popover, animated: true)
+    /// The chevron's bubble: the name, then 複製 (notes), 移動, 書き出す, ゴミ箱に入れる. Pointed
+    /// at where the chevron is now, in this page's view (a cell may be given to another item
+    /// while the bubble is open).
+    private func showItemMenu(_ item: HomeItem, from source: UIView) {
+        guard canChange else { return }
+        var rows: [HomeItemMenu.Item] = []
+        if case .note(let entry) = item {
+            rows.append(.init(title: "複製", icon: "page-duplicate", id: "itemMenu.duplicate") { [weak self] in
+                self?.library.duplicate([entry]) {}
+            })
+        }
+        rows.append(.init(title: "移動", icon: "item-move", id: "itemMenu.move") { [weak self] in self?.moveNotReady() })
+        rows.append(.init(title: "書き出す", icon: "item-export", id: "itemMenu.export") { [weak self] in
+            self?.library.export([item])
+        })
+        rows.append(.init(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true, id: "itemMenu.trash") { [weak self] in
+            guard let self else { return }
+            self.library.trash([item], from: self) {}
+        })
+        HomeItemMenu.show(name: item.title, items: rows, from: source, in: view, by: self) { [weak self] name, done in
+            self?.library.rename(item, to: name, done: done)
+        }
+    }
+
+    private func moveNotReady() {
+        let alert = UIAlertController(title: "まだ使えません", message: "移動の画面は、あとで作ります。今はノートやフォルダを長押しして、フォルダの上にドラッグすると移動できます。",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    // MARK: Dragging onto a folder
+
+    func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession,
+                        at indexPath: IndexPath) -> [UIDragItem] {
+        guard canChange, !selecting else { return [] }
+        let item = UIDragItem(itemProvider: NSItemProvider())
+        item.localObject = items[indexPath.item]
+        return [item]
+    }
+
+    func collectionView(_ collectionView: UICollectionView, itemsForAddingTo session: UIDragSession,
+                        at indexPath: IndexPath, point: CGPoint) -> [UIDragItem] {
+        self.collectionView(collectionView, itemsForBeginning: session, at: indexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
+        true
+    }
+
+    /// The folder under the finger, if everything dragged may go into it (a folder never into
+    /// itself or a folder inside it).
+    private func dropTarget(_ session: UIDropSession, at indexPath: IndexPath?) -> NoteLibrary.Folder? {
+        guard let indexPath, indexPath.item < items.count, case .folder(let target) = items[indexPath.item],
+              session.localDragSession != nil else { return nil }
+        let dragged = session.items.compactMap { $0.localObject as? HomeItem }
+        guard !dragged.isEmpty else { return nil }
+        for item in dragged {
+            if case .folder(let folder) = item,
+               target.path == folder.path || target.path.hasPrefix(folder.path + "/") { return nil }
+            if item.key == target.key { return nil }
+        }
+        return target
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession,
+                        withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        guard dropTarget(session, at: destinationIndexPath) != nil else {
+            return UICollectionViewDropProposal(operation: session.localDragSession == nil ? .cancel : .forbidden)
+        }
+        return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+        guard let target = dropTarget(coordinator.session, at: coordinator.destinationIndexPath) else { return }
+        let dragged = coordinator.items.compactMap { $0.dragItem.localObject as? HomeItem }
+        library.move(dragged, into: target.path)
     }
 
     // MARK: The header row and its menus
@@ -266,12 +392,12 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         let before = options
         change(&options)
         guard options != before else { return }
-        options.save(page)
+        options.save(page, folder: optionsFolder)
         updateHeader()
         if options.layout != before.layout {
             collectionView.setCollectionViewLayout(makeLayout(), animated: false)
         }
-        show(NoteLibrary.shared.entries)
+        showLibrary()
     }
 
     private func filterMenu() -> UIMenu {
@@ -331,6 +457,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     private func updateBarItems() {
         if selecting {
+            navigationItem.hidesBackButton = true
             navigationItem.leftBarButtonItem = selectAllItem
             navigationItem.rightBarButtonItems = nil
             showDoneButton(true)
@@ -349,13 +476,31 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         })
         search.accessibilityLabel = "検索"
         search.accessibilityIdentifier = "home.search"
+        var left: [UIBarButtonItem] = []
+        if isFolder {
+            // A folder: the round back button (one level up).
+            navigationItem.hidesBackButton = true
+            let back = UIBarButtonItem(image: HomeIcon.image("folder-back"), primaryAction: UIAction { [weak self] _ in
+                self?.navigationController?.popViewController(animated: true)
+            })
+            back.accessibilityLabel = "戻る"
+            back.accessibilityIdentifier = "home.folder.back"
+            left.append(back)
+        }
         // The iPhone's floating tab panel sits at the top right: its buttons go on the left.
         if traitCollection.userInterfaceIdiom == .phone {
             navigationItem.rightBarButtonItems = nil
-            navigationItem.leftBarButtonItems = [settings, search]
+            navigationItem.leftBarButtonItems = left + [settings, search]
         } else {
+            navigationItem.leftBarButtonItems = left
             navigationItem.rightBarButtonItems = [settings, search]
         }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateBarItems()
+        showLibrary()
     }
 
     /// Selection mode's ✓ over the bar's right end, where the settings and search were: its
@@ -382,7 +527,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         guard on != selecting else { return }
         selecting = on
         checked.removeAll()
-        navigationItem.largeTitleDisplayMode = on ? .never : .always
+        navigationItem.largeTitleDisplayMode = on || isFolder ? .never : .always
         selectionBar.isHidden = !on
         updateBarItems()
         selectionChanged()
@@ -392,14 +537,18 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     }
 
     private func toggleAll() {
-        let all = Set(items.map { NoteLibrary.key($0.url) })
+        let all = Set(items.map(\.key))
         checked = checked == all ? [] : all
         collectionView.reloadData()
         selectionChanged()
     }
 
     private var enabledActions: Set<HomeSelectionBar.Action> {
-        checked.isEmpty ? [] : Set(HomeSelectionBar.Action.allCases)
+        guard !checked.isEmpty else { return [] }
+        var actions = Set(HomeSelectionBar.Action.allCases)
+        // Folders are not copied (as in the chevron's bubble).
+        if checkedItems.contains(where: \.isFolder) { actions.remove(.duplicate) }
+        return actions
     }
 
     private func selectionChanged() {
@@ -408,24 +557,22 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         selectAllItem.title = all ? "すべての選択を解除" : "すべてを選択"
     }
 
-    private var checkedEntries: [NoteLibrary.Entry] {
-        items.filter { checked.contains(NoteLibrary.key($0.url)) }
+    private var checkedItems: [HomeItem] {
+        items.filter { checked.contains($0.key) }
     }
 
     private func run(_ action: HomeSelectionBar.Action, from source: UIView) {
-        let entries = checkedEntries
-        guard !entries.isEmpty else { return }
+        let chosen = checkedItems
+        guard !chosen.isEmpty, enabledActions.contains(action) else { return }
         switch action {
         case .export:
-            library.export(entries)
+            library.export(chosen)
         case .duplicate:
-            library.duplicate(entries) { [weak self] in self?.setSelecting(false) }
+            library.duplicate(chosen.compactMap(\.entry)) { [weak self] in self?.setSelecting(false) }
         case .move:
-            let alert = UIAlertController(title: "移動はまだ使えません", message: "フォルダを作れるようになったら使えます。", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            present(alert, animated: true)
+            moveNotReady()
         case .trash:
-            library.trash(entries, from: self) { [weak self] in self?.setSelecting(false) }
+            library.trash(chosen, from: self) { [weak self] in self?.setSelecting(false) }
         }
     }
 }

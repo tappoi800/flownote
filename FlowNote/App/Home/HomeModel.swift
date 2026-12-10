@@ -63,18 +63,69 @@ enum HomeFilter: String, CaseIterable {
     }
 }
 
-/// How one page lists its notes. Kept per page on this device (UserDefaults), never in a note.
+/// A note or a folder in a list of the home screen.
+enum HomeItem {
+    case note(NoteLibrary.Entry)
+    case folder(NoteLibrary.Folder)
+
+    var title: String {
+        switch self {
+        case .note(let entry): return entry.title
+        case .folder(let folder): return folder.name
+        }
+    }
+    var url: URL {
+        switch self {
+        case .note(let entry): return entry.url
+        case .folder(let folder): return folder.url
+        }
+    }
+    var created: Date {
+        switch self {
+        case .note(let entry): return entry.created
+        case .folder(let folder): return folder.created
+        }
+    }
+    var modified: Date {
+        switch self {
+        case .note(let entry): return entry.modified
+        case .folder(let folder): return folder.modified
+        }
+    }
+    var isFolder: Bool {
+        if case .folder = self { return true }
+        return false
+    }
+    var entry: NoteLibrary.Entry? {
+        if case .note(let entry) = self { return entry }
+        return nil
+    }
+    var folder: NoteLibrary.Folder? {
+        if case .folder(let folder) = self { return folder }
+        return nil
+    }
+    /// The same item whatever form its URL has.
+    var key: String { NoteLibrary.key(url) }
+}
+
+/// How one place lists its notes: the documents page (the top), the favourites page, each folder
+/// on its own. Kept on this device (UserDefaults), never in a note.
 struct HomeViewOptions: Equatable {
     var layout: HomeLayout = .list
     var sort: HomeSort = .name
     var ascending = true
     var filter: HomeFilter = .all
 
-    static func key(_ page: HomePage) -> String { "FlowNoteHome.\(page.rawValue)" }
+    /// The top keeps the documents page's key from before folders; a folder has its own (by its
+    /// path, wherever it is opened from).
+    static func key(_ page: HomePage, folder: String = "") -> String {
+        folder.isEmpty ? "FlowNoteHome.\(page.rawValue)" : "\(folderPrefix)\(folder)"
+    }
+    static let folderPrefix = "FlowNoteHome.folder."
 
-    static func load(_ page: HomePage, from defaults: UserDefaults = .standard) -> HomeViewOptions {
+    static func load(_ page: HomePage, folder: String = "", from defaults: UserDefaults = .standard) -> HomeViewOptions {
         var options = HomeViewOptions()
-        guard let saved = defaults.dictionary(forKey: key(page)) as? [String: String] else { return options }
+        guard let saved = defaults.dictionary(forKey: key(page, folder: folder)) as? [String: String] else { return options }
         if let layout = saved["layout"].flatMap(HomeLayout.init) { options.layout = layout }
         if let sort = saved["sort"].flatMap(HomeSort.init) { options.sort = sort }
         if let ascending = saved["ascending"] { options.ascending = ascending == "yes" }
@@ -82,9 +133,21 @@ struct HomeViewOptions: Equatable {
         return options
     }
 
-    func save(_ page: HomePage, to defaults: UserDefaults = .standard) {
+    func save(_ page: HomePage, folder: String = "", to defaults: UserDefaults = .standard) {
         defaults.set(["layout": layout.rawValue, "sort": sort.rawValue, "ascending": ascending ? "yes" : "no",
-                      "filter": filter.rawValue], forKey: Self.key(page))
+                      "filter": filter.rawValue], forKey: Self.key(page, folder: folder))
+    }
+
+    /// A folder renamed or moved keeps its settings (and the folders in it theirs).
+    static func moveFolder(from old: String, to new: String, in defaults: UserDefaults = .standard) {
+        guard old != new, !old.isEmpty else { return }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(folderPrefix) {
+            let path = String(key.dropFirst(folderPrefix.count))
+            guard path == old || path.hasPrefix(old + "/") else { continue }
+            let moved = new + path.dropFirst(old.count)
+            defaults.set(defaults.object(forKey: key), forKey: folderPrefix + moved)
+            defaults.removeObject(forKey: key)
+        }
     }
 
     /// Choosing a sort in the menu: the one in use again turns its direction round; another
@@ -98,14 +161,21 @@ struct HomeViewOptions: Equatable {
         }
     }
 
-    /// The notes to show, in order. Notes are the only kind there is so far: "フォルダ" shows
-    /// none, and "タイプ" sorts by name.
-    func arrange(_ entries: [NoteLibrary.Entry]) -> [NoteLibrary.Entry] {
-        guard filter != .folders else { return [] }
-        func byName(_ a: NoteLibrary.Entry, _ b: NoteLibrary.Entry) -> ComparisonResult {
+    /// The items to show, in order: the folders first (each kind in the chosen order), as the
+    /// filter allows.
+    func arrange(_ items: [HomeItem]) -> [HomeItem] {
+        let shown = items.filter {
+            switch filter {
+            case .all: return true
+            case .documents: return !$0.isFolder
+            case .folders: return $0.isFolder
+            }
+        }
+        func byName(_ a: HomeItem, _ b: HomeItem) -> ComparisonResult {
             a.title.localizedStandardCompare(b.title)
         }
-        return entries.sorted { a, b in
+        return shown.sorted { a, b in
+            if a.isFolder != b.isFolder { return a.isFolder }
             var order: ComparisonResult
             switch sort {
             case .created: order = a.created == b.created ? .orderedSame : (a.created < b.created ? .orderedAscending : .orderedDescending)
@@ -143,6 +213,33 @@ final class HomeFavorites {
         if starred { ids.insert(id) } else { ids.remove(id) }
         guard ids != before else { return }
         defaults.set(ids.map(\.uuidString).sorted(), forKey: Self.key)
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    // Folders, by their path.
+    static let foldersKey = "FlowNoteHome.favoriteFolders"
+
+    var folders: Set<String> { Set(defaults.stringArray(forKey: Self.foldersKey) ?? []) }
+
+    func contains(folder path: String) -> Bool { folders.contains(path) }
+
+    func set(folder path: String, starred: Bool) {
+        var paths = folders
+        let before = paths
+        if starred { paths.insert(path) } else { paths.remove(path) }
+        guard paths != before else { return }
+        defaults.set(paths.sorted(), forKey: Self.foldersKey)
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    /// A folder renamed or moved stays starred (and the starred folders in it).
+    func moveFolder(from old: String, to new: String) {
+        guard old != new else { return }
+        let paths = Set(folders.map { path -> String in
+            path == old || path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : path
+        })
+        guard paths != folders else { return }
+        defaults.set(paths.sorted(), forKey: Self.foldersKey)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
 }
@@ -219,4 +316,8 @@ enum HomeColors {
     static var toolbarDestructive: UIColor { color("toolbar.destructive", .systemRed) }
     static var chevron: UIColor { color("chevron", .label) }
     static var chevronSmall: UIColor { color("chevronSmall", .tertiaryLabel) }
+    static var folder: UIColor { color("folder", .systemGray2) }
+    static var folderChevron: UIColor { color("folderChevron", .tertiaryLabel) }
+    static var menuDestructive: UIColor { color("menu.destructive", .systemRed) }
+    static var nameField: UIColor { color("menu.nameField", .tertiarySystemFill) }
 }
