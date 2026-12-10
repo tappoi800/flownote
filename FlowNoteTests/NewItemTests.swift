@@ -91,6 +91,47 @@ final class NewItemTests: XCTestCase {
         XCTAssertFalse(TemplateLibrary.shared.items.contains { $0.name == "自分の表紙" })
     }
 
+    /// Covers added from a PDF and a picture are there after the app starts again: the
+    /// collection says when it has been read in (the lists then show them), and the settings
+    /// list has 「PDF・画像から追加」 as its first row.
+    func testOwnCoversAreListedAgainAfterARelaunch() throws {
+        let folder = root.appendingPathComponent("Covers")
+        let first = expectation(description: "first read")
+        let covers = TemplateLibrary(root: folder, builtIn: TemplateLibrary.coverBuiltIn) { first.fulfill() }
+        wait(for: [first], timeout: 5)
+        XCTAssertTrue(covers.isLoaded)
+        let announced = expectation(forNotification: TemplateLibrary.changed, object: covers)
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            context.beginPage()
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 595, height: 842))
+        }
+        try covers.importPDF(pdf, name: "PDFの表紙")
+        wait(for: [announced], timeout: 1)
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 40)).image { context in
+            UIColor.systemPink.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 30, height: 40))
+        }
+        try covers.importImage(picture, name: "画像の表紙")
+        covers.waitForWrites()
+
+        // The app again: nothing of the user's until read in, then both, with their PDFs.
+        let again = expectation(description: "read again")
+        let relaunched = TemplateLibrary(root: folder, builtIn: TemplateLibrary.coverBuiltIn) { again.fulfill() }
+        let readIn = expectation(forNotification: TemplateLibrary.changed, object: relaunched)
+        wait(for: [again, readIn], timeout: 5)
+        XCTAssertEqual(relaunched.items.suffix(2).map(\.name), ["PDFの表紙", "画像の表紙"])
+        XCTAssertTrue(relaunched.items.suffix(2).allSatisfy { relaunched.pdfPage(of: $0) != nil })
+
+        let screen = TemplatesViewController(library: relaunched, title: "表紙")
+        screen.loadViewIfNeeded()
+        XCTAssertEqual(screen.tableView.numberOfSections, 2)
+        XCTAssertEqual(screen.tableView.numberOfRows(inSection: 0), 1)
+        XCTAssertEqual(screen.tableView.numberOfRows(inSection: 1), TemplateLibrary.coverBuiltIn.count + 2)
+        let add = screen.tableView(screen.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(add.accessibilityIdentifier, "templates.add")
+    }
+
     func testTheChoicesAreRememberedAndADeletedOneFallsBack() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "NewItemTests-\(UUID().uuidString)"))
         let covers = TemplateLibrary(root: root.appendingPathComponent("Covers"), builtIn: TemplateLibrary.coverBuiltIn)

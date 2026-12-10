@@ -139,6 +139,11 @@ final class NewNoteViewController: UIViewController, UICollectionViewDataSource,
     private let heading = UILabel()
     private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private var creating = false
+    private var observers: [NSObjectProtocol] = []
+    /// The choices were made before the user's own templates (or covers) had been read in: made
+    /// again once they have (the one used last may be one of them).
+    private var paperGuessed: Bool
+    private var coverGuessed: Bool
 
     /// The note goes into `folder` ("" the top); `onCreated` gets it (after the screen has gone).
     init(folder: String, onCreated: @escaping (Result<URL, Error>) -> Void) {
@@ -146,7 +151,13 @@ final class NewNoteViewController: UIViewController, UICollectionViewDataSource,
         self.onCreated = onCreated
         paper = NewNoteChoices.paper()
         cover = NewNoteChoices.cover()
+        paperGuessed = !TemplateLibrary.shared.isLoaded
+        coverGuessed = !TemplateLibrary.covers.isLoaded
         super.init(nibName: nil, bundle: nil)
+        for library in [TemplateLibrary.shared, TemplateLibrary.covers] {
+            observers.append(NotificationCenter.default.addObserver(forName: TemplateLibrary.changed, object: library,
+                                                                    queue: .main) { [weak self] _ in self?.templatesChanged() })
+        }
         modalPresentationStyle = .formSheet
         preferredContentSize = Self.sheet
     }
@@ -260,6 +271,27 @@ final class NewNoteViewController: UIViewController, UICollectionViewDataSource,
                 column.picture.image = image
             }
         }
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// A collection was read in or changed: its list again, the choice made again when it was a
+    /// guess, and a chosen item that is gone replaced by the first.
+    private func templatesChanged() {
+        if paperGuessed, TemplateLibrary.shared.isLoaded {
+            paperGuessed = false
+            paper = NewNoteChoices.paper()
+        }
+        if coverGuessed, TemplateLibrary.covers.isLoaded {
+            coverGuessed = false
+            cover = NewNoteChoices.cover()
+        }
+        if TemplateLibrary.shared.item(paper.id) == nil { paper = TemplateLibrary.shared.items[0] }
+        if TemplateLibrary.covers.item(cover.id) == nil { cover = TemplateLibrary.noCover }
+        updateColumns()
+        grid.reloadData()
     }
 
     private func choose(_ item: TemplateLibrary.Item) {
