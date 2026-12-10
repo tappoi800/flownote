@@ -189,7 +189,7 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
 
           # The home screen with the demo note in it: list, grid, and selection mode.
-          for shot in "list::" "grid:-FlowNoteHomeLayout grid:" "select:-FlowNoteHomeLayout grid:-FlowNoteHomeSelect YES"; do
+          for shot in "list::" "grid:-FlowNoteHomeLayout grid:" "select:-FlowNoteHomeLayout grid:-FlowNoteHomeSelect YES" "new-bubble::-FlowNoteHomeNew bubble" "new-note::-FlowNoteHomeNew note" "new-folder::-FlowNoteHomeNew folder"; do
             name="${shot%%:*}"; rest="${shot#*:}"; layout="${rest%%:*}"; select="${rest#*:}"
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             # shellcheck disable=SC2086
