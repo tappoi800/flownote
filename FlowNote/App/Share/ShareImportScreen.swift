@@ -63,12 +63,12 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
     private var batch: FileImportBatch?
     private var observer: NSObjectProtocol?
 
-    init(files: SharedFiles, editor: InkNoteViewController?,
+    init(files: SharedFiles, editor: InkNoteViewController?, destination: ShareDestination = .folder(""),
          finished: @escaping (_ open: (URL, Int?)?, _ report: (String, String)?) -> Void) {
         self.files = files
         self.editor = files.canGoIntoNote ? editor : nil
         self.finished = finished
-        destination = ShareDestination.remembered()
+        self.destination = destination
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -298,13 +298,19 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
         navigationController?.pushViewController(picker, animated: true)
     }
 
+    /// 「読み込む場所」 set (as the bubble does).
+    func choose(_ chosen: Place) {
+        place = chosen
+        update()
+    }
+
+    /// The field's value and its ⌃⌄ (for the tests).
+    var placeParts: (card: UIView, value: UILabel, arrows: UIImageView) { (placeCard, placeValue, placeArrows) }
+
     func choosePosition() {
         let groups = [Place.allCases.map { CheckMenu.Row(title: $0.title, checked: $0 == place, id: "\($0.rawValue)") }]
         let menu = CheckMenu(groups: groups, keepsOpen: false) { [weak self] id in
-            if let raw = Int(id), let chosen = Place(rawValue: raw) {
-                self?.place = chosen
-                self?.update()
-            }
+            if let raw = Int(id), let chosen = Place(rawValue: raw) { self?.choose(chosen) }
             return []
         }
         Bubble.present(menu, from: placeCard, rect: placeArrows.frame, by: self, arrows: [.up, .down])
@@ -358,7 +364,6 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
             }
             return
         }
-        destination.remember()
         switch destination {
         case .note(let url):
             showProgress("読み込み中…")

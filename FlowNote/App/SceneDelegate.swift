@@ -7,6 +7,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var themeObserver: NSObjectProtocol?
     private var root: RootViewController?
+    private static var ciWindowsMade = 0
 
     func scene(
         _ scene: UIScene,
@@ -34,6 +35,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.openSessions.count < 2 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
+            }
+        }
+        // CI: the windows' home screens with these folders open ("a|b": the first window a, the next b).
+        if let folders = UserDefaults.standard.string(forKey: "FlowNoteCIOpenFolders") {
+            let parts = folders.split(separator: "|").map(String.init)
+            let index = Self.ciWindowsMade
+            Self.ciWindowsMade += 1
+            if index < parts.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak root] in root?.ciOpenFolder(parts[index]) }
             }
         }
         receive(connectionOptions.urlContexts.map(\.url), in: session)

@@ -148,6 +148,16 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
     }
 
+    /// The folder open on the page shown ("" none: 書類 or よく使う項目 itself), as this window
+    /// shows it now: where files shared to this window go first.
+    var openFolder: String {
+        let lists = stacks[page]?.viewControllers.compactMap { $0 as? DocumentListViewController } ?? []
+        return lists.last?.folder ?? ""
+    }
+
+    /// The stack of a page's lists (a folder opened is pushed on it).
+    func stack(of page: HomePage) -> UINavigationController? { stacks[page] }
+
     /// Shows a page (its list keeps its place and settings).
     func select(_ page: HomePage) {
         let old = stacks[self.page]

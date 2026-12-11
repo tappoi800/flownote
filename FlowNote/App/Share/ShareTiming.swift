@@ -104,6 +104,8 @@ extension RootViewController {
 enum CIWindows {
     static var receivedIn = ""
     static var lastActive = ""
+    /// Where the last share sheet started (its 「読み込み先」).
+    static var shareStart: ShareDestination?
     private static var timer: Timer?
 
     static func watch() {
@@ -114,7 +116,11 @@ enum CIWindows {
 
     static func write() {
         let app = UIApplication.shared
+        // Where a sheet shown now in the window used last would start, and where the last one did.
+        let lastRoot = app.connectedScenes.first { $0.session.persistentIdentifier == lastActive }
+            .flatMap { ($0 as? UIWindowScene)?.windows.first?.rootViewController as? RootViewController }
         let line = "connected=\(app.connectedScenes.count) sessions=\(app.openSessions.count) received=\(receivedIn) lastActive=\(lastActive)"
+            + " start=\(name(shareStart)) lastActiveStart=\(name(lastRoot?.shareStart))"
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ci-windows.txt")
         try? Data(line.utf8).write(to: url, options: .atomic)
         // The UI test reads it here (it cannot read the app's files): a tiny label on each window.
@@ -136,6 +142,14 @@ enum CIWindows {
     }
 
     private static let labelTag = 0xC1_0E
+
+    private static func name(_ destination: ShareDestination?) -> String {
+        switch destination {
+        case .folder(let path)?: return path.isEmpty ? "Documents" : path
+        case .note?: return "note"
+        case nil: return "-"
+        }
+    }
 
     /// The file a `flownote-ci://share?path=<path>` link stands for (nil: not such a link).
     static func sharedFile(_ url: URL) -> URL? {

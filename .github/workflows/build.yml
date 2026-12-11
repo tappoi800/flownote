@@ -204,7 +204,7 @@ jobs:
           # Files shared to FlowNote: the sheet on the home screen (one file, several, a zip),
           # 「場所を選択」 and its filter, over an open note (現在の書類 and its bubble); and
           # 設定 → 表紙 with a cover added from a picture, then the new-note screen's covers.
-          for shot in "home:" "files:" "place:" "filter:" "zip:" "current:-FlowNoteOpenDemo YES" "position:-FlowNoteOpenDemo YES" "covers:" "new-covers:"; do
+          for shot in "home:" "files:" "place:" "filter:" "zip:" "current:-FlowNoteOpenDemo YES" "current-before:-FlowNoteOpenDemo YES" "current-end:-FlowNoteOpenDemo YES" "position:-FlowNoteOpenDemo YES" "covers:" "new-covers:"; do
             kind="${shot%%:*}"; extra="${shot#*:}"
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             # shellcheck disable=SC2086
@@ -881,8 +881,8 @@ jobs:
           # Windows: a file shared with one window, two windows, and FlowNote not running (the UI
           # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          cp shots/1-launch.png "$DATA/tmp/ci-share.png"
-          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/tmp/ci-share.png")"
+          # The link stands for the PDF below (in Documents: the app's tmp is emptied when the test installs it).
+          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/Documents/ci-share.pdf")"
           # A small PDF in FlowNote's folder in the Files app (shared from there by the test).
           python3 - "$DATA/Documents/ci-share.pdf" <<'PY'
           import sys

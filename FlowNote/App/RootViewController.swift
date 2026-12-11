@@ -270,9 +270,41 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// Where files shared to this window go first: the folder this window's home screen has
+    /// open; Documents when a note is open or the home screen shows 書類 / よく使う項目 itself.
+    var shareStart: ShareDestination { .folder(showsHome ? library.openFolder : "") }
+
+    /// CI (`-FlowNoteCIOpenFolders`): the home screen with `path` open, each folder pushed in
+    /// turn as tapping it does (made first when missing).
+    func ciOpenFolder(_ path: String) {
+        // After the remembered tabs are back (one of them may be chosen then).
+        guard !restoringSession else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.ciOpenFolder(path) }
+            return
+        }
+        let names = path.split(separator: "/").map(String.init)
+        var parent = ""
+        for name in names {
+            let here = parent.isEmpty ? name : parent + "/" + name
+            if (try? NoteLibrary.shared.existingDirectory(here)) == nil { _ = try? NoteLibrary.shared.createFolder(named: name, in: parent) }
+            parent = here
+        }
+        select(nil)
+        library.select(.documents)
+        guard let stack = library.stack(of: .documents) else { return }
+        stack.popToRootViewController(animated: false)
+        var opened = ""
+        for name in names {
+            opened = opened.isEmpty ? name : opened + "/" + name
+            stack.pushViewController(DocumentListViewController(page: .documents, library: library, folder: opened), animated: false)
+        }
+    }
+
     /// The sheet over whatever is on top (the home screen, or the note being written in).
     func showShareSheet(_ files: SharedFiles, skipped: [String] = []) {
-        let sheet = ShareImportViewController(files: files, editor: showsHome ? nil : editor) { [weak self] open, report in
+        let start = shareStart
+        CIWindows.shareStart = start
+        let sheet = ShareImportViewController(files: files, editor: showsHome ? nil : editor, destination: start) { [weak self] open, report in
             guard let self else { return }
             if let open {
                 let (url, page) = open
