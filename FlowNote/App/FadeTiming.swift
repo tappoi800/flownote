@@ -48,6 +48,7 @@ extension RootViewController {
             let recorder = FrameRecorder()
             recorder.start()
             var shown: [Double] = []
+            var shownAt: [Double] = []
             var ran = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 recorder.mark()
@@ -63,7 +64,10 @@ extension RootViewController {
                     }
                     let fade = self.fadeForCI
                     if fade.running { ran = true }
-                    if steps[i].0 == "home" { shown.append(Double(fade.running ? fade.leftShown ?? 1 : (ran ? 0 : 1))) }
+                    if steps[i].0 == "home" {
+                        shown.append(Double(fade.running ? fade.leftShown ?? 1 : (ran ? 0 : 1)))
+                        shownAt.append(fade.running ? fade.at ?? -1 : -1)
+                    }
                     done = (ran && !fade.running) || frames > 60
                 }.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
@@ -72,6 +76,7 @@ extension RootViewController {
                     row["round"] = round
                     row["faded"] = ran
                     row["shown"] = shown.map { ($0 * 100).rounded() / 100 }
+                    row["shownAt"] = shownAt.map { ($0 * 1000).rounded() }
                     row["libraryNotes"] = NoteLibrary.shared.entries.count
                     rows.append(row)
                     step(i + 1)

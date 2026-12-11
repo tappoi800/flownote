@@ -38,7 +38,9 @@ final class ContentFade {
         fade.keyTimes = Self.times.map { NSNumber(value: $0 / Self.duration) }
         fade.calculationMode = .linear
         fade.duration = Self.duration
-        fade.beginTime = picture.layer.convertTime(start, from: nil)
+        // Counted from when it reaches the screen (no begin time: the render server's time it
+        // was sent), from the second value (the frame before was the first).
+        fade.timeOffset = Self.times[1]
         fade.fillMode = .backwards
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -63,6 +65,12 @@ final class ContentFade {
         let ends = self.ends
         self.ends = []
         ends.forEach { $0() }
+    }
+
+    /// Seconds into the table now (the render server's clock), for CI.
+    var elapsed: Double? {
+        guard isRunning, let fade = picture.layer.animation(forKey: "fade"), fade.beginTime > 0 else { return nil }
+        return picture.layer.convertTime(CACurrentMediaTime(), from: nil) - fade.beginTime + fade.timeOffset
     }
 
     /// How much of the note screen shows now (the render server's value), for CI.

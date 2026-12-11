@@ -531,17 +531,19 @@ final class RootViewController: UIViewController {
             self.fade?.finish()
             let fade = ContentFade(picture, over: self.view, from: CACurrentMediaTime() - ContentFade.times[1])
             self.fade = fade
-            CATransaction.flush()
-            DispatchQueue.main.async { [weak self] in
+            // The next frame, once the picture went to the screen (sent at the end of this turn
+            // of the run loop: work queued now would come first and hold it back).
+            DisplayLinkLoop { [weak self] done in
+                done = true
                 guard let self, self.tabChanges == change, self.selected != nil else { return fade.finish() }
                 self.selectTab(nil, leaving: fade)
-            }
+            }.start()
         }.start()
     }
 
     /// CI: a fade is under way, and how much of the note screen still shows.
-    var fadeForCI: (running: Bool, leftShown: CGFloat?) {
-        (fade?.isRunning ?? false, fade?.shown)
+    var fadeForCI: (running: Bool, leftShown: CGFloat?, at: Double?) {
+        (fade?.isRunning ?? false, fade?.shown, fade?.elapsed)
     }
 
     /// Any change of tab but the fade to the home screen: at once.
