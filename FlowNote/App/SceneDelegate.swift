@@ -8,6 +8,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var themeObserver: NSObjectProtocol?
     private var root: RootViewController?
     private static var ciWindowsMade = 0
+    /// The windows (their sessions' ids), the one used last first: 「別ウィンドウで開く」 sends a
+    /// tab to the one used last of the others.
+    static private(set) var windowsUsed: [String] = []
 
     func scene(
         _ scene: UIScene,
@@ -71,10 +74,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         CIWindows.lastActive = scene.session.persistentIdentifier
+        Self.windowsUsed.removeAll { $0 == scene.session.persistentIdentifier }
+        Self.windowsUsed.insert(scene.session.persistentIdentifier, at: 0)
         Self.takeSharedFiles(in: scene)
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        Self.windowsUsed.removeAll { $0 == scene.session.persistentIdentifier }
         // A window closed: it no longer asks for shared files (the one used next will).
         scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "FALSEPREDICATE")
     }

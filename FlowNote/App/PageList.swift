@@ -205,6 +205,9 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     private let note: NoteDocument
     private let current: Int
     private let onSelect: (Int) -> Void
+    /// Pages moved or copied (the move screen): where they went (the target, the note they went
+    /// into, the first of them there). Unset: a message says so here.
+    var onMoved: ((PageTransfer.Target, URL, Int) -> Void)?
 
     private let header = UIView()
     private let selectButton = UIButton(type: .system)
@@ -458,7 +461,8 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
             case .note(let url): target = .note(url)
             }
             let now = self.indices(ids)
-            PageTransfer.send(now, of: self.note, to: target, copy: choice.copy) { [weak self] result in
+            var first = 0
+            PageTransfer.send(now, of: self.note, to: target, copy: choice.copy, placed: { first = $0 }) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success(let url):
@@ -466,6 +470,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
                         self.chosen.removeAll { ids.contains($0) }
                         self.updateChosen()
                     }
+                    if let onMoved = self.onMoved { return onMoved(target, url, first) }
                     let name = url.deletingPathExtension().lastPathComponent
                     self.showToast(choice.copy ? "「\(name)」にコピーしました" : "「\(name)」に移動しました")
                 case .failure(let error):

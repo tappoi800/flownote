@@ -33,23 +33,31 @@ final class HomeItemMenu: UIViewController, UITextFieldDelegate {
         self.name = name
         self.rename = rename
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: Self.width, height: Self.height(rows: items.count))
+        preferredContentSize = CGSize(width: Self.width, height: Self.height(items))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    static func height(rows: Int) -> CGFloat {
-        fieldTop + fieldHeight + fieldGap + MenuCardView.height(rows: rows, rowHeight: rowHeight) + bottom
+    static func height(_ items: [Item]) -> CGFloat {
+        fieldTop + fieldHeight + fieldGap + MenuCardView.height(items: items, rowHeight: rowHeight) + bottom
     }
 
-    /// Shows the menu beside `chevron` (to its left, or right when there is no room).
+    /// Shows the menu beside `chevron` (to its left, or right when there is no room); `below`:
+    /// under it, its arrow pointing up (a tab's chevron).
+    @discardableResult
     static func show(name: String, items: [Item], from chevron: UIView, in host: UIView, by presenter: UIViewController,
-                     rename: @escaping (String, @escaping (String) -> Void) -> Void) {
+                     below: Bool = false, rename: @escaping (String, @escaping (String) -> Void) -> Void) -> HomeItemMenu {
         let menu = HomeItemMenu(name: name, items: items, rename: rename)
         let centre = chevron.convert(CGPoint(x: chevron.bounds.midX, y: chevron.bounds.midY), to: host)
-        let rect = CGRect(x: centre.x - reach, y: centre.y - 0.5, width: 2 * reach, height: 1)
-        Bubble.present(menu, from: host, rect: rect, by: presenter, arrows: [.right, .left], background: PageMenuBubble.self)
+        if below {
+            let rect = CGRect(x: centre.x - 0.5, y: centre.y, width: 1, height: reach + 4)
+            Bubble.present(menu, from: host, rect: rect, by: presenter, arrows: [.up], background: PageMenuBubble.self)
+        } else {
+            let rect = CGRect(x: centre.x - reach, y: centre.y - 0.5, width: 2 * reach, height: 1)
+            Bubble.present(menu, from: host, rect: rect, by: presenter, arrows: [.right, .left], background: PageMenuBubble.self)
+        }
+        return menu
     }
 
     override func viewDidLoad() {
@@ -84,7 +92,7 @@ final class HomeItemMenu: UIViewController, UITextFieldDelegate {
         field.frame = fieldBack.bounds.inset(by: UIEdgeInsets(top: 0, left: 16.5, bottom: 0, right: 8))
         let top = Self.fieldTop + Self.fieldHeight + Self.fieldGap
         card.frame = CGRect(x: Self.cardSide, y: top, width: w - 2 * Self.cardSide,
-                            height: MenuCardView.height(rows: items.count, rowHeight: Self.rowHeight))
+                            height: MenuCardView.height(items: items, rowHeight: Self.rowHeight))
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

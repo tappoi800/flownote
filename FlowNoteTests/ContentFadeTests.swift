@@ -2,51 +2,42 @@ import UIKit
 import XCTest
 @testable import FlowNote
 
-/// The fade between the home screen and a note (`ContentFade`): the screen left is laid over the
-/// new one, 44 % faded in the first frame, letting the pen through, and is taken away at the end.
+/// A note → the home screen (`ContentFade`): the note screen (a picture of it) lies over the
+/// home screen where it was, letting the pen through, fades by the opacities measured on
+/// Goodnotes' video, and is taken away at the end.
 final class ContentFadeTests: XCTestCase {
-    func testTheScreenLeftFadesOverTheNewOneAndLetsThePenThrough() {
+    func testTheNoteScreenFadesOverTheHomeScreenAndLetsThePenThrough() {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         let container = UIView(frame: window.bounds)
         window.addSubview(container)
         window.isHidden = false
-        let newScreen = UIView(frame: container.bounds)
-        container.addSubview(newScreen)
-        let left = UIView()
-        let animator = ContentFade.run(left, over: container)
-        XCTAssertTrue(container.subviews.last === left, "over the new screen")
-        XCTAssertEqual(left.frame, container.bounds, "where it was: not moved, not scaled")
-        XCTAssertEqual(1 - ContentFade.firstFrame, 0.56, accuracy: 0.001, "44 % of the way in the first frame")
-        if let shown = left.layer.presentation()?.opacity {
-            XCTAssertEqual(shown, 0.56, accuracy: 0.02, "the screen left, as drawn first")
-        }
-        XCTAssertFalse(left.isUserInteractionEnabled)
-        XCTAssertTrue(container.hitTest(CGPoint(x: 400, y: 300), with: nil) === newScreen, "the pen goes to the new screen at once")
-        XCTAssertEqual(animator.duration, 0.30, accuracy: 0.001)
-        ContentFade.finish(animator)
-        XCTAssertNil(left.superview, "taken away at the end")
+        let home = UIView(frame: container.bounds)
+        container.addSubview(home)
+        let note = UIView()
+        let fade = ContentFade(note, over: container, from: CACurrentMediaTime())
+        XCTAssertTrue(container.subviews.last === note, "over the home screen")
+        XCTAssertEqual(note.frame, container.bounds, "where it was: not moved, not scaled")
+        XCTAssertTrue(note.autoresizingMask.isEmpty, "fixed, whatever happens under it")
+        XCTAssertNotNil(note.layer.animation(forKey: "fade"))
+        XCTAssertFalse(note.isUserInteractionEnabled)
+        XCTAssertTrue(container.hitTest(CGPoint(x: 400, y: 300), with: nil) === home, "the pen goes to the home screen at once")
+        XCTAssertTrue(fade.isRunning)
+        var ended = false
+        fade.whenDone { ended = true }
+        fade.finish()
+        XCTAssertTrue(ended)
+        XCTAssertFalse(fade.isRunning)
+        XCTAssertNil(note.superview, "taken away at the end")
     }
 
-    func testTheCurveIsQuickAtFirstAndSettlesSlowly() {
-        // The curve as measured on Goodnotes' video (60 frames a second, from its first moving frame).
-        let measured: [Double] = [0.438, 0.484, 0.527, 0.571, 0.611, 0.654, 0.692, 0.733, 0.769, 0.805,
-                                  0.836, 0.869, 0.896, 0.925, 0.943, 0.964, 0.981, 0.991, 0.998]
-        let timing = UICubicTimingParameters(controlPoint1: ContentFade.controlPoint1, controlPoint2: ContentFade.controlPoint2)
-        let p1 = timing.controlPoint1, p2 = timing.controlPoint2
-        func progress(_ x: Double) -> Double {
-            // The bezier's y where its x is `x` (by halving).
-            var lo = 0.0, hi = 1.0
-            func at(_ s: Double, _ a: Double, _ b: Double) -> Double { 3 * (1 - s) * (1 - s) * s * a + 3 * (1 - s) * s * s * b + s * s * s }
-            for _ in 0..<60 {
-                let mid = (lo + hi) / 2
-                if at(mid, Double(p1.x), Double(p2.x)) < x { lo = mid } else { hi = mid }
-            }
-            return at(lo, Double(p1.y), Double(p2.y))
-        }
-        let first = Double(ContentFade.firstFrame)
-        for (i, value) in measured.enumerated() {
-            let x = min(Double(i) / 60 / ContentFade.duration, 1)
-            XCTAssertEqual(first + (1 - first) * progress(x), value, accuracy: 0.01, "frame \(i + 1)")
+    func testTheOpacitiesAreGoodnotes() {
+        // Measured on Goodnotes' video (60 frames a second, from the button pressed).
+        XCTAssertEqual(ContentFade.times, [0, 0.017, 0.033, 0.050, 0.067, 0.100, 0.133, 0.167, 0.200, 0.233, 0.267, 0.300, 0.317])
+        XCTAssertEqual(ContentFade.opacities, [1, 1, 0.91, 0.85, 0.77, 0.63, 0.49, 0.36, 0.23, 0.13, 0.05, 0.01, 0])
+        XCTAssertEqual(ContentFade.opacities.first, 1, "the first frame as it was")
+        for (a, b) in zip(ContentFade.opacities, ContentFade.opacities.dropFirst()) {
+            XCTAssertLessThanOrEqual(b, a, "never back up")
+            XCTAssertLessThanOrEqual(a - b, 0.15, "no big jump")
         }
     }
 }

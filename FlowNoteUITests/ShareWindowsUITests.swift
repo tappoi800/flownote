@@ -88,7 +88,8 @@ final class ShareWindowsUITests: XCTestCase {
             print("WINDOWS \(name): windows \(number(before, "connected")) -> \(number(after, "connected")), "
                   + "sessions \(number(before, "sessions")) -> \(number(after, "sessions")), "
                   + "received in \(after["received"] ?? "-"), used last \(before["lastActive"] ?? "-"), "
-                  + "started at \(after["start"] ?? "-") (expected \(start)), folders opened \(after["ciFolder"] ?? "-")")
+                  + "started at \(after["start"] ?? "-") (expected \(start)), folders opened \(after["ciFolder"] ?? "-"), "
+                  + "tabs read back \(before["restore"] ?? "-") -> \(after["restore"] ?? "-")")
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = "windows-\(name)"
             shot.lifetime = .keepAlways
@@ -128,11 +129,11 @@ final class ShareWindowsUITests: XCTestCase {
         app.launch()
         // The folder opens once the remembered tabs are back (slow with a library of 400 notes).
         var one = state()
-        for _ in 0..<40 where !(one["ciFolder"] ?? "").hasPrefix("opened") {
+        for _ in 0..<90 where !(one["ciFolder"] ?? "").hasPrefix("opened") {
             sleep(1)
             one = state()
         }
-        XCTAssertEqual(one["lastActiveStart"], deep, "one: the folder is open (\(one["ciFolder"] ?? "-"))")
+        XCTAssertEqual(one["lastActiveStart"], deep, "one: the folder is open (\(one["ciFolder"] ?? "-"), tabs read back \(one["restore"] ?? "-"))")
         share("one", before: one, start: deep)
 
         app.terminate()

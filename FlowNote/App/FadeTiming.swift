@@ -1,13 +1,12 @@
 import UIKit
 
-// MARK: - CI: frame drops of the fade between the home screen and a note
+// MARK: - CI: the fade between a note and the home screen
 
 extension RootViewController {
-    /// CI (`-FlowNoteFadeTiming YES`): the frames that came late while the home screen fades
-    /// into a note (as a note tapped there) and the note back into the home screen (the home
-    /// button), three rounds, with 200 notes and 30 folders in the library. Written to
-    /// fade-timing.json, with whether the fade ran and how much of the screen left showed in
-    /// its first frame.
+    /// CI (`-FlowNoteFadeTiming YES`): a note opened from the home screen (at once: no fade) and
+    /// the home button (the note screen fading out), three rounds, with 200 notes and 30 folders
+    /// in the library. Written to fade-timing.json: the frames that came late, whether a fade
+    /// ran, and for the home button how much of the note screen showed in each frame.
     func runFadeTiming() {
         let library = NoteLibrary.shared
         if (try? library.existingDirectory("棚01")) == nil {
@@ -36,7 +35,7 @@ extension RootViewController {
             return finishCIRun()
         }
         let steps: [(String, () -> Void)] = [
-            ("open", { [weak self] in self?.openNote(at: url, fade: true) }),
+            ("open", { [weak self] in self?.openNote(at: url) }),
             ("home", { [weak self] in self?.showHome() }),
         ]
         var rows = results
@@ -48,27 +47,36 @@ extension RootViewController {
             }
             let recorder = FrameRecorder()
             recorder.start()
-            var firstShown: CGFloat?
+            var shown: [Double] = []
+            var shownAt: [Double] = []
             var ran = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 recorder.mark()
                 steps[i].1()
-                // The note is read in the background first: the fade starts when it is shown.
+                // Each frame from the button: how much of the note screen shows (1 before the
+                // fade starts), until it is gone.
                 var frames = 0
                 DisplayLinkLoop { done in
                     frames += 1
-                    if let fade = self?.fadeForCI, fade.running, !ran {
-                        ran = true
-                        firstShown = fade.leftShown
+                    guard let self else {
+                        done = true
+                        return
                     }
-                    done = ran || frames > 60
+                    let fade = self.fadeForCI
+                    if fade.running { ran = true }
+                    if steps[i].0 == "home" {
+                        shown.append(Double(fade.running ? fade.leftShown ?? 1 : (ran ? 0 : 1)))
+                        shownAt.append(fade.running ? fade.at ?? -1 : -1)
+                    }
+                    done = (ran && !fade.running) || frames > 60
                 }.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                     var row = recorder.stop()
                     row["action"] = steps[i].0
                     row["round"] = round
                     row["faded"] = ran
-                    row["firstShown"] = firstShown.map { Double($0) } ?? -1
+                    row["shown"] = shown.map { ($0 * 100).rounded() / 100 }
+                    row["shownAt"] = shownAt.map { ($0 * 1000).rounded() }
                     row["libraryNotes"] = NoteLibrary.shared.entries.count
                     rows.append(row)
                     step(i + 1)
@@ -76,5 +84,47 @@ extension RootViewController {
             }
         }
         step(0)
+    }
+
+    /// CI (`-FlowNoteFadeRecord YES`): for the screen recording of a note → the home screen. The
+    /// home screen at an empty folder (nothing comes after the fade), a blank note opened, then
+    /// after 3 s the home button; the run ends 2 s later. fade-record.json says the frames (the
+    /// tab strip's and the tool bar's) before.
+    func runFadeRecord() {
+        let library = NoteLibrary.shared
+        let folder = "フェード録画"
+        if (try? library.existingDirectory(folder)) == nil { _ = try? library.createFolder(named: folder) }
+        library.refreshList { [weak self] _ in
+            let url = library.entries.first { $0.title == "フェード録画ノート" }?.url
+                ?? (try? library.createBlank(title: "フェード録画ノート", pages: 2, in: ""))
+            guard let self, let url else { return }
+            self.ciOpenFolder(folder)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.openNote(at: url)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self else { return }
+                    let scale = self.view.window?.screen.scale ?? 2
+                    let info: [String: Any] = [
+                        "scale": scale,
+                        "screen": [Double(self.view.bounds.width), Double(self.view.bounds.height)],
+                        "tabStrip": self.ciFrame(of: self.tabStripForCI),
+                        "toolBar": self.ciFrame(of: self.ciEditor?.toolBarView),
+                        "pressed": CACurrentMediaTime(),
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted]) {
+                        try? data.write(to: ciDocuments.appendingPathComponent("fade-record.json"))
+                    }
+                    self.showHome()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.finishCIRun() }
+                }
+            }
+        }
+    }
+
+    /// A view's frame in the window (points), for CI.
+    private func ciFrame(of view: UIView?) -> [Double] {
+        guard let view, let window = view.window else { return [] }
+        let r = view.convert(view.bounds, to: window)
+        return [r.minX, r.minY, r.width, r.height].map(Double.init)
     }
 }

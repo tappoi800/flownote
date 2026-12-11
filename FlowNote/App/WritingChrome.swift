@@ -143,6 +143,11 @@ enum ChromeStyle {
         Theme.shared.themed("chrome-\(name)-selected")
     }
 
+    /// The open tab's chevron after its title (a template).
+    static var tabChevron: UIImage? { Theme.shared.icon("tab-chevron") }
+    /// The chevron's box (its touch area; the mark in its middle).
+    static let tabChevronBox: CGFloat = 22
+
     /// The tab's close mark (a template: any colour).
     static let tabCloseImage: UIImage = {
         let side = tabCloseSpan + 2 * tabCloseLine
@@ -208,6 +213,14 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     var onHome: (() -> Void)?
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
+    /// The open tab's chevron (or the open tab) tapped: its menu, pointing at the chevron.
+    var onMenu: ((Int, UIView) -> Void)?
+    /// A tab dragged to another place (long press, then along the strip): from, to.
+    var onMove: ((Int, Int) -> Void)?
+    /// The open tab's chevron now.
+    private(set) weak var openChevron: UIView?
+    /// A tab being dragged: which, where it would go now, where the finger holds it.
+    private var drag: (index: Int, tab: UIView, target: Int, grab: CGFloat)?
 
     private let homeButton = UIButton(type: .system)
     private let startLine = UIView()
@@ -222,6 +235,21 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private var tabWidth = ChromeStyle.tabWidth
     /// The tabs as last set (made again when a theme changes their colours).
     private var shown: (titles: [String], selected: Int?) = ([], nil)
+    fileprivate var shownTabs: (titles: [String], selected: Int?) { shown }
+    fileprivate var tabViews: [UIView] { tabs }
+    fileprivate var openTabIndex: Int? { openIndex }
+    fileprivate var tabWidthNow: CGFloat { tabWidth }
+    fileprivate var scrollView: UIScrollView { scroll }
+
+    /// While a tab is dragged: every closed tab shown between the line after home and the end.
+    fileprivate func showAllTabs() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let offset = scroll.contentOffset.x
+        closedMask.frame = CGRect(x: offset + ChromeStyle.tabFlare, y: 0, width: max(scroll.bounds.width - ChromeStyle.tabFlare, 0), height: bounds.height)
+        CATransaction.commit()
+        startLine.isHidden = false
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -242,6 +270,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         closedTabs.layer.mask = closedMask
         scroll.addSubview(closedTabs)
         [startLine, homeButton, scroll].forEach(addSubview)
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.minimumPressDuration = 0.35
+        scroll.addGestureRecognizer(press)
         NotificationCenter.default.addObserver(forName: ChromeStyle.tabWidthChanged, object: nil, queue: .main) { [weak self] _ in
             self?.setNeedsLayout()
         }
@@ -276,7 +307,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         // Narrower than two tabs: the tabs narrower (their titles cut with "…").
         let room = bounds.width - line
         tabWidth = room < 2 * ChromeStyle.tabWidth ? ChromeStyle.tabWidth * ChromeStyle.narrowTabRatio : ChromeStyle.tabWidth
-        for (i, tab) in tabs.enumerated() {
+        // (While a tab is dragged the tabs stay where the drag put them.)
+        for (i, tab) in tabs.enumerated() where drag == nil {
             tab.transform = .identity
             tab.frame = CGRect(x: f + CGFloat(i) * tabWidth, y: tabTop, width: tabWidth, height: ChromeStyle.tabHeight)
         }
@@ -297,6 +329,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     /// between it and the strip's end, nor around its flares). Next to the open tab, the line
     /// after home is not drawn (as Goodnotes: no line beside the open tab).
     private func pinOpenTab() {
+        guard drag == nil else { return }
         let f = ChromeStyle.tabFlare, W = tabWidth
         let offset = scroll.contentOffset.x
         var from = offset + f, to = offset + scroll.bounds.width  // content x, the line at `from`
@@ -357,7 +390,21 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         let select = UIButton(type: .custom)
         select.accessibilityLabel = title
         select.accessibilityIdentifier = "tab-\(index)"
-        select.addAction(UIAction { [weak self] _ in self?.onSelect?(index) }, for: .touchUpInside)
+        // The open tab: its menu (as its chevron); another: shown.
+        let chevron = UIButton(type: .system)
+        select.addAction(UIAction { [weak self, weak chevron] _ in
+            guard let self else { return }
+            if open, let chevron { self.onMenu?(index, chevron) } else { self.onSelect?(index) }
+        }, for: .touchUpInside)
+        if open { openChevron = chevron }
+        chevron.setImage(ChromeStyle.tabChevron, for: .normal)
+        chevron.tintColor = .white
+        chevron.accessibilityLabel = "タブのメニュー"
+        chevron.accessibilityIdentifier = "tab-menu"
+        chevron.addAction(UIAction { [weak self, weak chevron] _ in
+            guard let self, let chevron else { return }
+            self.onMenu?(index, chevron)
+        }, for: .touchUpInside)
         let label = UILabel()
         label.text = title
         label.font = ChromeStyle.tabFont
@@ -371,7 +418,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         let line = UIView()
         line.backgroundColor = ChromeStyle.tabSeparator
         line.isHidden = !separated
-        for v in [select, label, close, line] {
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let parts: [UIView] = open ? [select, label, chevron, close, line] : [select, label, close, line]
+        for v in parts {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -381,7 +430,6 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             select.topAnchor.constraint(equalTo: view.topAnchor),
             select.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: ChromeStyle.tabTitleInset),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             close.centerXAnchor.constraint(equalTo: view.trailingAnchor, constant: -ChromeStyle.tabCloseCentre),
             close.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -392,7 +440,103 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             line.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             line.heightAnchor.constraint(equalToConstant: ChromeStyle.tabSeparatorHeight),
         ])
+        if open {
+            // The chevron right after the title (the title cut short before it when long).
+            NSLayoutConstraint.activate([
+                chevron.leadingAnchor.constraint(equalTo: label.trailingAnchor),
+                chevron.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -2),
+                chevron.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 1),
+                chevron.widthAnchor.constraint(equalToConstant: ChromeStyle.tabChevronBox),
+                chevron.heightAnchor.constraint(equalToConstant: 28),
+            ])
+        } else {
+            label.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -6).isActive = true
+        }
         return view
+    }
+}
+
+// MARK: Moving a tab (long press, then drag along the strip)
+
+extension TabStripView {
+    /// The lifted tab: a little larger, with a shadow.
+    static let liftScale: CGFloat = 1.04
+
+    private func slotCentre(_ i: Int) -> CGFloat { ChromeStyle.tabFlare + (CGFloat(i) + 0.5) * tabWidthNow }
+
+    @objc fileprivate func pressed(_ press: UILongPressGestureRecognizer) {
+        let p = press.location(in: scrollView)
+        switch press.state {
+        case .began: beginDrag(at: p)
+        case .changed: moveDrag(to: p.x)
+        case .ended: endDrag(commit: true)
+        case .cancelled, .failed: endDrag(commit: false)
+        default: break
+        }
+    }
+
+    /// Lifts the tab at `p` (in the scrolling tabs): the open one first where it lies over others.
+    func beginDrag(at p: CGPoint) {
+        guard drag == nil, tabViews.count > 1 else { return }
+        let order = (openTabIndex.map { [$0] } ?? []) + tabViews.indices.filter { $0 != openTabIndex }
+        guard let i = order.first(where: { tabViews[$0].frame.contains(p) }) else { return }
+        let tab = tabViews[i]
+        let x = tab.frame.midX  // where it shows now (held at an edge too)
+        for t in tabViews { t.transform = .identity }
+        scrollView.addSubview(tab)
+        scrollView.bringSubviewToFront(tab)
+        tab.center.x = x
+        scrollView.isScrollEnabled = false
+        drag = (i, tab, i, p.x - x)
+        showAllTabs()
+        tab.layer.shadowColor = UIColor.black.cgColor
+        tab.layer.shadowOpacity = 0
+        tab.layer.shadowRadius = 6
+        tab.layer.shadowOffset = CGSize(width: 0, height: 2)
+        UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            tab.transform = CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale)
+            tab.layer.shadowOpacity = 0.3
+        }
+    }
+
+    /// The lifted tab follows the finger (within the tabs); the others make room.
+    func moveDrag(to x: CGFloat) {
+        guard var drag else { return }
+        let n = tabViews.count
+        let centre = min(max(x - drag.grab, slotCentre(0)), slotCentre(n - 1))
+        drag.tab.center.x = centre
+        let target = min(max(Int(((centre - slotCentre(0)) / tabWidthNow).rounded()), 0), n - 1)
+        if target != drag.target {
+            drag.target = target
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
+                for (j, t) in self.tabViews.enumerated() where j != drag.index {
+                    var k = j > drag.index ? j - 1 : j
+                    if k >= target { k += 1 }
+                    t.center.x = self.slotCentre(k)
+                }
+            }
+        }
+        self.drag = drag
+    }
+
+    /// The finger lifted: the tab set down in its new place (`onMove`), or back.
+    func endDrag(commit: Bool) {
+        guard let drag else { return }
+        let target = commit ? drag.target : drag.index
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
+            drag.tab.transform = .identity
+            drag.tab.center.x = self.slotCentre(target)
+            drag.tab.layer.shadowOpacity = 0
+            if !commit { for (j, t) in self.tabViews.enumerated() { t.center.x = self.slotCentre(j) } }
+        } completion: { _ in
+            self.drag = nil
+            self.scrollView.isScrollEnabled = true
+            if commit, target != drag.index {
+                self.onMove?(drag.index, target)
+            } else {
+                self.setTabs(self.shownTabs.titles, selected: self.shownTabs.selected)
+            }
+        }
     }
 }
 

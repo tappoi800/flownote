@@ -281,6 +281,11 @@ final class NoteLibrary {
             return
         }
         listing = true
+        // The ones waiting now get this read's result, even if the list is read again after it
+        // (covers being drawn change files all along: waiting for a read with no change after it
+        // could take minutes).
+        let served = listWaiters
+        listWaiters.removeAll()
         let open = openTOCs(), root = self.root
         Self.listQueue.async {
             let (entries, folders, shortcuts) = Self.scanAll(root: root, open: open, thumbnails: true)
@@ -291,14 +296,11 @@ final class NoteLibrary {
                 self.shortcuts = shortcuts
                 self.watchFolders(folders)
                 self.drawMissingCovers(entries, open: open)
+                served.forEach { $0(entries) }
                 if self.listAgain {
                     self.listAgain = false
                     self.refreshList()
-                    return
                 }
-                let waiters = self.listWaiters
-                self.listWaiters.removeAll()
-                waiters.forEach { $0(entries) }
             }
         }
     }
