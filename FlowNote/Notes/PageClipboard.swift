@@ -113,22 +113,16 @@ final class PageClipboard {
         }
     }
 
-    private func write(_ source: Source, now: Date) throws -> Int {
-        let fm = FileManager.default
-        let parent = folder.deletingLastPathComponent()
-        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-        let fresh = parent.appendingPathComponent("\(folder.lastPathComponent).new-\(UUID().uuidString)")
-        try fm.createDirectory(at: fresh.appendingPathComponent("pdf"), withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: fresh) }
+    /// The copied pages in memory, and each PDF they use by its hash (read in the background):
+    /// what is written to the clipboard, and what moving pages to another note pastes there.
+    static func make(_ source: Source, now: Date) throws -> (clip: PageClip, pdfs: [String: Data]) {
         var attachments: [NoteAttachment] = []
+        var pdfs: [String: Data] = [:]
         for item in source.attachments {
             let data = try item.data ?? NoteFileStore.read(item.url, policy: source.policy)
             let hash = item.entry.sha256 ?? NoteDocument.sha256(data)
-            let file = "pdf/\(hash).pdf"
-            if !fm.fileExists(atPath: fresh.appendingPathComponent(file).path) {
-                try data.write(to: fresh.appendingPathComponent(file))
-            }
-            attachments.append(NoteAttachment(id: item.entry.id, file: file, sha256: hash))
+            pdfs[hash] = data
+            attachments.append(NoteAttachment(id: item.entry.id, file: "pdf/\(hash).pdf", sha256: hash))
         }
         let pages = try source.pages.map { item -> PageClip.Page in
             let strokes = try item.strokes ?? item.inkFile.map { try NoteFileStore.readInk(at: source.package, file: $0, policy: source.policy) } ?? []
@@ -137,7 +131,20 @@ final class PageClipboard {
             page.history = nil
             return PageClip.Page(page: page, strokes: strokes)
         }
-        let clip = PageClip(unitWidth: source.unitWidth, pages: pages, templates: source.templates, attachments: attachments, copied: now)
+        return (PageClip(unitWidth: source.unitWidth, pages: pages, templates: source.templates, attachments: attachments, copied: now), pdfs)
+    }
+
+    private func write(_ source: Source, now: Date) throws -> Int {
+        let fm = FileManager.default
+        let parent = folder.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let fresh = parent.appendingPathComponent("\(folder.lastPathComponent).new-\(UUID().uuidString)")
+        try fm.createDirectory(at: fresh.appendingPathComponent("pdf"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fresh) }
+        let (clip, pdfs) = try Self.make(source, now: now)
+        for (hash, data) in pdfs {
+            try data.write(to: fresh.appendingPathComponent("pdf/\(hash).pdf"))
+        }
         try NoteFormat.encoder().encode(clip).write(to: fresh.appendingPathComponent("clip.json"))
         // The new copy takes the old one's place.
         if fm.fileExists(atPath: folder.path) {
@@ -145,7 +152,7 @@ final class PageClipboard {
         } else {
             try fm.moveItem(at: fresh, to: folder)
         }
-        return pages.count
+        return clip.pages.count
     }
 
     /// Reads the copied pages and the PDFs they use whose hash is not in `known` (the note

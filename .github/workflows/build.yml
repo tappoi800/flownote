@@ -244,6 +244,20 @@ jobs:
             xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
           done
 
+          # The home search (recent words; results by name and text; a folder's 「このフォルダのみ」;
+          # nothing found; a note opened from its text) and the move screen (a note: as it opens,
+          # with 「コピーして移動」 on; a folder), and a folder holding a shortcut. Notes, folders
+          # and words are made by the app.
+          for shot in "recent:" "results:" "none:" "scope:-FlowNoteHomeFolder 化学" "open:" "move:" "move-copy:" "move-folder:" "shortcut:-FlowNoteHomeFolder 化学 -FlowNoteHomeLayout grid"; do
+            kind="${shot%%:*}"; extra="${shot#*:}"
+            xcrun simctl terminate "$UDID" com.tappoi800.flownote
+            # shellcheck disable=SC2086
+            xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteHomeSearchShot "$kind" $extra
+            sleep 12
+            assert_running "home search $kind"
+            xcrun simctl io "$UDID" screenshot "shots/1-search-$kind.png"
+          done
+
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           # Baseline without ink for the pixel checks, taken once the PDF has rendered (the very
           # first launch can be screenshotted before the page tiles are drawn).
@@ -462,7 +476,7 @@ jobs:
             xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
             rm -f "$DATA/Documents/ci-status.txt"
             xcrun simctl launch "$UDID" com.tappoi800.flownote "$@" -FlowNoteRunToken "$token" >/dev/null
-            for i in $(seq 1 240); do
+            for i in $(seq 1 "${RUN_APP_LIMIT:-240}"); do
               if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
               sleep 1
             done
@@ -588,6 +602,26 @@ jobs:
               print("SEARCH frames: no frame log")
           if not r["madeAtImport"] or not r["complete"] or r["firstSearchHits"] < 1 or r["busyFramesWhileUsing"] > 0:
               raise SystemExit("::error::Search: text not taken out at import / first search, or work ran while in use")
+          PY
+
+          # The home search with 200 notes of 25 PDF pages (5000 pages, made by the app): the notes'
+          # text made (first time) and read again (cache), the time from a word to its results,
+          # and the frames while the screen opens, shows results, scrolls and closes.
+          RUN_APP_LIMIT=600 run_app homesearch -FlowNoteHomeSearchTiming YES
+          cp "$DATA/Documents/home-search-timing.json" shots/home-search-timing.json || echo "::warning::no home search timing"
+          python3 - <<'PY'
+          import json
+          r = json.load(open("shots/home-search-timing.json"))
+          print(f"HOME SEARCH library: {r['notes']} notes, {r['pages']} pages; text ready for {r['textReady']}; "
+                f"made {r['textColdSeconds']:.2f}s, read from cache {r['textWarmSeconds']:.2f}s")
+          for name, xs in sorted(r["searchSeconds"].items()):
+              print(f"HOME SEARCH {name}: {', '.join(f'{x * 1000:.0f}ms' for x in xs)}")
+          for f in r["frames"]:
+              print(f"HOME SEARCH FRAMES {f['action']}: dropped {f['afterDropped']} longest {f['afterLongestMs']:.1f}ms "
+                    f"(frame {f['frameMs']:.1f}ms) results={f.get('results', '-')}")
+          slow = [x for xs in r["searchSeconds"].values() for x in xs if x > 0.3]
+          if r["textReady"] < r["notes"] or slow:
+              raise SystemExit(f"::error::Home search: text not ready for every note, or results slower than 0.3 s: {slow}")
           PY
 
           # Sync: writing in a note while "another device" changes it every 0.3 s (as iCloud

@@ -277,7 +277,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         let tools: [(String, String, UIColor, () -> Void)] = [
             ("コピー", "page-copy", PagePanelStyle.toolBlue, { [weak self] in self?.copyPages(self?.chosen ?? []) }),
             ("書き出す", "page-export", PagePanelStyle.toolBlue, { [weak self] in self?.exportPages(self?.chosen ?? []) }),
-            ("移動", "page-move", PagePanelStyle.toolBlue, {}),
+            ("移動", "page-move", PagePanelStyle.toolBlue, { [weak self] in self?.movePages(self?.chosen ?? []) }),
             ("ゴミ箱", "page-trash", PagePanelStyle.trashRed, { [weak self] in self?.trashPages(self?.chosen ?? []) }),
         ]
         for (title, icon, colour, run) in tools {
@@ -445,6 +445,38 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         present(ExportViewController(note: note, pages: indices), animated: true)
     }
 
+    /// The move screen: the pages go after the last page of another note, or into a new note
+    /// (this note's name) in a folder; copied with 「コピーして移動」.
+    func movePages(_ ids: [UUID]) {
+        let indices = indices(ids)
+        guard !indices.isEmpty, presentedViewController == nil else { return }
+        let screen = MoveScreen.make(.pages(indices, of: note)) { [weak self] choice in
+            guard let self else { return }
+            let target: PageTransfer.Target
+            switch choice.destination {
+            case .folder(let path): target = .folder(path)
+            case .note(let url): target = .note(url)
+            }
+            let now = self.indices(ids)
+            PageTransfer.send(now, of: self.note, to: target, copy: choice.copy) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let url):
+                    if !choice.copy {
+                        self.chosen.removeAll { ids.contains($0) }
+                        self.updateChosen()
+                    }
+                    let name = url.deletingPathExtension().lastPathComponent
+                    self.showToast(choice.copy ? "「\(name)」にコピーしました" : "「\(name)」に移動しました")
+                case .failure(let error):
+                    self.present(ConfirmDialog(title: choice.copy ? "コピーできませんでした" : "移動できませんでした",
+                                               message: error.localizedDescription, action: nil), animated: true)
+                }
+            }
+        }
+        present(screen, animated: true)
+    }
+
     /// Asks first (the shared dialog); at least one page always stays in the note.
     func trashPages(_ ids: [UUID]) {
         let indices = indices(ids)
@@ -497,7 +529,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         let items: [PageMenu.Item] = [
             PageMenu.Item(title: "コピー", icon: "page-copy") { [weak self] in self?.copyPages([id]) },
             PageMenu.Item(title: "複製", icon: "page-duplicate") { [weak self] in self?.duplicatePage(id) },
-            PageMenu.Item(title: "移動先…", icon: "page-move") {},
+            PageMenu.Item(title: "移動先…", icon: "page-move") { [weak self] in self?.movePages([id]) },
             PageMenu.Item(title: "書き出す", icon: "page-export") { [weak self] in self?.exportPages([id]) },
             PageMenu.Item(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true) { [weak self] in self?.trashPages([id]) },
         ]

@@ -156,7 +156,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         } else {
             let library = NoteLibrary.shared
             let layout = FolderArchive.layout(notes: items.compactMap(\.entry), folders: items.compactMap(\.folder),
-                                              allNotes: library.entries, allFolders: library.folders)
+                                              allNotes: library.entries + library.shortcuts, allFolders: library.folders)
             target = .zip(items, layout)
             request = ExportRequest(name: layout.name, pages: nil)
         }

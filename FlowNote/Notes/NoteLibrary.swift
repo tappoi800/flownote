@@ -37,7 +37,12 @@ final class NoteLibrary {
         var thumbnail: UIImage?
         var thumbnailURL: URL { url.appendingPathComponent(NoteFormat.thumbnailFile) }
         /// The folder the note is in ("" at the top; else its path from the top, "化学/有機").
+        /// For a shortcut, the folder the shortcut is in.
         var folder: String = ""
+        /// A shortcut: the link file that places this note in `folder` too (`url` and the rest
+        /// are the original note's: opening, writing, renaming act on it). nil for the note itself.
+        var link: URL? = nil
+        var isShortcut: Bool { link != nil }
     }
 
     /// A folder of the library: a plain directory in it (the Files app shows the same ones).
@@ -69,7 +74,7 @@ final class NoteLibrary {
     private(set) var trash: URL
     /// How the note folders may be read and changed (shared with other devices; viewing only).
     private(set) var policy: StoragePolicy
-    private var openNotes: [UUID: (document: NoteDocument, users: Int)] = [:]
+    private(set) var openNotes: [UUID: (document: NoteDocument, users: Int)] = [:]
     private var watcher: DispatchSourceFileSystemObject?
     private var folderWatchers: [String: DispatchSourceFileSystemObject] = [:]
     private var observers: [NSObjectProtocol] = []
@@ -111,6 +116,7 @@ final class NoteLibrary {
         self.policy = policy
         entries = []
         folders = []
+        shortcuts = []
         watcher?.cancel()
         watcher = nil
         folderWatchers.values.forEach { $0.cancel() }
@@ -154,7 +160,7 @@ final class NoteLibrary {
         }
     }
 
-    private func changed() {
+    func changed() {
         NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
     }
 
@@ -181,15 +187,28 @@ final class NoteLibrary {
     /// directory whose name does not end in `.flownote`; hidden ones and iOS's "Inbox" at the
     /// top are not folders).
     static func scan(root: URL, open: [String: NoteTOC], thumbnails: Bool) -> (entries: [Entry], folders: [Folder]) {
+        let all = scanAll(root: root, open: open, thumbnails: thumbnails)
+        return (all.entries, all.folders)
+    }
+
+    /// `scan`, with the shortcuts too (each resolved to its note; one whose note is not in the
+    /// library, deleted or not on this device yet, is left out).
+    static func scanAll(root: URL, open: [String: NoteTOC], thumbnails: Bool)
+        -> (entries: [Entry], folders: [Folder], shortcuts: [Entry]) {
         let fm = FileManager.default
         var entries: [Entry] = []
         var folders: [Folder] = []
+        var links: [(url: URL, folder: String, note: UUID)] = []
         func walk(_ directory: URL, path: String, depth: Int) {
             let names = Set(((try? fm.contentsOfDirectory(atPath: directory.path)) ?? []).map(NoteFormat.realName))
             for name in names.sorted() {
                 let url = directory.appendingPathComponent(name)
                 if name.hasSuffix(".\(NoteFormat.fileExtension)") {
                     if let entry = note(url, folder: path, open: open, thumbnails: thumbnails) { entries.append(entry) }
+                    continue
+                }
+                if name.hasSuffix(".\(NoteShortcut.fileExtension)") {
+                    if let note = NoteShortcut.read(url) { links.append((url, path, note)) }
                     continue
                 }
                 guard depth < 32, isFolderName(name, atTop: path.isEmpty) else { continue }
@@ -204,7 +223,14 @@ final class NoteLibrary {
             }
         }
         walk(root, path: "", depth: 0)
-        return (entries.sorted { $0.modified > $1.modified }, folders)
+        let byID = Dictionary(entries.compactMap { entry in entry.id.map { ($0, entry) } }, uniquingKeysWith: { a, _ in a })
+        let shortcuts = links.compactMap { link -> Entry? in
+            guard var entry = byID[link.note] else { return nil }
+            entry.folder = link.folder
+            entry.link = link.url
+            return entry
+        }
+        return (entries.sorted { $0.modified > $1.modified }, folders, shortcuts.sorted { $0.modified > $1.modified })
     }
 
     /// A directory with this name is a folder of the library.
@@ -236,6 +262,9 @@ final class NoteLibrary {
     private(set) var entries: [Entry] = []
     /// The folders as last read (main thread), with `entries`.
     private(set) var folders: [Folder] = []
+    /// The shortcuts as last read (main thread), with `entries`: each is its note's entry placed
+    /// in the shortcut's folder (`link` set).
+    private(set) var shortcuts: [Entry] = []
     private var listing = false
     private var listAgain = false
     /// Notes whose missing cover was drawn (or tried) in this run.
@@ -254,11 +283,12 @@ final class NoteLibrary {
         listing = true
         let open = openTOCs(), root = self.root
         Self.listQueue.async {
-            let (entries, folders) = Self.scan(root: root, open: open, thumbnails: true)
+            let (entries, folders, shortcuts) = Self.scanAll(root: root, open: open, thumbnails: true)
             DispatchQueue.main.async {
                 self.listing = false
                 self.entries = entries
                 self.folders = folders
+                self.shortcuts = shortcuts
                 self.watchFolders(folders)
                 self.drawMissingCovers(entries, open: open)
                 if self.listAgain {
@@ -429,7 +459,7 @@ final class NoteLibrary {
     /// only read). Off the main thread, on a note that is saved (`duplicate(_:done:)` saves an
     /// open note first).
     @discardableResult
-    func duplicate(_ url: URL) throws -> URL {
+    func duplicate(_ url: URL, into directory: URL? = nil) throws -> URL {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("duplicate-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -441,7 +471,7 @@ final class NoteLibrary {
         }
         if let error = coordinationError ?? readError { throw error }
         var toc = try NoteFileStore.readTOC(at: package)
-        let target = uniqueURL(for: url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent())
+        let target = uniqueURL(for: url.deletingPathExtension().lastPathComponent, in: directory ?? url.deletingLastPathComponent())
         toc.id = UUID()
         toc.title = target.deletingPathExtension().lastPathComponent
         toc.created = Date()
@@ -514,7 +544,7 @@ final class NoteLibrary {
         return name
     }
 
-    private func uniqueURL(for title: String, in directory: URL? = nil, excluding current: URL? = nil) -> URL {
+    func uniqueURL(for title: String, in directory: URL? = nil, excluding current: URL? = nil) -> URL {
         let directory = directory ?? root
         let name = Self.freeName(sanitized(title), in: directory, folder: false, excluding: current)
         return directory.appendingPathComponent("\(name).\(NoteFormat.fileExtension)")
@@ -706,14 +736,18 @@ final class NoteLibrary {
 
     /// Deletes for good (the caller asks the user first).
     func deleteForever(_ entry: TrashEntry) throws {
+        let gone = Self.noteIDs(in: entry.note)
         try FileManager.default.removeItem(at: entry.folder)
+        removeShortcuts(to: gone)
         changed()
     }
 
     /// Removes notes deleted more than 30 days ago.
     func purgeTrash(now: Date = Date()) {
         for entry in trashed() where now.timeIntervalSince(entry.deleted) > Self.trashDays * 86_400 {
+            let gone = Self.noteIDs(in: entry.note)
             try? FileManager.default.removeItem(at: entry.folder)
+            removeShortcuts(to: gone)
         }
     }
 
@@ -723,7 +757,7 @@ final class NoteLibrary {
     // order) and the result comes back on the main thread. The synchronous versions above are
     // for that background work and for tests.
 
-    private func inBackground<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
+    func inBackground<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
         NoteDocument.saveQueue.async(qos: .userInitiated) {
             let result = Result { try work() }
             DispatchQueue.main.async { done(result) }
@@ -731,7 +765,7 @@ final class NoteLibrary {
     }
 
     /// Changing the library: refused when viewing only (nothing is written to the note folders).
-    private func changing<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
+    func changing<T>(_ work: @escaping () throws -> T, done: @escaping (Result<T, Error>) -> Void) {
         guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
         inBackground(work, done: done)
     }
@@ -955,7 +989,7 @@ final class NoteLibrary {
 
     /// Where a note or folder goes when moved into `directory` (its name, a number after it when
     /// taken there). A folder never goes into itself or into a folder inside it.
-    private func movedURL(_ url: URL, into directory: URL) throws -> URL {
+    func movedURL(_ url: URL, into directory: URL) throws -> URL {
         if Self.key(url.deletingLastPathComponent()) == Self.key(directory) { return url }
         guard url.pathExtension == NoteFormat.fileExtension else {
             let key = Self.key(url), destination = Self.key(directory)
@@ -969,7 +1003,7 @@ final class NoteLibrary {
 
     /// Moves a note or folder (coordinated). A note given another name ("化学 2") keeps that name
     /// inside too when it is not open (an open one is told by `followMove`).
-    private func moveItem(_ url: URL, to target: URL) throws {
+    func moveItem(_ url: URL, to target: URL) throws {
         guard Self.key(url) != Self.key(target) else { return }
         let isNote = url.pathExtension == NoteFormat.fileExtension
         let newName = target.deletingPathExtension().lastPathComponent
@@ -994,7 +1028,7 @@ final class NoteLibrary {
     }
 
     /// The open notes that were at or inside `from` are at `to` now (later saves go there).
-    private func followMove(_ documents: [NoteDocument], from: URL, to: URL) {
+    func followMove(_ documents: [NoteDocument], from: URL, to: URL) {
         let old = Self.key(from)
         for document in documents {
             let key = Self.key(document.url)
@@ -1031,7 +1065,7 @@ final class NoteLibrary {
     }
 
     /// Saves each open note at or inside `url`, then `then` (main thread).
-    private func saveOpen(inside url: URL, then: @escaping ([NoteDocument]) -> Void) {
+    func saveOpen(inside url: URL, then: @escaping ([NoteDocument]) -> Void) {
         let open = openDocuments(inside: url)
         if !open.isEmpty { NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil) }
         func next(_ rest: ArraySlice<NoteDocument>) {

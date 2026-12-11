@@ -157,9 +157,25 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     static let indent: CGFloat = 10
     static let chevronCentre: CGFloat = 20.5  // from the card's right edge (543.5 in the sheet)
 
+    /// What else the screen is used for: the move screen (× at the top left, rows that cannot be
+    /// chosen greyed, its options between the filter band and the search field).
+    struct Use {
+        var title = "場所を選択"
+        /// × closes without choosing (the move screen); else ‹ goes back to the sheet.
+        var closes = false
+        /// Whether a row may be chosen (besides the share sheet's rules).
+        var allows: (PlaceRow.Kind) -> Bool = { _ in true }
+        /// Shown between the filter band and the search field.
+        var accessory: UIView? = nil
+        var accessoryHeight: () -> CGFloat = { 0 }
+        /// Run when × closes the screen.
+        var onClose: (() -> Void)? = nil
+    }
+
     private let zip: Bool
     private let chosen: ShareDestination
     private let onChoose: (ShareDestination) -> Void
+    private let use: Use
     private var options = PlaceOptions.load()
     private var expanded: Set<String> = []
     /// Where ＋ makes a folder: the folder opened last ("" Documents).
@@ -177,7 +193,7 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     private lazy var favoritesIcon = HomeIcon.original("home-favorites-selected") ?? Self.symbol("star.fill", ThemeColor.tint)
     private lazy var noteIcon = Self.symbol("book.closed", .secondaryLabel)
 
-    private let backButton = GlassButton(.back)
+    private lazy var backButton = GlassButton(use.closes ? .close : .back)
     private let titleLabel = UILabel()
     private let band = PlacePickerViewController.glassView()
     let filterButton = UIButton(type: .system)
@@ -189,9 +205,10 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     let table = UITableView(frame: .zero, style: .plain)
     private var observer: NSObjectProtocol?
 
-    init(zip: Bool, chosen: ShareDestination, onChoose: @escaping (ShareDestination) -> Void) {
+    init(zip: Bool, chosen: ShareDestination, use: Use = Use(), onChoose: @escaping (ShareDestination) -> Void) {
         self.zip = zip
         self.chosen = chosen
+        self.use = use
         self.onChoose = onChoose
         super.init(nibName: nil, bundle: nil)
     }
@@ -219,9 +236,16 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         super.viewDidLoad()
         view.backgroundColor = ShareColors.background
         view.accessibilityIdentifier = "place"
-        backButton.accessibilityIdentifier = "place.back"
-        backButton.addAction(UIAction { [weak self] _ in self?.navigationController?.popViewController(animated: true) }, for: .touchUpInside)
-        titleLabel.text = "場所を選択"
+        backButton.accessibilityIdentifier = use.closes ? "place.close" : "place.back"
+        backButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.use.closes {
+                self.use.onClose?()
+            } else {
+                self.navigationController?.popViewController(animated: true)
+            }
+        }, for: .touchUpInside)
+        titleLabel.text = use.title
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         titleLabel.textAlignment = .center
 
@@ -262,6 +286,7 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         table.accessibilityIdentifier = "place.list"
         card.addSubview(table)
         for part in [card, search, band, backButton, titleLabel] as [UIView] { view.addSubview(part) }
+        if let accessory = use.accessory { view.addSubview(accessory) }
 
         observer = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.reload()
@@ -278,11 +303,13 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         band.layer.cornerRadius = band.bounds.height / 2
         filterButton.frame = CGRect(x: 493 - 469.5 - 22, y: 0, width: 44, height: 44.5)
         addButton.frame = CGRect(x: 547 - 469.5 - 22, y: 0, width: 44, height: 44.5)
-        search.frame = CGRect(x: 15.5, y: 73.5, width: w - 31, height: 44.5)
+        let extra = use.accessory == nil ? 0 : use.accessoryHeight()
+        use.accessory?.frame = CGRect(x: Self.side, y: 73.5, width: w - 2 * Self.side, height: extra)
+        search.frame = CGRect(x: 15.5, y: 73.5 + extra, width: w - 31, height: 44.5)
         search.layer.cornerRadius = search.bounds.height / 2
         searchIcon.frame = CGRect(x: 38.25 - 15.5 - 12, y: 0, width: 24, height: 44.5)
         searchLabel.frame = CGRect(x: 56 - 15.5, y: 0, width: search.bounds.width - 60, height: 44.5)
-        card.frame = CGRect(x: Self.side, y: Self.listTop, width: w - 2 * Self.side, height: h - Self.listTop)
+        card.frame = CGRect(x: Self.side, y: Self.listTop + extra, width: w - 2 * Self.side, height: h - Self.listTop - extra)
         table.frame = card.bounds
         table.contentInset.bottom = view.safeAreaInsets.bottom + 12
     }
@@ -301,7 +328,17 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     private func tree() -> [PlaceRow] {
         PlaceTree.rows(folders: folders, notes: notes,
                        favoriteFolders: HomeFavorites.shared.folders, favoriteNotes: HomeFavorites.shared.ids,
-                       expanded: expanded, options: options, zip: zip)
+                       expanded: expanded, options: options, zip: zip).map { row in
+            guard row.selectable, !use.allows(row.kind) else { return row }
+            return PlaceRow(kind: row.kind, title: row.title, depth: row.depth, expandable: row.expandable, expanded: row.expanded,
+                            selectable: false, key: row.key)
+        }
+    }
+
+    /// The rows again (what may be chosen changed: the move screen's options).
+    func rulesChanged() {
+        rows = tree()
+        table.reloadData()
     }
 
     // MARK: Rows
@@ -336,7 +373,7 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
             return
         }
         onChoose(destination)
-        navigationController?.popViewController(animated: true)
+        if !use.closes { navigationController?.popViewController(animated: true) }
     }
 
     private func destination(of row: PlaceRow) -> ShareDestination? {

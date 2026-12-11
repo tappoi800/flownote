@@ -126,6 +126,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private let searchBar = UIStackView()
     private let searchLabel = UILabel()
     private var pendingSearch: ([NoteSearch.Hit], Int)?
+    /// A word from the home search, for when the pages are laid out.
+    private var pendingQuery: String?
+    /// The next results go to their first hit and leave the strip (the home search's word).
+    private var jumpsToFirstHit = false
+
+    /// Opened from the home search: the note as after searching `query` in the panel and closing
+    /// it with ×: the strip at the bottom (the word, the count, ‹ ›), every match coloured, the
+    /// first one gone to. Nothing found: nothing shows.
+    func continueSearch(_ query: String) {
+        guard layout != nil else {
+            pendingQuery = query
+            return
+        }
+        let panel = searchPanel ?? makeSearchPanel()
+        panel.setQuery(query)
+        jumpsToFirstHit = true
+        panel.run(query)
+    }
 
     /// Shows search hits: goes to hit `index`, highlights it, and offers ◀︎ / ▶︎ to step.
     func showSearchHits(_ hits: [NoteSearch.Hit], current index: Int) {
@@ -274,6 +292,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchMarks = marks
         searchStrip?.show(query: query, count: hits.count)
         updateSearchHighlight()
+        if jumpsToFirstHit {
+            jumpsToFirstHit = false
+            guard !hits.isEmpty, !searchPanelShown else { return }
+            setSearchStrip(shown: true)
+            goToSearchHit(0)
+        }
     }
 
     private func setSearchStrip(shown: Bool) {
@@ -2210,6 +2234,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if let pending = pendingSearch {
             pendingSearch = nil
             DispatchQueue.main.async { self.showSearchHits(pending.0, current: pending.1) }
+        }
+        if let query = pendingQuery {
+            pendingQuery = nil
+            DispatchQueue.main.async { self.continueSearch(query) }
         }
         updateHistoryButtons()
     }

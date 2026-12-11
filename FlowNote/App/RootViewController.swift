@@ -64,6 +64,10 @@ final class RootViewController: UIViewController {
     private var contentUnderStrip: NSLayoutConstraint?
     private var contentAtTop: NSLayoutConstraint?
     private var showsHome: Bool { selected == nil }
+    /// The home screen (CI runs in other files).
+    var homeScreen: LibraryViewController { library }
+    /// The note shown (CI).
+    var shownEditor: InkNoteViewController? { editor }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip && !showsHome ? .lightContent : .default }
     private let isDemo: Bool
@@ -193,6 +197,14 @@ final class RootViewController: UIViewController {
         // CI screenshots: `-FlowNoteShare <kind>` (see `runShareDemo`).
         if let kind = UserDefaults.standard.string(forKey: "FlowNoteShare") {
             DispatchQueue.main.asyncAfter(deadline: .now() + (isDemo ? 6 : 3)) { [weak self] in self?.runShareDemo(kind) }
+        }
+        // CI: the home search and the move screen (`-FlowNoteHomeSearchShot <kind>`, see
+        // `runHomeSearchShot`), and their speed (`-FlowNoteHomeSearchTiming YES`).
+        if let kind = UserDefaults.standard.string(forKey: "FlowNoteHomeSearchShot") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runHomeSearchShot(kind) }
+        }
+        if UserDefaults.standard.bool(forKey: "FlowNoteHomeSearchTiming") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runHomeSearchTiming() }
         }
         // CI: frame drops of the share screens (`-FlowNoteShareTiming small|large`, see `runShareTiming`).
         // CI: frame drops of the fade between the home screen and a note (`runFadeTiming`).
@@ -969,14 +981,11 @@ extension RootViewController: LibraryViewControllerDelegate {
         }
     }
 
-    func libraryOpensSearch(_ library: LibraryViewController) {
-        let search = SearchViewController(scope: .library)
-        search.onSelectNote = { [weak self] url, hits, index in
-            self?.openNote(at: url) {
-                if let index, let editor = self?.ciEditor { editor.showSearchHits(hits, current: index) }
-            }
+    func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?) {
+        openNote(at: url, fade: true) { [weak self] in
+            guard let query, let editor = self?.editor else { return }
+            editor.continueSearch(query)
         }
-        present(UINavigationController(rootViewController: search), animated: true)
     }
 
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?) {
