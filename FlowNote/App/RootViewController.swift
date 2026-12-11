@@ -982,7 +982,7 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?) {
-        openNote(at: url) { [weak self] in
+        openNote(at: url, fade: true) { [weak self] in
             guard let query, let editor = self?.editor else { return }
             editor.continueSearch(query)
         }
