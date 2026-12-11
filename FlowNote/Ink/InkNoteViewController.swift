@@ -42,6 +42,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// to their PDF sizes, centred. How pages are shown only; the ink is not changed.
     static let equalPageWidthKey = "FlowNoteEqualPageWidth"
     static var equalPageWidth: Bool { UserDefaults.standard.object(forKey: equalPageWidthKey) as? Bool ?? true }
+    /// Settings 「調整用のUIを表示」 (off by default): the tuning button in the corner and its
+    /// panels. Hidden, the values set with them still apply.
+    static let showsTuningKey = "FlowNoteShowsTuningUI"
+    static var showsTuning: Bool { UserDefaults.standard.bool(forKey: showsTuningKey) }
+    static let tuningShownChanged = Notification.Name("FlowNoteTuningShownChanged")
     /// Grid cell for scribble detection, in page units.
     static let scribbleCell: CGFloat = 8
     static let maxUndo = 200
@@ -88,10 +93,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         note.removeObserver(self)
         if let flushObserver { NotificationCenter.default.removeObserver(flushObserver) }
         if let layoutObserver { NotificationCenter.default.removeObserver(layoutObserver) }
+        if let tuningObserver { NotificationCenter.default.removeObserver(tuningObserver) }
     }
 
     private var flushObserver: NSObjectProtocol?
     private var layoutObserver: NSObjectProtocol?
+    private var tuningObserver: NSObjectProtocol?
 
     /// The gap slider moved: lay out again once it rests a moment (laying out reloads the ink).
     private var relayoutScheduled = false
@@ -727,6 +734,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The tool bar and the sub bar (iPad); the iPhone keeps its small floating bar.
     let toolBarView = ToolBarView()
     private var subBarView: SubBarView?
+    /// The sub bar (the pen's colour strip) shown: hidden in the first frame of going back to
+    /// the home screen (the rest of the note screen then fades out as it is).
+    var showsColourStrip = true {
+        didSet { subBarView?.isHidden = !showsColourStrip }
+    }
     private var usesChrome: Bool { !viewingOnly }
     // The eraser's size (screen points across: `PenSettings.eraserDiameters`), the pen's widths
     // and colours: `PenSettings` (the same in every window).
@@ -1601,7 +1613,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         tuningButton.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.85)
         tuningButton.layer.cornerRadius = 20
         tuningButton.translatesAutoresizingMaskIntoConstraints = false
-        tuningButton.isHidden = viewingOnly
+        tuningButton.isHidden = viewingOnly || !Self.showsTuning
+        tuningObserver = NotificationCenter.default.addObserver(forName: Self.tuningShownChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.tuningButton.isHidden = self.viewingOnly || !Self.showsTuning
+            if !Self.showsTuning { self.tuningPanels.forEach { $0.isHidden = true } }
+        }
         tuningButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let show = self.tuningPanels.first?.isHidden ?? true

@@ -47,8 +47,11 @@ final class RootViewController: UIViewController {
         return home
     }()
     private var current: UIViewController?
-    /// The fade between the home screen and a note under way (`ContentFade`).
-    private var fade: UIViewPropertyAnimator?
+    /// The note screen fading out over the home screen (`ContentFade`).
+    private var fade: ContentFade?
+    /// Counts the changes of tab: a fade to the home screen waiting a frame (for the colour
+    /// strip to go) is dropped when another change came meanwhile.
+    private var tabChanges = 0
     private let tabBar = UIStackView()
     private var tabPanel: UIView!
     /// iPad: the dark blue band under the status bar and the tab strip (as Goodnotes); the
@@ -69,7 +72,14 @@ final class RootViewController: UIViewController {
     /// The note shown (CI).
     var shownEditor: InkNoteViewController? { editor }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { usesTabStrip && !showsHome ? .lightContent : .default }
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        usesTabStrip && (!showsHome || statusBarStaysLight) ? .lightContent : .default
+    }
+    /// Going home: the status bar stays light (over the note's dark band, fading) until the note
+    /// screen is half gone.
+    private var statusBarStaysLight = false {
+        didSet { if statusBarStaysLight != oldValue { setNeedsStatusBarAppearanceUpdate() } }
+    }
     private let isDemo: Bool
     /// The remembered tabs are being read back (or not yet): nothing is remembered meanwhile,
     /// so the library shown first never replaces them.
@@ -121,6 +131,8 @@ final class RootViewController: UIViewController {
             tabStrip.onHome = { [weak self] in self?.showHome() }
             tabStrip.onSelect = { [weak self] i in self?.select(i) }
             tabStrip.onClose = { [weak self] i in self?.closeTab(i) }
+            tabStrip.onMenu = { [weak self] i, chevron in self?.showTabMenu(i, from: chevron) }
+            tabStrip.onMove = { [weak self] from, to in self?.moveTab(from, to: to) }
             for v in [statusBand, tabStrip] as [UIView] {
                 v.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(v)
@@ -211,6 +223,14 @@ final class RootViewController: UIViewController {
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runFadeTiming() }
         }
+        // CI: a tab sent to another window (`runWindowMove`).
+        if UserDefaults.standard.bool(forKey: "FlowNoteCIWindowMove") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runWindowMove() }
+        }
+        // CI: a note → the home screen, for a screen recording (`runFadeRecord`).
+        if UserDefaults.standard.bool(forKey: "FlowNoteFadeRecord") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runFadeRecord() }
+        }
         if let mode = UserDefaults.standard.string(forKey: "FlowNoteShareTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runShareTiming(mode) }
         }
@@ -222,9 +242,9 @@ final class RootViewController: UIViewController {
     // MARK: - Tabs
 
     /// Opens a note in a new tab (or selects the tab already showing it, unless `newTab`). The
-    /// note is read in the background; `opened` runs once its tab is shown.
-    /// `fade`: the home screen fades into the note (a note tapped there; `ContentFade`).
-    func openNote(at url: URL, newTab: Bool = false, fade: Bool = false, opened: (() -> Void)? = nil) {
+    /// note is read in the background; `opened` runs once its tab is shown. The note is there
+    /// at once (no fade), from the home screen too.
+    func openNote(at url: URL, newTab: Bool = false, opened: (() -> Void)? = nil) {
         showLoading(true)
         NoteLibrary.shared.open(url) { [weak self] result in
             guard let self else { return }
@@ -233,11 +253,11 @@ final class RootViewController: UIViewController {
             case .success(let note):
                 if !newTab, let index = self.tabNotes.firstIndex(where: { $0 === note }) {
                     NoteLibrary.shared.close(note)
-                    self.selectTab(index, fade: fade)
+                    self.select(index)
                 } else {
                     self.tabs.append(Tab(noteID: note.id, state: nil))
                     self.tabNotes.append(note)
-                    self.selectTab(self.tabs.count - 1, fade: fade)
+                    self.select(self.tabs.count - 1)
                 }
                 opened?()
             case .failure(let error):
@@ -246,11 +266,18 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// A note sent to this window (a new one) as a user activity: in a new tab. Says so once its
+    /// tab is shown (`noteOpenedInWindow`).
     func openNote(id: UUID) {
-        if let url = NoteLibrary.shared.url(of: id) { return openNote(at: url, newTab: true) }
+        let opened = { [weak self] in
+            guard let self else { return }
+            NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil,
+                                            userInfo: ["noteID": id, "window": self.sessionID])
+        }
+        if let url = NoteLibrary.shared.url(of: id) { return openNote(at: url, newTab: true, opened: opened) }
         NoteLibrary.shared.refreshList { [weak self] _ in
             guard let url = NoteLibrary.shared.url(of: id) else { return }
-            self?.openNote(at: url, newTab: true)
+            self?.openNote(at: url, newTab: true, opened: opened)
         }
     }
 
@@ -480,41 +507,56 @@ final class RootViewController: UIViewController {
         present(picker, animated: true)
     }
 
-    /// Back to the home screen (the home button): the note fades out over it.
+    /// Back to the home screen (the home button). `fade`: the whole note screen fades out over
+    /// the home screen (`ContentFade`): in the first frame only the pen's colour strip goes;
+    /// from the next, the note screen as it was then (a picture of it, fixed) fades.
     func showHome(fade: Bool = true) {
-        selectTab(nil, fade: fade)
+        guard fade, let editor, selected != nil, view.window != nil else { return select(nil) }
+        // A stroke being written ends first (it is never lost by switching tabs).
+        if editor.isWriting {
+            editor.whenPenUp { [weak self] in self?.showHome(fade: fade) }
+            return
+        }
+        let start = CACurrentMediaTime()
+        tabChanges += 1
+        let change = tabChanges
+        editor.showsColourStrip = false
+        // The next frame (the colour strip gone): the picture, and the home screen under it.
+        DisplayLinkLoop { [weak self] done in
+            done = true
+            guard let self, self.tabChanges == change, self.selected != nil else { return }
+            let picture = self.view.snapshotView(afterScreenUpdates: false)
+            self.selectTab(nil, leaving: picture.map { (picture: $0, start: start) })
+        }.start()
     }
 
-    /// CI: a fade is under way, and how far the screen left is still shown.
+    /// CI: a fade is under way, and how much of the note screen still shows.
     var fadeForCI: (running: Bool, leftShown: CGFloat?) {
-        let picture = content.subviews.last { $0.accessibilityIdentifier == "content-fade" }
-        return (fade?.state == .active, picture.map { $0.layer.presentation().map { CGFloat($0.opacity) } ?? $0.alpha })
+        (fade?.isRunning ?? false, fade?.shown)
     }
 
-    /// `fade`: between the home screen and a note, the screen left fades out over the new one
-    /// (`ContentFade`); any other change (a tab to another) is at once, as before.
+    /// Any change of tab but the fade to the home screen: at once.
     private func select(_ index: Int?) {
-        selectTab(index, fade: false)
+        selectTab(index, leaving: nil)
     }
 
-    /// (Not `select(_:fade:)`: with a default for `fade`, `select(nil)` would go to UIKit's own
-    /// `select(_:)` edit action instead.)
-    private func selectTab(_ index: Int?, fade: Bool) {
+    /// `leaving`: going home, the picture of the note screen (and when the button was pressed),
+    /// laid over the home screen and faded out (`ContentFade`).
+    private func selectTab(_ index: Int?, leaving: (picture: UIView, start: CFTimeInterval)?) {
+        tabChanges += 1
+        editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).
         if let editor, editor.isWriting {
             let target = index.map { tabNotes[$0] }
             editor.whenPenUp { [weak self] in
                 guard let self else { return }
-                self.selectTab(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } }, fade: fade)
+                self.select(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } })
             }
             return
         }
-        ContentFade.finish(self.fade)
-        self.fade = nil
-        // The screen left, as it is now (before the note gives its canvas away to be kept).
-        let fadesFromHome = selected == nil && index != nil, fadesToHome = selected != nil && index == nil
-        let picture = fade && (fadesFromHome || fadesToHome) && current != nil && content.window != nil
-            ? current?.view.snapshotView(afterScreenUpdates: false) : nil
+        fade?.finish()
+        fade = nil
+        let picture = index == nil ? leaving?.picture : nil
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
             // Leaving a note: its changes are saved right away.
@@ -537,6 +579,10 @@ final class RootViewController: UIViewController {
                 editor.flushEdits()
                 let list = PageListViewController(note: editor.note, current: editor.currentPageIndex) { [weak editor] page in
                     editor?.showPage(page)
+                }
+                // Pages moved to another note or a folder: there (this tab stays).
+                list.onMoved = { [weak self] target, url, first in
+                    self?.dismiss(animated: true) { self?.showMoved(target, url: url, page: first) }
                 }
                 let nav = ClosingNavigationController(rootViewController: list)
                 nav.setNavigationBarHidden(true, animated: false)
@@ -577,17 +623,30 @@ final class RootViewController: UIViewController {
                 }
             }
             if Self.isDemoLaunch { onTabShownForCI?(editor, shown) }
-            if let picture { self.fade = ContentFade.run(picture, over: content) }
         } else {
             editor = nil
-            // The lists as last shown from the fade's first frame; read again after it.
-            if picture != nil { library.holdsReload = true }
+            // Under the fading note: the home screen's menu and header only, the lists (as last
+            // shown) once the note is gone, then read again.
+            if picture != nil {
+                library.holdsReload = true
+                library.hidesItems = true
+            }
             show(library)
             library.reload()
-            if let picture {
-                let animator = ContentFade.run(picture, over: content)
-                animator.addCompletion { [weak self] _ in self?.library.holdsReload = false }
-                self.fade = animator
+            if let leaving, let picture {
+                let fade = ContentFade(picture, over: view, from: leaving.start)
+                statusBarStaysLight = true
+                let half = max(leaving.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
+                    guard let self, let fade, self.fade === fade else { return }
+                    self.statusBarStaysLight = false
+                }
+                fade.whenDone { [weak self] in
+                    self?.statusBarStaysLight = false
+                    self?.library.hidesItems = false
+                    self?.library.holdsReload = false
+                }
+                self.fade = fade
             }
         }
         // Notes not on screen keep no ink in memory.
@@ -738,6 +797,9 @@ final class RootViewController: UIViewController {
         select(((selected ?? -1) + 1) % tabs.count)
     }
 
+    /// The tab strip (CI runs).
+    var tabStripForCI: UIView { tabStrip }
+
     /// The editor on screen (CI runs).
     var ciEditor: InkNoteViewController? { editor }
 
@@ -872,7 +934,7 @@ final class RootViewController: UIViewController {
             runTabSwitchDemo(pdfNote: url)
             return
         }
-        openNote(at: url)
+        openNote(at: url) { [weak self] in self?.runTabDemo() }
     }
 }
 
@@ -982,9 +1044,25 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?) {
-        openNote(at: url, fade: true) { [weak self] in
+        openNote(at: url) { [weak self] in
             guard let query, let editor = self?.editor else { return }
             editor.continueSearch(query)
+        }
+    }
+
+    func library(_ library: LibraryViewController, openMovedInto url: URL, at page: Int) {
+        openNote(at: url) { [weak self] in self?.editor?.showPage(page) }
+    }
+
+    /// Pages moved from a note: into a note, it opened at the first of them (in its tab, or a
+    /// new one); into a folder, the home screen with that folder open (the new note in it).
+    fileprivate func showMoved(_ target: PageTransfer.Target, url: URL, page: Int) {
+        switch target {
+        case .note:
+            openNote(at: url) { [weak self] in self?.editor?.showPage(page) }
+        case .folder(let path):
+            select(nil)
+            library.showFolder(path)
         }
     }
 
@@ -993,8 +1071,8 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, open url: URL, newTab: Bool) {
-        // A note tapped: the home screen fades into it; 「新しいタブで開く」 at once, as before.
-        openNote(at: url, newTab: newTab, fade: !newTab)
+        // A note tapped (or 「新しいタブで開く」): there at once.
+        openNote(at: url, newTab: newTab)
     }
 
     func library(_ library: LibraryViewController, openInNewWindow url: URL) {
@@ -1013,5 +1091,167 @@ extension RootViewController: LibraryViewControllerDelegate {
 
     func library(_ library: LibraryViewController, didRename url: URL) {
         refresh()
+    }
+}
+
+// MARK: - The open tab's menu; a tab opened in another window
+
+extension RootViewController {
+    /// A note's tab shown in a window it was sent to (userInfo: "noteID", "window": that
+    /// window's session). The window it came from then closes its own tab when it was moved.
+    static let noteOpenedInWindow = Notification.Name("FlowNoteNoteOpenedInWindow")
+
+    /// The open tab's chevron: a bubble under it with the note's name (typed over: renamed, as
+    /// on the home screen), 「書き出す」 (all pages) and 「別ウィンドウで開く」 with 「コピーして開く」
+    /// under it (on each time the bubble opens).
+    fileprivate func showTabMenu(_ index: Int, from chevron: UIView) {
+        guard tabs.indices.contains(index), index == selected, presentedViewController == nil else { return }
+        let note = tabNotes[index]
+        let copy = UISwitch()
+        copy.isOn = true
+        copy.accessibilityLabel = "コピーして開く"
+        copy.accessibilityIdentifier = "tabMenu.copy"
+        let rows: [HomeItemMenu.Item] = [
+            .init(title: "書き出す", icon: "export-all", id: "tabMenu.export") { [weak self] in
+                _ = self?.editor?.showExport(pages: nil)
+            },
+            .init(title: "別ウィンドウで開く", icon: "open-window", id: "tabMenu.window", detail: SwitchLine(text: "コピーして開く", control: copy)) { [weak self] in
+                self?.openInOtherWindow(note, copy: copy.isOn)
+            },
+        ]
+        HomeItemMenu.show(name: note.title, items: rows, from: chevron, in: view, by: self, below: true) { [weak self] name, done in
+            self?.rename(note, to: name, done: done)
+        }
+    }
+
+    /// The note renamed (as the home screen does it); `done` gets the name it was given.
+    private func rename(_ note: NoteDocument, to name: String, done: @escaping (String) -> Void) {
+        NoteLibrary.shared.rename(note.url, to: name) { [weak self] result in
+            switch result {
+            case .success(let url):
+                done(url.deletingPathExtension().lastPathComponent)
+                self?.refresh()
+                self?.library.reload()
+            case .failure:
+                done(note.title)
+            }
+        }
+    }
+
+    /// 「別ウィンドウで開く」: the note in a tab of the other window used last (its tab there shown
+    /// if it has one), else in a new window. `copy`: the tab stays here too (both windows write in
+    /// the same note and see each other's ink); else it is closed here once it is shown there
+    /// (then the next tab here, else the one before, else the home screen).
+    func openInOtherWindow(_ note: NoteDocument, copy: Bool) {
+        let mine = view.window?.windowScene
+        let others = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter {
+            $0 !== mine && $0.activationState != .unattached && $0.windows.contains { $0.rootViewController is RootViewController }
+        }
+        let used = SceneDelegate.windowsUsed
+        let target = others.min { (used.firstIndex(of: $0.session.persistentIdentifier) ?? .max) < (used.firstIndex(of: $1.session.persistentIdentifier) ?? .max) }
+        if !copy { closeWhenShownElsewhere(note) }
+        let options = UIScene.ActivationRequestOptions()
+        options.requestingScene = mine
+        if let target, let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
+            root.openNote(at: note.url) { [weak root] in
+                guard let root else { return }
+                NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil,
+                                                userInfo: ["noteID": note.id, "window": root.sessionID])
+            }
+            UIApplication.shared.requestSceneSessionActivation(target.session, userActivity: nil, options: options)
+        } else {
+            let activity = NSUserActivity(activityType: Self.openNoteActivity)
+            activity.userInfo = ["noteID": note.id.uuidString]
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
+        }
+    }
+
+    /// Closes this window's tab of `note` once another window shows it (never if it does not
+    /// within 20 s: the tab is not lost).
+    private func closeWhenShownElsewhere(_ note: NoteDocument) {
+        var observer: NSObjectProtocol?
+        let stop = { if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil } }
+        observer = NotificationCenter.default.addObserver(forName: Self.noteOpenedInWindow, object: nil, queue: .main) { [weak self] n in
+            guard let self, n.userInfo?["noteID"] as? UUID == note.id, n.userInfo?["window"] as? String != self.sessionID else { return }
+            stop()
+            if let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { stop() }
+    }
+
+    /// CI: the tabs' titles and the open one.
+    var ciTabs: (titles: [String], selected: Int?) { (tabNotes.map(\.title), selected) }
+    /// A tab dragged to another place: the tabs in their new order (remembered), the same one
+    /// open.
+    fileprivate func moveTab(_ from: Int, to: Int) {
+        guard tabs.indices.contains(from), tabs.indices.contains(to), from != to else { return refresh() }
+        if let s = selected, let editor, s < tabs.count { tabs[s].state = editor.currentViewState() }
+        tabs.insert(tabs.remove(at: from), at: to)
+        tabNotes.insert(tabNotes.remove(at: from), at: to)
+        if let s = selected {
+            if s == from {
+                selected = to
+            } else if from < s, s <= to {
+                selected = s - 1
+            } else if to <= s, s < from {
+                selected = s + 1
+            }
+        }
+        refresh()
+        saveSession()
+    }
+
+    /// CI (`-FlowNoteDemoTabs tab-menu|tab-drag`): the open tab's menu open; a tab lifted and
+    /// held halfway past the next one (the others making room).
+    fileprivate func runTabDemo() {
+        switch UserDefaults.standard.string(forKey: "FlowNoteDemoTabs") {
+        case "tab-menu":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, let i = self.selected, let chevron = self.tabStrip.openChevron else { return }
+                self.showTabMenu(i, from: chevron)
+            }
+        case "tab-drag":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                let W = ChromeStyle.tabWidth, f = ChromeStyle.tabFlare
+                self.tabStrip.beginDrag(at: CGPoint(x: f + 1.5 * W, y: ChromeStyle.tabStripHeight - ChromeStyle.tabHeight / 2))
+                self.tabStrip.moveDrag(to: f + 3.1 * W)
+            }
+        default:
+            break
+        }
+    }
+
+    /// CI: a tab shown.
+    func ciSelect(_ index: Int) { select(index) }
+    /// CI: the note in the open tab.
+    var ciOpenNote: NoteDocument? { selected.map { tabNotes[$0] } }
+}
+
+/// A line under a menu row's title: grey small text and, at the right, a small switch.
+final class SwitchLine: UIView {
+    private let label = UILabel()
+    let control: UISwitch
+    static let scale: CGFloat = 0.7
+
+    init(text: String, control: UISwitch) {
+        self.control = control
+        super.init(frame: .zero)
+        label.text = text
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .secondaryLabel
+        control.transform = CGAffineTransform(scaleX: Self.scale, y: Self.scale)
+        addSubview(label)
+        addSubview(control)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = control.intrinsicContentSize
+        control.center = CGPoint(x: bounds.width - size.width * Self.scale / 2, y: bounds.midY)
+        label.frame = CGRect(x: 0, y: 0, width: max(bounds.width - size.width * Self.scale - 8, 0), height: bounds.height)
     }
 }

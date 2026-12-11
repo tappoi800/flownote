@@ -15,6 +15,14 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private(set) var options: HomeViewOptions
     private var items: [HomeItem] = []
     private var collectionView: UICollectionView!
+    /// The rows or tiles not shown (`LibraryViewController.hidesItems`).
+    var hidesItems = false {
+        didSet {
+            guard isViewLoaded, hidesItems != oldValue else { return }
+            collectionView.visibleCells.forEach { $0.isHidden = hidesItems }
+            emptyLabel.alpha = hidesItems ? 0 : 1
+        }
+    }
     private let header = HomeHeaderRow()
     /// ＋新規 (CI opens its bubble from it).
     var newButton: UIView { header.newButton }
@@ -225,6 +233,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             cell.configure(model(item, gridNarrow: false))
             cell.onStar = { [weak self] in self?.toggleStar(item) }
             cell.onChevron = { [weak self] source in self?.showItemMenu(item, from: source) }
+            cell.isHidden = hidesItems
             return cell
         }
         let metrics = gridMetrics
@@ -232,6 +241,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         cell.configure(model(item, gridNarrow: metrics.narrow), metrics: metrics)
         cell.onStar = { [weak self] in self?.toggleStar(item) }
         cell.onChevron = { [weak self] source in self?.showItemMenu(item, from: source) }
+        cell.isHidden = hidesItems
         return cell
     }
 

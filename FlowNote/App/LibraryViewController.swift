@@ -12,6 +12,8 @@ protocol LibraryViewControllerDelegate: AnyObject {
     /// A note chosen in the home search: opened (with the cross-fade); found by its text, with
     /// the search for `query` going on in it.
     func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?)
+    /// Notes' pages moved (or copied) into a note: opened at the first of them.
+    func library(_ library: LibraryViewController, openMovedInto url: URL, at page: Int)
 }
 
 /// The home screen (Goodnotes' look): the sidebar with 書類 and よく使う項目 — in a narrow window
@@ -81,6 +83,11 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
     }
     private var reloadHeld = false
+    /// The lists' rows and tiles not shown (the menu and the headers are): the home screen
+    /// under a note fading out, the lists coming once it is gone.
+    var hidesItems = false {
+        didSet { allLists.forEach { $0.hidesItems = hidesItems } }
+    }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -580,14 +587,14 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
     }
 
-    /// Notes and folders dragged onto a folder, one after another.
-    func move(_ items: [HomeItem], into folder: String) {
+    /// Notes and folders dragged onto a folder, one after another; `done` after the last.
+    func move(_ items: [HomeItem], into folder: String, done: @escaping () -> Void = {}) {
         var failures: [String] = []
         func next(_ rest: ArraySlice<HomeItem>) {
             guard let item = rest.first else {
                 reload()
                 if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "\n")) }
-                return
+                return done()
             }
             let moved: (Result<URL, Error>) -> Void = { [weak self] result in
                 switch result {
@@ -660,14 +667,19 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
     func perform(_ choice: MoveChoice, on items: [HomeItem], done: @escaping () -> Void = {}) {
         switch choice.destination {
         case .folder(let folder):
+            // Then that folder's list (the items there now).
             guard choice.copy else {
-                move(items, into: folder)
-                return done()
+                move(items, into: folder) { [weak self] in
+                    self?.showFolder(folder)
+                    done()
+                }
+                return
             }
             var failures: [String] = []
             func next(_ rest: ArraySlice<HomeItem>) {
                 guard let item = rest.first else {
                     reload()
+                    showFolder(folder)
                     if !failures.isEmpty { alert("コピーできませんでした", failures.joined(separator: "\n")) }
                     return done()
                 }
@@ -685,6 +697,8 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         case .note(let target):
             var failures: [String] = []
             var trashed: [HomeItem] = []
+            // Where the first page went in (the note is opened there at the end).
+            var firstPage: Int?
             func next(_ rest: ArraySlice<HomeItem>) {
                 guard let item = rest.first else {
                     reload()
@@ -701,7 +715,8 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                         failures.append("\(item.title): \(error.localizedDescription)")
                         next(rest.dropFirst())
                     case .success(let document):
-                        PageTransfer.send(Array(document.toc.pages.indices), of: document, to: .note(target), copy: true) { result in
+                        PageTransfer.send(Array(document.toc.pages.indices), of: document, to: .note(target), copy: true,
+                                          placed: { firstPage = firstPage ?? $0 }) { result in
                             NoteLibrary.shared.close(document)
                             switch result {
                             case .success:
@@ -714,12 +729,18 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                     }
                 }
             }
-            /// The notes whose pages went in leave (to the trash; a shortcut only goes away).
+            /// The notes whose pages went in leave (to the trash; a shortcut only goes away). Then
+            /// the note they went into, at the first of them.
             func finish() {
-                guard !trashed.isEmpty else { return done() }
+                let opened = { [weak self] in
+                    guard let self else { return done() }
+                    if let firstPage { self.delegate?.library(self, openMovedInto: target, at: firstPage) }
+                    done()
+                }
+                guard !trashed.isEmpty else { return opened() }
                 var left = trashed[...]
                 func remove() {
-                    guard let item = left.popFirst(), let entry = item.entry else { reload(); return done() }
+                    guard let item = left.popFirst(), let entry = item.entry else { reload(); return opened() }
                     if let link = entry.link {
                         NoteLibrary.shared.removeShortcut(link) { _ in remove() }
                     } else {
@@ -731,6 +752,20 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             }
             next(items[...])
         }
+    }
+
+    /// 書類 with `path` open, each folder pushed as tapping it does ("": 書類 itself): where
+    /// items were moved to.
+    func showFolder(_ path: String) {
+        select(.documents)
+        guard let stack = stack(of: .documents) else { return }
+        stack.popToRootViewController(animated: false)
+        var opened = ""
+        for name in path.split(separator: "/").map(String.init) {
+            opened = opened.isEmpty ? name : opened + "/" + name
+            stack.pushViewController(DocumentListViewController(page: .documents, library: self, folder: opened), animated: false)
+        }
+        reload()
     }
 
     /// A folder is somewhere else now: its settings, its star and its open lists follow it.

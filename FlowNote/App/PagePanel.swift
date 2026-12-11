@@ -404,8 +404,13 @@ final class MenuCardView: UIView {
         var icon: String
         var destructive = false
         var id: String? = nil
+        /// Under the title, in the same row (it makes the row `detailHeight` taller).
+        var detail: UIView? = nil
         var run: () -> Void
     }
+
+    /// The height a row's `detail` adds.
+    static let detailHeight: CGFloat = 30
 
     static let innerRadius: CGFloat = 25
     static var lineColor: UIColor { ThemeColor.color("menu.line", ThemeColor.hex(0xE6DED5)) }
@@ -440,7 +445,7 @@ final class MenuCardView: UIView {
             let icon = UIImageView(image: PagePanelStyle.icon(item.icon))
             icon.tintColor = color
             icon.contentMode = .center  // a theme's 24 pt icon fills it; an SF Symbol keeps its size
-            icon.frame = CGRect(x: iconX - 12, y: (rowHeight - 1) / 2 - 12, width: 24, height: 24)
+            icon.frame = CGRect(x: iconX - 12, y: (rowHeight - 1) / 2 - 12 + (item.detail == nil ? 0 : Self.detailTitleShift), width: 24, height: 24)
             icon.isUserInteractionEnabled = false
             row.addSubview(icon)
             let title = UILabel()
@@ -450,6 +455,10 @@ final class MenuCardView: UIView {
             title.isUserInteractionEnabled = false
             title.tag = 1
             row.addSubview(title)
+            if let detail = item.detail {
+                detail.tag = 2
+                row.addSubview(detail)
+            }
             row.addAction(UIAction { [weak self] _ in self?.onChoose?(i) }, for: .touchUpInside)
             row.addAction(UIAction { [weak row] _ in row?.backgroundColor = UIColor(white: 0, alpha: 0.06) },
                           for: [.touchDown, .touchDragEnter])
@@ -472,14 +481,25 @@ final class MenuCardView: UIView {
     /// Rows and the hairlines between them, without the card's padding.
     static func height(rows: Int, rowHeight: CGFloat) -> CGFloat { CGFloat(rows) * rowHeight - 1 }
 
+    /// The same for rows of which some have a detail under their title.
+    static func height(items: [Item], rowHeight: CGFloat) -> CGFloat {
+        height(rows: items.count, rowHeight: rowHeight) + CGFloat(items.filter { $0.detail != nil }.count) * detailHeight
+    }
+
+    /// A row with a detail: its title (and icon) moved by this from the plain row's middle (up).
+    static let detailTitleShift: CGFloat = -4
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        var y: CGFloat = 0
         for (i, row) in rows.enumerated() {
-            row.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: bounds.width, height: rowHeight - 1)
-            row.viewWithTag(1)?.frame = CGRect(x: Self.titleX, y: 0, width: bounds.width - Self.titleX - 20, height: rowHeight - 1)
-        }
-        for (i, line) in lines.enumerated() {
-            line.frame = CGRect(x: 56, y: CGFloat(i + 1) * rowHeight - 1, width: bounds.width - 56 - 20, height: 1)
+            let extra = items[i].detail == nil ? 0 : Self.detailHeight
+            row.frame = CGRect(x: 0, y: y, width: bounds.width, height: rowHeight - 1 + extra)
+            let shift = extra > 0 ? Self.detailTitleShift : 0
+            row.viewWithTag(1)?.frame = CGRect(x: Self.titleX, y: shift, width: bounds.width - Self.titleX - 20, height: rowHeight - 1)
+            row.viewWithTag(2)?.frame = CGRect(x: Self.titleX, y: rowHeight - 1 - 12, width: bounds.width - Self.titleX - 14, height: Self.detailHeight)
+            y += rowHeight + extra
+            if i < lines.count { lines[i].frame = CGRect(x: 56, y: y - 1, width: bounds.width - 56 - 20, height: 1) }
         }
     }
 }

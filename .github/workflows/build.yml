@@ -317,8 +317,9 @@ jobs:
           if want tabs; then
           # The tab strip with many tabs: the open one held at the left / right, the first one
           # open, search opened and closed again, a narrow strip (narrower tabs), the detail bubble,
-          # and the lasso's bar: one colour, mixed (rainbow), its palette, below, transforming.
-          for mode in left right first search-open search-closed narrow detail lasso-one lasso-mixed lasso-colors lasso-below lasso-transform; do
+          # the lasso's bar: one colour, mixed (rainbow), its palette, below, transforming; the
+          # open tab's menu, and a tab being dragged to another place.
+          for mode in left right first search-open search-closed narrow detail lasso-one lasso-mixed lasso-colors lasso-below lasso-transform tab-menu tab-drag; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 11
@@ -1024,9 +1025,36 @@ jobs:
           # The fade between the home screen and a note (a note tapped there, the home button).
           run_app "fade" -FlowNoteFadeTiming YES
           cp "$DATA/Documents/fade-timing.json" "shots/fade-timing.json" || echo "::warning::no fade timing"
+          # A note → the home screen, recorded from the screen and measured frame by frame.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-record.mov &
+          REC=$!
+          sleep 2
+          run_app "fade-record" -FlowNoteFadeRecord YES
+          kill -INT $REC 2>/dev/null || true
+          wait $REC 2>/dev/null || true
+          cp "$DATA/Documents/fade-record.json" "shots/fade-record.json" || echo "::warning::no fade record info"
+          if [ -f shots/fade-record.json ] && [ -f shots/fade-record.mov ]; then
+            swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
+          fi
+          fi
+          if want tabs; then
+          # A tab sent to another window: copy on (a new window), then off (to that window).
+          run_app "window-move" -FlowNoteCIWindowMove YES
+          cp "$DATA/Documents/window-move.json" "shots/window-move.json" || echo "::error::no window move result"
           fi
           python3 - <<'PY'
           import json, os, statistics
+          f = "shots/window-move.json"
+          if os.path.exists(f):
+              w = json.load(open(f))
+              print("WINDOW MOVE:", json.dumps(w, ensure_ascii=False))
+              def has(ws, title): return [x for x in ws["windows"] if title in x["tabs"]]
+              c0, c1, c2 = w["before"]["connected"], w["copy"]["connected"], w["move"]["connected"]
+              if c1 != c0 + 1: print(f"::error::copy on: windows {c0} -> {c1} (one new window expected)")
+              if c2 != c1: print(f"::error::copy off: windows {c1} -> {c2} (no new window expected)")
+              if len(has(w["copy"], "窓テスト")) != 2: print("::error::copy on: the note should be in both windows")
+              after = has(w["move"], "窓テスト")
+              if len(after) != 1 or after[0]["tabs"].count("窓テスト") != 1: print("::error::copy off: the note should be in one tab of the other window only")
           for mode in ["small", "large"]:
               f = f"shots/share-timing-{mode}.json"
               if not os.path.exists(f): continue
@@ -1044,12 +1072,27 @@ jobs:
                   xs = [r for r in rows if r["action"] == action]
                   if not xs: continue
                   print(f"FADE FRAMES {action}: notes {xs[0]['libraryNotes']}, frame {xs[0]['frameMs']:.1f}ms, faded {[r['faded'] for r in xs]}, "
-                        f"first frame shows the screen left {[round(r['firstShown'], 2) for r in xs]}, "
                         f"dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
                         f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
-                  if not all(r["faded"] for r in xs): print(f"::error::the {action} fade did not run")
+                  if action == "open" and any(r["faded"] for r in xs): print("::error::opening a note faded (it should be at once)")
+                  if action == "home":
+                      if not all(r["faded"] for r in xs): print("::error::the home fade did not run")
+                      for r in xs: print(f"FADE HOME round {r['round']}: shown per frame {r['shown']}")
+                      if any(r["shown"] and r["shown"][0] < 0.99 for r in xs): print("::error::the home fade's first frame is not the note as it was")
           elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
               print("::error::no fade timing")
+          f = "shots/fade-video.json"
+          if os.path.exists(f):
+              v = json.load(open(f))
+              gn = {0: 1.00, 17: 1.00, 33: 0.91, 50: 0.85, 67: 0.77, 100: 0.63, 133: 0.49, 167: 0.36, 200: 0.23, 233: 0.13, 267: 0.05, 300: 0.01, 317: 0}
+              print(f"FADE VIDEO: {v['frames']} frames, first change {v['firstChange']}, bar pixels {v['barPixels']}, page pixels {v['pagePixels']}")
+              for r in v["rows"]:
+                  near = min(gn, key=lambda m: abs(m - r["ms"]))
+                  print(f"FADE VIDEO {r['ms']:6.0f}ms: bars {r['bars']:.3f} pages {r['pages']:.3f} (Goodnotes {near}ms {gn[near]:.2f}), "
+                        f"bars off {r['barsOff']} worst {r['barsWorst']}")
+              if any(r["barsOff"] > 300 for r in v["rows"]): print("::warning::the tab strip or the tool bar may have moved during the fade")
+          elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
+              print("::warning::no fade video")
           PY
           if want windows; then
           # Windows: a file shared with one window, two windows, and FlowNote not running (the UI

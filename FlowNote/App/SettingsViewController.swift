@@ -21,7 +21,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return CloudStorage.viewingOnly ? 4 : 7
+        case 0: return CloudStorage.viewingOnly ? 4 : 8
         case Self.themeSection: return 2
         default: return 3
         }
@@ -83,6 +83,17 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             content.secondaryText = "新規ノートの表紙（PDF・画像から追加。この端末の中だけ）"
             cell.accessoryType = .disclosureIndicator
             cell.accessibilityIdentifier = "settings.covers"
+        } else if indexPath.section == 0, indexPath.row == 7 {
+            content.text = "調整用のUIを表示"
+            content.secondaryText = "ノートの左下の調整ボタン（隠しても、調整した値は効いたまま）"
+            let toggle = UISwitch()
+            toggle.isOn = InkNoteViewController.showsTuning
+            toggle.accessibilityIdentifier = "showsTuning"
+            toggle.addAction(UIAction { action in
+                UserDefaults.standard.set((action.sender as? UISwitch)?.isOn ?? false, forKey: InkNoteViewController.showsTuningKey)
+                NotificationCenter.default.post(name: InkNoteViewController.tuningShownChanged, object: nil)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
         } else if indexPath.section == Self.themeSection, indexPath.row == 0 {
             content.text = "テーマを読み込む"
             content.secondaryText = Theme.shared.name.map { "使用中：\($0)" } ?? "使用中：標準（SF Symbols）"

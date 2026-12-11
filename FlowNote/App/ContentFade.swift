@@ -1,42 +1,70 @@
 import UIKit
 
-/// Home ⇄ note (a note tapped on the home screen, the home button): the screen left fades out
-/// over the one coming, both where they are; the bars above (the tab strip) stay as they are.
-/// As Goodnotes does it, measured on its video at 60 frames a second: 44 % of the way in the
-/// first frame, then the rest over 0.30 s, quick at first and settling slowly.
+/// A note → the home screen (the home button), as Goodnotes does it (measured on its video at
+/// 60 frames a second): the home screen is underneath at full strength from the start, and the
+/// whole note screen (the tab strip, the tool bar and the pages) lies over it and only fades,
+/// nothing moving at all. Only the pen's colour strip goes in the very first frame.
 ///
-/// The screen left is a picture of it laid over the new one, letting every touch through:
-/// the new screen is there from the first frame and takes the pen at once.
-enum ContentFade {
-    static let firstFrame: CGFloat = 0.44
-    static let duration: TimeInterval = 0.30
-    static let controlPoint1 = CGPoint(x: 0.35, y: 0.50)
-    static let controlPoint2 = CGPoint(x: 0.70, y: 0.95)
+/// The note screen is a picture of it (taken once the colour strip is gone) laid over the whole
+/// window at a fixed place, letting every touch through; its opacity follows `opacities` at
+/// `times` (seconds from the button pressed) on the render server, so a busy main thread does
+/// not slow it down. Opening a note has no fade: it is there at once.
+final class ContentFade {
+    static let times: [Double] = [0, 0.017, 0.033, 0.050, 0.067, 0.100, 0.133, 0.167, 0.200, 0.233, 0.267, 0.300, 0.317]
+    static let opacities: [Double] = [1, 1, 0.91, 0.85, 0.77, 0.63, 0.49, 0.36, 0.23, 0.13, 0.05, 0.01, 0]
+    static var duration: Double { times.last ?? 0.317 }
+    /// When the note screen is about half gone (the status bar turns dark then).
+    static let halfGone: Double = 0.133
 
-    /// Lays `picture` (the screen left, as it was) over `container` and fades it out; it is
-    /// taken away at the end (or when `finish` is called on the returned animator).
-    @discardableResult
-    static func run(_ picture: UIView, over container: UIView) -> UIViewPropertyAnimator {
+    private let picture: UIView
+    private var ends: [() -> Void] = []
+    private(set) var isRunning = true
+
+    /// Lays `picture` (the note screen, as it was) over `container` and fades it out, the
+    /// opacities counted from `start` (`CACurrentMediaTime`, the button pressed).
+    init(_ picture: UIView, over container: UIView, from start: CFTimeInterval) {
+        self.picture = picture
         picture.frame = container.bounds
-        picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        picture.autoresizingMask = []  // fixed where it was, whatever happens under it
         picture.isUserInteractionEnabled = false
         picture.accessibilityElementsHidden = true
         picture.accessibilityIdentifier = "content-fade"
         container.addSubview(picture)
-        picture.alpha = 1 - firstFrame
-        let animator = UIViewPropertyAnimator(duration: duration,
-                                              timingParameters: UICubicTimingParameters(controlPoint1: controlPoint1,
-                                                                                        controlPoint2: controlPoint2))
-        animator.addAnimations { picture.alpha = 0 }
-        animator.addCompletion { _ in picture.removeFromSuperview() }
-        animator.startAnimation()
-        return animator
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = Self.opacities
+        fade.keyTimes = Self.times.map { NSNumber(value: $0 / Self.duration) }
+        fade.calculationMode = .linear
+        fade.duration = Self.duration
+        fade.beginTime = picture.layer.convertTime(start, from: nil)
+        fade.fillMode = .backwards
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.layer.opacity = 0
+        picture.layer.add(fade, forKey: "fade")
+        CATransaction.commit()
+        let left = max(start + Self.duration - CACurrentMediaTime(), 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + left) { [weak self] in self?.finish() }
     }
 
-    /// Ends a fade at once (another screen is coming).
-    static func finish(_ animator: UIViewPropertyAnimator?) {
-        guard let animator, animator.state == .active else { return }
-        animator.stopAnimation(false)
-        animator.finishAnimation(at: .end)
+    /// Runs `body` when the fade has ended (at once if it has).
+    func whenDone(_ body: @escaping () -> Void) {
+        if isRunning { ends.append(body) } else { body() }
+    }
+
+    /// Ends the fade at once (it ran out, or another screen is coming).
+    func finish() {
+        guard isRunning else { return }
+        isRunning = false
+        picture.layer.removeAllAnimations()
+        picture.removeFromSuperview()
+        let ends = self.ends
+        self.ends = []
+        ends.forEach { $0() }
+    }
+
+    /// How much of the note screen shows now (the render server's value), for CI.
+    var shown: CGFloat? {
+        guard isRunning else { return nil }
+        return CGFloat(picture.layer.presentation()?.opacity ?? picture.layer.opacity)
     }
 }
