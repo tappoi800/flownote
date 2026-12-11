@@ -17,6 +17,8 @@ final class ContentFade {
     static let halfGone: Double = 0.133
 
     private let picture: UIView
+    /// Where the opacities are counted from (`CACurrentMediaTime`).
+    let start: CFTimeInterval
     private var ends: [() -> Void] = []
     private(set) var isRunning = true
 
@@ -24,6 +26,7 @@ final class ContentFade {
     /// opacities counted from `start` (`CACurrentMediaTime`, the button pressed).
     init(_ picture: UIView, over container: UIView, from start: CFTimeInterval) {
         self.picture = picture
+        self.start = start
         picture.frame = container.bounds
         picture.autoresizingMask = []  // fixed where it was, whatever happens under it
         picture.isUserInteractionEnabled = false
@@ -65,6 +68,7 @@ final class ContentFade {
     /// How much of the note screen shows now (the render server's value), for CI.
     var shown: CGFloat? {
         guard isRunning else { return nil }
-        return CGFloat(picture.layer.presentation()?.opacity ?? picture.layer.opacity)
+        // Before the render server has it (the frame it was laid in), it shows as it was: 1.
+        return CGFloat(picture.layer.presentation()?.opacity ?? 1)
     }
 }

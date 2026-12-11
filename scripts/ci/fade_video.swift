@@ -2,8 +2,9 @@
 //
 //   swift fade_video.swift <video.mov> <fade-record.json> <out.json>
 //
-// Every frame of the video is read. The fade starts at the first frame that differs from the
-// first one (the colour strip gone: `firstChange` says where it changed). From there, each frame
+// Every frame of the video is read. The fade is found from the end (the home screen): it starts
+// after the last frame whose bars are still the note's (`firstChange`: what changed in that
+// frame; `changed` in each row: what changed from the frame before). From there, each frame
 // is fitted as the note screen (that frame) over the home screen (the last frame) at one
 // opacity: `bars` over the tab strip and the tool bar, `pages` over the rest where the two
 // differ. If anything moved (even 1 px), the fit leaves pixels far off: `barsOff` counts the
@@ -65,7 +66,7 @@ for key in ["tabStrip", "toolBar"] {
 }
 let barsBottom = ["tabStrip", "toolBar"].compactMap { rect($0)?.3 }.max() ?? 0
 
-// The first change: the colour strip going.
+// Pixels changed from one frame to the next, and where (points).
 func differs(_ a: [UInt8], _ b: [UInt8]) -> (count: Int, box: [Int]) {
     var n = 0, x0 = w, y0 = h, x1 = 0, y1 = 0
     for idx in 0..<(w * h) where abs(Int(a[idx]) - Int(b[idx])) > 24 {
@@ -75,11 +76,24 @@ func differs(_ a: [UInt8], _ b: [UInt8]) -> (count: Int, box: [Int]) {
     }
     return (n, n == 0 ? [] : [x0, y0, x1 + 1, y1 + 1].map { Int((Double($0) / k).rounded()) })
 }
-var start = 1
-while start < frames.count, differs(frames[0].y, frames[start].y).count < 50 { start += 1 }
-guard start < frames.count - 1 else { print("nothing changed"); exit(1) }
-let first = differs(frames[start - 1].y, frames[start].y)
-let note = frames[start].y, home = frames[frames.count - 1].y
+// The fade, found from the end (the home screen): how far each frame's bars are from it. The
+// last frame still as far as the note before it is where the fade starts (`start`).
+let home = frames[frames.count - 1].y
+let barList = Array(bars).sorted()
+func far(_ f: [UInt8]) -> Double {
+    var sum = 0.0
+    for idx in stride(from: 0, to: barList.count, by: 7) { sum += abs(Double(f[barList[idx]]) - Double(home[barList[idx]])) }
+    return sum / Double(max(barList.count / 7, 1))
+}
+let distances = frames.map { far($0.y) }
+var homeFrom = frames.count - 1
+while homeFrom > 0, distances[homeFrom - 1] < 2 { homeFrom -= 1 }
+let before = distances[max(homeFrom - 60, 0)..<homeFrom]
+guard let steady = before.max(), steady > 10 else { print("no fade found"); exit(1) }
+var start = homeFrom - 1
+while start > 0, distances[start] < steady - 2 { start -= 1 }
+let first = differs(frames[max(start - 1, 0)].y, frames[start].y)
+let note = frames[start].y
 
 // The pixels where the note screen and the home screen differ enough to read an opacity.
 let barPixels = bars.filter { abs(Int(note[$0]) - Int(home[$0])) > 30 }
@@ -98,7 +112,9 @@ func opacity(_ f: [UInt8], _ pixels: [Int]) -> Double? {
 
 var rows: [[String: Any]] = []
 let t0 = frames[start].t
-for f in frames[start...] {
+for n in max(start - 3, 1)..<frames.count {
+    let f = frames[n]
+    let changed = differs(frames[n - 1].y, f.y)
     let a = opacity(f.y, Array(barPixels)) ?? -1
     var off = 0, worst = 0.0
     for idx in bars {
@@ -108,7 +124,7 @@ for f in frames[start...] {
     }
     rows.append(["ms": ((f.t - t0) * 1000).rounded(), "bars": (a * 1000).rounded() / 1000,
                  "pages": ((opacity(f.y, pagePixels) ?? -1) * 1000).rounded() / 1000,
-                 "barsOff": off, "barsWorst": worst.rounded()])
+                 "barsOff": off, "barsWorst": worst.rounded(), "changed": changed.count, "changedBox": changed.box])
     if (f.t - t0) > 0.6 { break }
 }
 let result: [String: Any] = ["video": [w, h], "frames": frames.count, "firstChange": ["pixels": first.count, "box": first.box] as [String: Any],

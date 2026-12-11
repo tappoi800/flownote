@@ -1089,7 +1089,7 @@ jobs:
               for r in v["rows"]:
                   near = min(gn, key=lambda m: abs(m - r["ms"]))
                   print(f"FADE VIDEO {r['ms']:6.0f}ms: bars {r['bars']:.3f} pages {r['pages']:.3f} (Goodnotes {near}ms {gn[near]:.2f}), "
-                        f"bars off {r['barsOff']} worst {r['barsWorst']}")
+                        f"bars off {r['barsOff']} worst {r['barsWorst']}, changed {r['changed']} px in {r['changedBox']}")
               if any(r["barsOff"] > 300 for r in v["rows"]): print("::warning::the tab strip or the tool bar may have moved during the fade")
           elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
               print("::warning::no fade video")

@@ -517,16 +517,25 @@ final class RootViewController: UIViewController {
             editor.whenPenUp { [weak self] in self?.showHome(fade: fade) }
             return
         }
-        let start = CACurrentMediaTime()
         tabChanges += 1
         let change = tabChanges
         editor.showsColourStrip = false
-        // The next frame (the colour strip gone): the picture, and the home screen under it.
+        // The next frame (the colour strip gone): the picture of the note screen laid over it
+        // and sent to the screen at once, fading from there (its second value, as that frame is
+        // the second); the home screen is put under it after, while it already fades (that work
+        // takes a while: the fade runs on the render server meanwhile).
         DisplayLinkLoop { [weak self] done in
             done = true
-            guard let self, self.tabChanges == change, self.selected != nil else { return }
-            let picture = self.view.snapshotView(afterScreenUpdates: false)
-            self.selectTab(nil, leaving: picture.map { (picture: $0, start: start) })
+            guard let self, self.tabChanges == change, self.selected != nil,
+                  let picture = self.view.snapshotView(afterScreenUpdates: false) else { return }
+            self.fade?.finish()
+            let fade = ContentFade(picture, over: self.view, from: CACurrentMediaTime() - ContentFade.times[1])
+            self.fade = fade
+            CATransaction.flush()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.tabChanges == change, self.selected != nil else { return fade.finish() }
+                self.selectTab(nil, leaving: fade)
+            }
         }.start()
     }
 
@@ -540,9 +549,8 @@ final class RootViewController: UIViewController {
         selectTab(index, leaving: nil)
     }
 
-    /// `leaving`: going home, the picture of the note screen (and when the button was pressed),
-    /// laid over the home screen and faded out (`ContentFade`).
-    private func selectTab(_ index: Int?, leaving: (picture: UIView, start: CFTimeInterval)?) {
+    /// `leaving`: going home, the note screen fading out over it (`ContentFade`, already running).
+    private func selectTab(_ index: Int?, leaving: ContentFade?) {
         tabChanges += 1
         editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).
@@ -554,9 +562,9 @@ final class RootViewController: UIViewController {
             }
             return
         }
-        fade?.finish()
+        if fade !== leaving { fade?.finish() }
         fade = nil
-        let picture = index == nil ? leaving?.picture : nil
+        let leaving = index == nil ? leaving : nil
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
             // Leaving a note: its changes are saved right away.
@@ -627,16 +635,15 @@ final class RootViewController: UIViewController {
             editor = nil
             // Under the fading note: the home screen's menu and header only, the lists (as last
             // shown) once the note is gone, then read again.
-            if picture != nil {
+            if leaving?.isRunning == true {
                 library.holdsReload = true
                 library.hidesItems = true
             }
             show(library)
             library.reload()
-            if let leaving, let picture {
-                let fade = ContentFade(picture, over: view, from: leaving.start)
+            if let fade = leaving, fade.isRunning {
                 statusBarStaysLight = true
-                let half = max(leaving.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
+                let half = max(fade.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
                 DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
                     guard let self, let fade, self.fade === fade else { return }
                     self.statusBarStaysLight = false
@@ -837,8 +844,10 @@ final class RootViewController: UIViewController {
             guard let self else { return }
             var opened = [NoteDocument?](repeating: nil, count: session.tabs.count)
             var remaining = session.tabs.count
+            CIWindows.restoreState = "0/\(session.tabs.count)"
             func finished() {
                 remaining -= 1
+                CIWindows.restoreState = remaining == 0 ? "done" : "\(session.tabs.count - remaining)/\(session.tabs.count)"
                 guard remaining == 0 else { return }
                 self.showLoading(false)
                 self.restoringSession = false
