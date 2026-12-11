@@ -140,6 +140,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         if let folder {
             shown = shared.folders.filter { $0.parent == folder }.map(HomeItem.folder)
                 + shared.entries.filter { $0.folder == folder }.map(HomeItem.note)
+                + shared.shortcuts.filter { $0.folder == folder }.map(HomeItem.note)
         } else {
             let starred = HomeFavorites.shared.folders
             shown = shared.folders.filter { starred.contains($0.path) }.map(HomeItem.folder)
@@ -303,35 +304,9 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         present(alert, animated: true)
     }
 
-    /// The chevron's bubble: the name, then 複製 (notes), 移動, 書き出す, ゴミ箱に入れる. Pointed
-    /// at where the chevron is now, in this page's view (a cell may be given to another item
-    /// while the bubble is open).
     private func showItemMenu(_ item: HomeItem, from source: UIView) {
         guard canChange else { return }
-        var rows: [HomeItemMenu.Item] = []
-        if case .note(let entry) = item {
-            rows.append(.init(title: "複製", icon: "page-duplicate", id: "itemMenu.duplicate") { [weak self] in
-                self?.library.duplicate([entry]) {}
-            })
-        }
-        rows.append(.init(title: "移動", icon: "item-move", id: "itemMenu.move") { [weak self] in self?.moveNotReady() })
-        rows.append(.init(title: "書き出す", icon: "item-export", id: "itemMenu.export") { [weak self] in
-            self?.library.export([item])
-        })
-        rows.append(.init(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true, id: "itemMenu.trash") { [weak self] in
-            guard let self else { return }
-            self.library.trash([item], from: self) {}
-        })
-        HomeItemMenu.show(name: item.title, items: rows, from: source, in: view, by: self) { [weak self] name, done in
-            self?.library.rename(item, to: name, done: done)
-        }
-    }
-
-    private func moveNotReady() {
-        let alert = UIAlertController(title: "まだ使えません", message: "移動の画面は、あとで作ります。今はノートやフォルダを長押しして、フォルダの上にドラッグすると移動できます。",
-                                      preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
+        library.showItemMenu(item, from: source, in: view, by: self)
     }
 
     // MARK: Dragging onto a folder
@@ -593,7 +568,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         case .duplicate:
             library.duplicate(chosen.compactMap(\.entry)) { [weak self] in self?.setSelecting(false) }
         case .move:
-            moveNotReady()
+            library.showMove(chosen) { [weak self] in self?.setSelecting(false) }
         case .trash:
             library.trash(chosen, from: self) { [weak self] in self?.setSelecting(false) }
         }

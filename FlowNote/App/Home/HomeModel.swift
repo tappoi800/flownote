@@ -104,8 +104,9 @@ enum HomeItem {
         if case .folder(let folder) = self { return folder }
         return nil
     }
-    /// The same item whatever form its URL has.
-    var key: String { NoteLibrary.key(url) }
+    /// The same item whatever form its URL has (a shortcut: its own file, apart from its note).
+    var key: String { NoteLibrary.key(entry?.link ?? url) }
+    var isShortcut: Bool { entry?.isShortcut ?? false }
 }
 
 /// How one place lists its notes: the documents page (the top), the favourites page, each folder

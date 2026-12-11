@@ -4,6 +4,10 @@ import UIKit
 /// with a light shadow; a plain page while there is none.
 final class HomePreview: UIView {
     private let picture = UIImageView()
+    /// A shortcut's mark (SF Symbol `link`, with a theme or without): at the cover's bottom left,
+    /// away from the star (top right) and the selection circle (bottom middle).
+    private let badge = UIImageView()
+    var isShortcut = false { didSet { badge.isHidden = !isShortcut } }
     /// Where the cover is drawn (inside the box given to `place`).
     private(set) var pictureFrame: CGRect = .zero
     var image: UIImage? { didSet { picture.image = image; setNeedsLayout() } }
@@ -20,6 +24,14 @@ final class HomePreview: UIView {
         picture.layer.shadowOffset = CGSize(width: 0, height: 1)
         picture.backgroundColor = .white
         addSubview(picture)
+        badge.image = UIImage(systemName: "link", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        badge.tintColor = .white
+        badge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        badge.contentMode = .center
+        badge.clipsToBounds = true
+        badge.isHidden = true
+        badge.accessibilityIdentifier = "shortcut-badge"
+        addSubview(badge)
     }
 
     @available(*, unavailable)
@@ -40,6 +52,12 @@ final class HomePreview: UIView {
         pictureFrame = Self.fit(image?.size, in: CGRect(origin: .zero, size: box.size), bottom: bottom)
         picture.frame = pictureFrame
         picture.layer.shadowPath = UIBezierPath(rect: picture.bounds).cgPath
+        // Smaller on a list row's small cover.
+        let side: CGFloat = pictureFrame.width < 50 ? 16 : 20
+        let inset: CGFloat = pictureFrame.width < 50 ? 2 : 5
+        badge.frame = CGRect(x: pictureFrame.minX + inset, y: pictureFrame.maxY - inset - side, width: side, height: side)
+        badge.layer.cornerRadius = side / 2
+        badge.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: side * 0.5, weight: .semibold)
     }
 }
 
@@ -119,6 +137,7 @@ final class HomeListCell: UICollectionViewCell {
         } else {
             preview.image = model.item.entry?.thumbnail
         }
+        preview.isShortcut = model.item.isShortcut
         name.text = model.item.title
         name.textColor = HomeColors.label
         date.text = model.dateText
@@ -132,7 +151,7 @@ final class HomeListCell: UICollectionViewCell {
         circle.isHidden = !model.selecting
         circle.isChecked = model.checked
         line.backgroundColor = HomeColors.separator
-        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : "note-\(model.item.title)"
+        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : (model.item.isShortcut ? "shortcut-" : "note-") + model.item.title
         setNeedsLayout()
     }
 
@@ -201,6 +220,7 @@ final class HomeGridCell: UICollectionViewCell {
         } else {
             preview.image = model.item.entry?.thumbnail
         }
+        preview.isShortcut = model.item.isShortcut
         name.text = model.item.title
         name.font = .systemFont(ofSize: metrics.narrow ? 14 : 16)
         name.textColor = HomeColors.label
@@ -225,7 +245,7 @@ final class HomeGridCell: UICollectionViewCell {
         star.isHidden = model.selecting || !model.canStar
         circle.isHidden = !model.selecting
         circle.isChecked = model.checked
-        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : "note-\(model.item.title)"
+        accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : (model.item.isShortcut ? "shortcut-" : "note-") + model.item.title
         setNeedsLayout()
     }
 

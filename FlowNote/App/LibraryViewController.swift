@@ -9,7 +9,9 @@ protocol LibraryViewControllerDelegate: AnyObject {
     func library(_ library: LibraryViewController, didRename url: URL)
     func library(_ library: LibraryViewController, importPDFAsNewNote url: URL, in folder: String)
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?)
-    func libraryOpensSearch(_ library: LibraryViewController)
+    /// A note chosen in the home search: opened (with the cross-fade); found by its text, with
+    /// the search for `query` going on in it.
+    func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?)
 }
 
 /// The home screen (Goodnotes' look): the sidebar with 書類 and よく使う項目 — in a narrow window
@@ -214,8 +216,23 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         delegate?.library(self, open: entry.url, newTab: false)
     }
 
+    /// The search screen, in place of the list (the sidebar stays); ‹ goes back to where it was
+    /// opened. From inside a folder it offers 「このフォルダのみ」.
     func openSearch() {
-        delegate?.libraryOpensSearch(self)
+        guard let stack = stacks[page] else { return }
+        if let shown = stack.topViewController as? HomeSearchViewController {
+            shown.field.becomeFirstResponder()
+            return
+        }
+        let folder = (stack.topViewController as? DocumentListViewController).flatMap { $0.isFolder ? $0.folder : nil }
+        stack.pushViewController(HomeSearchViewController(folder: folder, library: self), animated: true)
+    }
+
+    /// The search screen on the page shown (CI).
+    var searchScreen: HomeSearchViewController? { stacks[page]?.topViewController as? HomeSearchViewController }
+
+    func openFromSearch(_ url: URL, query: String?) {
+        delegate?.library(self, openFromSearch: url, query: query)
     }
 
     // MARK: ＋新規 (new notes and bringing notes in)
@@ -474,9 +491,15 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 if !failures.isEmpty { alert("複製できませんでした", failures.joined(separator: "\n")) }
                 return done()
             }
-            NoteLibrary.shared.duplicate(entry.url) { result in
+            let copied: (Result<URL, Error>) -> Void = { result in
                 if case .failure(let error) = result { failures.append("\(entry.title): \(error.localizedDescription)") }
                 next(rest.dropFirst())
+            }
+            // A shortcut's copy goes where the shortcut is (a note of its own).
+            if entry.isShortcut {
+                NoteLibrary.shared.copy(entry.url, into: entry.folder, done: copied)
+            } else {
+                NoteLibrary.shared.duplicate(entry.url, done: copied)
             }
         }
         next(entries[...])
@@ -505,6 +528,8 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 }
                 switch item {
                 case .note(let entry):
+                    // A shortcut: only that placement goes (the note stays).
+                    if let link = entry.link { return NoteLibrary.shared.removeShortcut(link, done: finished) }
                     self.delegate?.library(self, willDelete: entry.url)
                     NoteLibrary.shared.delete(entry.url, done: finished)
                 case .folder(let folder):
@@ -564,7 +589,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "\n")) }
                 return
             }
-            NoteLibrary.shared.move(item.url, into: folder) { [weak self] result in
+            let moved: (Result<URL, Error>) -> Void = { [weak self] result in
                 switch result {
                 case .success(let url):
                     if case .folder(let moved) = item {
@@ -577,8 +602,137 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 }
                 next(rest.dropFirst())
             }
+            if let link = item.entry?.link {
+                NoteLibrary.shared.moveShortcut(link, into: folder) { result in
+                    // Only the shortcut moved: nothing open follows it.
+                    if case .failure(let error) = result { failures.append("\(item.title): \(error.localizedDescription)") }
+                    next(rest.dropFirst())
+                }
+            } else {
+                NoteLibrary.shared.move(item.url, into: folder, done: moved)
+            }
         }
         next(items[...])
+    }
+
+    // MARK: A note's or folder's bubble
+
+    /// The chevron's bubble: the name, then 複製 (notes), 移動, 書き出す, ゴミ箱に入れる. Pointed
+    /// at where the chevron is now, in `view` of `presenter` (a cell may be given to another item
+    /// while the bubble is open). The home lists and the search results use it.
+    func showItemMenu(_ item: HomeItem, from source: UIView, in view: UIView, by presenter: UIViewController) {
+        guard !CloudStorage.viewingOnly else { return }
+        var rows: [HomeItemMenu.Item] = []
+        if case .note(let entry) = item {
+            rows.append(.init(title: "複製", icon: "page-duplicate", id: "itemMenu.duplicate") { [weak self] in
+                self?.duplicate([entry]) {}
+            })
+        }
+        rows.append(.init(title: "移動", icon: "item-move", id: "itemMenu.move") { [weak self] in self?.showMove([item]) })
+        rows.append(.init(title: "書き出す", icon: "item-export", id: "itemMenu.export") { [weak self] in
+            self?.export([item])
+        })
+        rows.append(.init(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true, id: "itemMenu.trash") { [weak self, weak presenter] in
+            self?.trash([item], from: presenter) {}
+        })
+        HomeItemMenu.show(name: item.title, items: rows, from: source, in: view, by: presenter) { [weak self] name, done in
+            self?.rename(item, to: name, done: done)
+        }
+    }
+
+    // MARK: The move screen
+
+    /// 移動 (the chevron's bubble, selection mode): the move screen, then what was chosen.
+    func showMove(_ items: [HomeItem], done: @escaping () -> Void = {}) {
+        guard !items.isEmpty else { return }
+        let screen = MoveScreen.make(.items(items)) { [weak self] choice in
+            self?.perform(choice, on: items, done: done)
+        }
+        (presentedViewController ?? self).present(screen, animated: true)
+    }
+
+    /// Moves or copies the items, one after another:
+    ///
+    /// - Into a folder: notes and folders go in (copies with 「コピーして移動」; shortcuts instead
+    ///   of copies with 「コピー元と同期する」). A shortcut moved moves only itself.
+    /// - Into a note: each note's pages go after its last page and the note goes to the trash
+    ///   (stays, with 「コピーして移動」). A shortcut's note gives its pages; only the shortcut goes.
+    func perform(_ choice: MoveChoice, on items: [HomeItem], done: @escaping () -> Void = {}) {
+        switch choice.destination {
+        case .folder(let folder):
+            guard choice.copy else {
+                move(items, into: folder)
+                return done()
+            }
+            var failures: [String] = []
+            func next(_ rest: ArraySlice<HomeItem>) {
+                guard let item = rest.first else {
+                    reload()
+                    if !failures.isEmpty { alert("コピーできませんでした", failures.joined(separator: "
+")) }
+                    return done()
+                }
+                let finished: (Result<URL, Error>) -> Void = { result in
+                    if case .failure(let error) = result { failures.append("\(item.title): \(error.localizedDescription)") }
+                    next(rest.dropFirst())
+                }
+                if choice.sync, let entry = item.entry, let id = entry.id {
+                    NoteLibrary.shared.makeShortcut(to: id, in: folder, done: finished)
+                } else {
+                    NoteLibrary.shared.copy(item.url, into: folder, done: finished)
+                }
+            }
+            next(items[...])
+        case .note(let target):
+            var failures: [String] = []
+            var trashed: [HomeItem] = []
+            func next(_ rest: ArraySlice<HomeItem>) {
+                guard let item = rest.first else {
+                    reload()
+                    if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "
+")) }
+                    return finish()
+                }
+                guard let entry = item.entry else {
+                    failures.append("\(item.title): フォルダはノートには入れられません")
+                    return next(rest.dropFirst())
+                }
+                NoteLibrary.shared.open(entry.url) { result in
+                    switch result {
+                    case .failure(let error):
+                        failures.append("\(item.title): \(error.localizedDescription)")
+                        next(rest.dropFirst())
+                    case .success(let document):
+                        PageTransfer.send(Array(document.toc.pages.indices), of: document, to: .note(target), copy: true) { result in
+                            NoteLibrary.shared.close(document)
+                            switch result {
+                            case .success:
+                                if !choice.copy { trashed.append(item) }
+                            case .failure(let error):
+                                failures.append("\(item.title): \(error.localizedDescription)")
+                            }
+                            next(rest.dropFirst())
+                        }
+                    }
+                }
+            }
+            /// The notes whose pages went in leave (to the trash; a shortcut only goes away).
+            func finish() {
+                guard !trashed.isEmpty else { return done() }
+                var left = trashed[...]
+                func remove() {
+                    guard let item = left.popFirst(), let entry = item.entry else { reload(); return done() }
+                    if let link = entry.link {
+                        NoteLibrary.shared.removeShortcut(link) { _ in remove() }
+                    } else {
+                        delegate?.library(self, willDelete: entry.url)
+                        NoteLibrary.shared.delete(entry.url) { _ in remove() }
+                    }
+                }
+                remove()
+            }
+            next(items[...])
+        }
     }
 
     /// A folder is somewhere else now: its settings, its star and its open lists follow it.
