@@ -639,9 +639,12 @@ final class RootViewController: UIViewController {
                 library.holdsReload = true
                 library.hidesItems = true
             }
-            show(library)
+            // The note's screen stays under the home screen until the fade is over (taking it
+            // out, its canvas above all, holds up the screen for a moment).
+            let kept = show(library, keepingOld: leaving?.isRunning == true)
             library.reload()
             if let fade = leaving, fade.isRunning {
+                fade.whenDone { kept?() }
                 statusBarStaysLight = true
                 let half = max(fade.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
                 DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
@@ -770,12 +773,23 @@ final class RootViewController: UIViewController {
         }
     }
 
-    private func show(_ child: UIViewController) {
-        guard child !== current else { return }
+    /// `keepingOld`: the screen shown until now stays under the new one until the returned
+    /// closure takes it out.
+    @discardableResult
+    private func show(_ child: UIViewController, keepingOld: Bool = false) -> (() -> Void)? {
+        guard child !== current else { return nil }
+        var takeOut: (() -> Void)?
         if let current {
-            current.willMove(toParent: nil)
-            current.view.removeFromSuperview()
-            current.removeFromParent()
+            let old = current
+            takeOut = {
+                old.willMove(toParent: nil)
+                old.view.removeFromSuperview()
+                old.removeFromParent()
+            }
+            if !keepingOld {
+                takeOut?()
+                takeOut = nil
+            }
         }
         addChild(child)
         child.view.frame = content.bounds
@@ -784,6 +798,7 @@ final class RootViewController: UIViewController {
         if let tabPanel { view.bringSubviewToFront(tabPanel) }
         child.didMove(toParent: self)
         current = child
+        return takeOut
     }
 
     private func showError(_ error: Error) {

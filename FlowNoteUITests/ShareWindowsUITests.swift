@@ -88,7 +88,8 @@ final class ShareWindowsUITests: XCTestCase {
             print("WINDOWS \(name): windows \(number(before, "connected")) -> \(number(after, "connected")), "
                   + "sessions \(number(before, "sessions")) -> \(number(after, "sessions")), "
                   + "received in \(after["received"] ?? "-"), used last \(before["lastActive"] ?? "-"), "
-                  + "started at \(after["start"] ?? "-") (expected \(start)), folders opened \(after["ciFolder"] ?? "-")")
+                  + "started at \(after["start"] ?? "-") (expected \(start)), folders opened \(after["ciFolder"] ?? "-"), "
+                  + "tabs read back \(before["restore"] ?? "-") -> \(after["restore"] ?? "-")")
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = "windows-\(name)"
             shot.lifetime = .keepAlways
