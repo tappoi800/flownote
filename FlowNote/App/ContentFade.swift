@@ -34,13 +34,14 @@ final class ContentFade {
         picture.accessibilityIdentifier = "content-fade"
         container.addSubview(picture)
         let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = Self.opacities
-        fade.keyTimes = Self.times.map { NSNumber(value: $0 / Self.duration) }
-        fade.calculationMode = .linear
-        fade.duration = Self.duration
         // Counted from when it reaches the screen (no begin time: the render server's time it
-        // was sent), from the second value (the frame before was the first).
-        fade.timeOffset = Self.times[1]
+        // was sent), from the second value (the frame before was the first). Not `timeOffset`:
+        // that wraps round to the start at the end (a frame of the note at full strength).
+        let skip = Self.times[1], length = Self.duration - skip
+        fade.values = Array(Self.opacities.dropFirst())
+        fade.keyTimes = Self.times.dropFirst().map { NSNumber(value: ($0 - skip) / length) }
+        fade.calculationMode = .linear
+        fade.duration = length
         fade.fillMode = .backwards
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -70,7 +71,7 @@ final class ContentFade {
     /// Seconds into the table now (the render server's clock), for CI.
     var elapsed: Double? {
         guard isRunning, let fade = picture.layer.animation(forKey: "fade"), fade.beginTime > 0 else { return nil }
-        return picture.layer.convertTime(CACurrentMediaTime(), from: nil) - fade.beginTime + fade.timeOffset
+        return picture.layer.convertTime(CACurrentMediaTime(), from: nil) - fade.beginTime + Self.times[1]
     }
 
     /// How much of the note screen shows now (the render server's value), for CI.
