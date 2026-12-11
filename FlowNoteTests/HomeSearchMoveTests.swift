@@ -145,7 +145,7 @@ final class HomeSearchMoveTests: XCTestCase {
 
         let intoNote = expectation(description: "into a note")
         PageTransfer.send([1, 2], of: document, to: .note(target), copy: false, library: library) { result in
-            XCTAssertNoThrow(try result.get())
+            if case .failure(let error) = result { XCTFail("into a note: \(error)") }
             intoNote.fulfill()
         }
         wait(for: [intoNote], timeout: 20)
