@@ -21,10 +21,16 @@ name: Build and check on iPad simulator
 on:
   pull_request:
     branches: [main]
+    # edited: a changed "CI:" line in the description runs it again.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
+      checks:
+        description: "Checks beyond the build and unit tests (names as in the CI: line, or all)"
+        required: false
+        default: "all"
       parity:
         description: "Load a theme that gives every colour its value at this commit (screenshots must then match it)"
         required: false
@@ -49,6 +55,35 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # The build and the unit / UI tests always run. Everything else only when asked for by name:
+      #   ink         drawing, scratch-out, shapes, lasso, zoom, PencilKit, landscape (+ their pixel checks)
+      #   home        the home screen and a folder (list, grid, selection, menus, new)
+      #   share       the share sheet's screens and their frame drops
+      #   search      the home search and move screens; search speed over 5000 pages
+      #   tabs        the tab strip;  switch: switching tabs (first frame);  resize: window width
+      #   pages       the page list and its menu;  addpage: add-page panel and its frame drops
+      #   tools       the tool icons, pen to eraser;  pen: the pen's sub bar and colour press
+      #   tuning      the tuning panels;  export: export screens and .flownotez unpacking
+      #   notesearch  search inside a note;  open: opening speed;  sync;  goodnotes;  fade
+      #   windows     files shared to FlowNote with one / two windows;  iphone;  all
+      # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
+      # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
+      - name: Which checks
+        id: scope
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          INPUT: ${{ inputs.checks }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            CHECKS="${INPUT:-all}"
+          else
+            CHECKS=$(printf '%s' "${BODY:-}" | tr -d '\r' | sed -n 's/^[Cc][Ii]:[[:space:]]*//p' | head -1)
+          fi
+          CHECKS=$(echo "$CHECKS" | tr ',' ' ' | tr -s ' ')
+          echo "checks=$CHECKS" >> "$GITHUB_OUTPUT"
+          echo "Checks: build and tests${CHECKS:+, $CHECKS}"
 
       - name: Did the iPhone views change?
         id: iphone
@@ -121,8 +156,10 @@ jobs:
       - name: Launch and take screenshots
         env:
           PARITY_BASE: ${{ inputs.parity }}
+          CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
           set -eu
+          want() { case " $CHECKS " in *" all "*|*" $1 "*) return 0 ;; esac; return 1; }
           APP=build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
           test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
           xcrun simctl install "$UDID" "$APP"
@@ -166,6 +203,7 @@ jobs:
           assert_running "after launch"
           xcrun simctl io "$UDID" screenshot shots/1-launch.png
 
+          if want ink; then
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES
           sleep 10
@@ -209,7 +247,9 @@ jobs:
           sleep 12
           assert_running "zoomed"
           xcrun simctl io "$UDID" screenshot shots/3-zoomed-ink.png
+          fi
 
+          if want home; then
           # The home screen with the demo note in it: list, grid, and selection mode.
           for shot in "list::" "grid:-FlowNoteHomeLayout grid:" "select:-FlowNoteHomeLayout grid:-FlowNoteHomeSelect YES" "new-bubble::-FlowNoteHomeNew bubble" "new-note::-FlowNoteHomeNew note" "new-folder::-FlowNoteHomeNew folder"; do
             name="${shot%%:*}"; rest="${shot#*:}"; layout="${rest%%:*}"; select="${rest#*:}"
@@ -220,6 +260,8 @@ jobs:
             assert_running "home $name"
             xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
           done
+          fi
+          if want share; then
           # Files shared to FlowNote: the sheet on the home screen (one file, several, a zip),
           # 「場所を選択」 and its filter, over an open note (現在の書類 and its bubble); and
           # 設定 → 表紙 with a cover added from a picture, then the new-note screen's covers.
@@ -232,6 +274,8 @@ jobs:
             assert_running "share $kind"
             xcrun simctl io "$UDID" screenshot "shots/1-share-$kind.png"
           done
+          fi
+          if want home; then
           # A folder opened (made by the app with a folder and a note in it), list and grid, and
           # the chevron's bubble of a note and of a folder in it.
           for shot in "folder::" "folder-grid:-FlowNoteHomeLayout grid:" "folder-menu-note::-FlowNoteHomeMenu note" "folder-menu-folder::-FlowNoteHomeMenu folder"; do
@@ -243,7 +287,9 @@ jobs:
             assert_running "home $name"
             xcrun simctl io "$UDID" screenshot "shots/1-home-$name.png"
           done
+          fi
 
+          if want search; then
           # The home search (recent words; results by name and text; a folder's 「このフォルダのみ」;
           # nothing found; a note opened from its text) and the move screen (a note: as it opens,
           # with 「コピーして移動」 on; a folder), and a folder holding a shortcut. Notes, folders
@@ -257,14 +303,18 @@ jobs:
             assert_running "home search $kind"
             xcrun simctl io "$UDID" screenshot "shots/1-search-$kind.png"
           done
+          fi
 
+          if want ink; then
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           # Baseline without ink for the pixel checks, taken once the PDF has rendered (the very
           # first launch can be screenshotted before the page tiles are drawn).
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES
           sleep 12
           xcrun simctl io "$UDID" screenshot shots/0-baseline.png
+          fi
 
+          if want tabs; then
           # The tab strip with many tabs: the open one held at the left / right, the first one
           # open, search opened and closed again, a narrow strip (narrower tabs), the detail bubble,
           # and the lasso's bar: one colour, mixed (rainbow), its palette, below, transforming.
@@ -275,6 +325,8 @@ jobs:
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done
+          fi
+          if want pages; then
           # The page list (in a 1210 x 834 window, as Goodnotes was measured): as opened, a page's
           # menu, selection mode (pages 2 and 3), the trash question, the trash.
           for mode in pages-list pages-slides pages-portrait pages-menu pages-select pages-confirm pages-trash; do
@@ -299,6 +351,8 @@ jobs:
           sleep 8
           xcrun simctl io "$UDID" screenshot "shots/7-pages-menu-opening-end.png"
           assert_running "page menu opening"
+          fi
+          if want tools; then
           # Each writing tool selected (its coloured icon), and search being closed: the closing is
           # slowed down by the app, which says when it starts; the dark square is already gone.
           for tool in lasso pen eraser textBox image laser; do
@@ -308,6 +362,8 @@ jobs:
             assert_running "tool $tool"
             xcrun simctl io "$UDID" screenshot "shots/8-tool-$tool.png"
           done
+          fi
+          if want tools; then
           # Pen to eraser: the app saves the screen as shown 0.1 s and 0.2 s into the switch, and after.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs switch-eraser
@@ -318,6 +374,8 @@ jobs:
             cp "$DOCS/switch-$k.png" "shots/9-switch-$k.png" || echo "::warning::switch-$k.png was not saved"
             echo "switch $k: taken $(cat "$DOCS/switch-$k.txt" 2>/dev/null) after the tap"
           done
+          fi
+          if want addpage; then
           # The add-page panel (nothing copied / a page copied) and the template list, in the same
           # 1210 x 834 window.
           for mode in addpage addpage-paste addpage-templates; do
@@ -327,6 +385,8 @@ jobs:
             assert_running "add page $mode"
             xcrun simctl io "$UDID" screenshot "shots/15-$mode.png"
           done
+          fi
+          if want export; then
           # Export: the tool bar's export menu, the export screen with each format chosen (its
           # options), and the screen opened from selection mode (two pages chosen).
           for mode in export-menu export-pdf export-image export-flownote pages-export; do
@@ -336,6 +396,8 @@ jobs:
             assert_running "export $mode"
             xcrun simctl io "$UDID" screenshot "shots/16-$mode.png"
           done
+          fi
+          if want pen; then
           # The pen's sub bar: dashed / dotted widths and added colours, the stroke settings, the
           # colour picker, and narrow (colours scrolling, widths in one button and its dropdown).
           for mode in pen-styles pen-stroke pen-stroke-short pen-picker pen-draw pen-narrow-560 pen-narrow-470 pen-narrow-400 pen-narrow-400-dropdown pen-narrow-330 pen-thick-dotted pen-thick-dashed; do
@@ -348,6 +410,8 @@ jobs:
               echo "== views: $mode"; cat "$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents/bubble-views.txt" 2>/dev/null; echo
             fi
           done
+          fi
+          if want tuning; then
           # The tuning panels: under the bars, every row reachable (scrolled to the top and the
           # end) in a window as narrow as half the screen, and wide.
           for mode in tuning-wide tuning-narrow-top tuning-narrow-bottom; do
@@ -359,6 +423,8 @@ jobs:
             DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
             cat "$DOCS/$mode.txt" 2>/dev/null || echo "::warning::$mode.txt was not saved"; echo
           done
+          fi
+          if want resize; then
           # The window's width changing (back and forth, then kept moving around 700): the PDF must
           # stay on screen; screenshots while it keeps changing, and no frame without the PDF.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
@@ -377,6 +443,8 @@ jobs:
             *"without PDF 0") ;;
             *) echo "::error::While the width changed, frames were drawn without the PDF: $LAST"; exit 1 ;;
           esac
+          fi
+          if want switch; then
           # Switching between a PDF note and a handwritten note (two tabs), 8 times: every switch
           # shows the tab's last picture from the first frame, and no frame after it is missing
           # tiles or ink. For switches 5-8 the picture is held 3 s, screenshotted (14-switch-k-first)
@@ -430,6 +498,8 @@ jobs:
           if bad:
               raise SystemExit("::error::The first frame after a tab switch was not the tab's picture")
           PY
+          fi
+          if want pen; then
           # A colour tapped: the app saves the screen as shown at several times after the press.
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs pen-press
@@ -440,6 +510,8 @@ jobs:
             cp "$DOCS/press-$k.png" "shots/11-press-$k.png" || echo "::warning::press-$k.png was not saved"
             echo "press $k: taken $(cat "$DOCS/press-$k.txt" 2>/dev/null) after the press"
           done
+          fi
+          if want notesearch; then
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           # The app saves the screen itself while search closes (0.04 s and 0.1 s after the close).
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs search-closing
@@ -448,7 +520,9 @@ jobs:
           DOCS="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
           for k in 0 1; do cp "$DOCS/closing-$k.png" "shots/8-search-closing-$k.png" || echo "::warning::closing-$k.png was not saved"; done
           cat "$DOCS/closing.txt" || echo "::warning::closing.txt was not saved"
+          fi
 
+          if want ink; then
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
           xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteMode PencilKit -FlowNoteDemoInk YES
           sleep 10
@@ -464,11 +538,15 @@ jobs:
           assert_running "after rotation"
           xcrun simctl io "$UDID" screenshot shots/5-landscape.png
           osascript -e 'tell application "System Events" to key code 124 using command down' || true
+          fi
           xcrun simctl terminate "$UDID" com.tappoi800.flownote || true
 
       - name: "Open speed (first / reopen / tab switch / relaunch) and .flownotez with unzip and ditto"
+        env:
+          CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
           set -eu
+          want() { case " $CHECKS " in *" all "*|*" $1 "*) return 0 ;; esac; return 1; }
           DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
           # Starts the app for one CI run and waits until it reports that the run is done.
           run_app() {
@@ -510,6 +588,7 @@ jobs:
             done
             exit 1
           }
+          if want open; then
           # Three 100-page notes; each opened for the first time in a fresh app run; then the
           # app quit and started again three times, opening a note opened before. Every run
           # also closes and reopens the tab (5x) and switches between two tabs (6x).
@@ -539,7 +618,9 @@ jobs:
           if failed:
               print("::warning::Opening notes was slower than the limit on the CI machine (recorded only)")
           PY
+          fi
 
+          if want addpage; then
           # Adding a page: dropped frames and the longest frame, before / after (menu and pull).
           run_app addpage-new -FlowNoteAddPageTiming YES
           cp "$DATA/Documents/add-page-timing.json" shots/add-page-timing-new.json
@@ -582,7 +663,9 @@ jobs:
           if failed:
               raise SystemExit("::error::Adding a page still drops frames")
           PY
+          fi
 
+          if want notesearch; then
           # Search: a 100-page PDF's text taken out at import; the note opened, scrolled and a page
           # added with nothing running in the background (frame log); first search and search speed.
           run_app search -FlowNoteSearchTiming YES -FlowNoteFrameLog YES
@@ -603,7 +686,9 @@ jobs:
           if not r["madeAtImport"] or not r["complete"] or r["firstSearchHits"] < 1 or r["busyFramesWhileUsing"] > 0:
               raise SystemExit("::error::Search: text not taken out at import / first search, or work ran while in use")
           PY
+          fi
 
+          if want search; then
           # The home search with 200 notes of 25 PDF pages (5000 pages, made by the app): the notes'
           # text made (first time) and read again (cache), the time from a word to its results,
           # and the frames while the screen opens, shows results, scrolls and closes.
@@ -623,7 +708,9 @@ jobs:
           if r["textReady"] < r["notes"] or slow:
               raise SystemExit(f"::error::Home search: text not ready for every note, or results slower than 0.3 s: {slow}")
           PY
+          fi
 
+          if want sync; then
           # Sync: writing in a note while "another device" changes it every 0.3 s (as iCloud
           # brings changes in): the main thread must not stall, and no stroke of either side may go.
           run_app sync -FlowNoteSyncTiming YES -FlowNoteFrameLog YES
@@ -647,7 +734,9 @@ jobs:
           if r["afterLongestMs"] > 150:
               print(f"::warning::Sync: the main thread stalled {r['afterLongestMs']:.0f} ms while changes came in (recorded only)")
           PY
+          fi
 
+          if want goodnotes; then
           # Goodnotes: a generated 120-page .goodnotes imported while writing in another note
           # without a break: the main thread must not stall, and every page must come in.
           run_app goodnotes -FlowNoteGoodnotesTiming YES -FlowNoteFrameLog YES
@@ -668,7 +757,9 @@ jobs:
           if r["afterLongestMs"] > 150:
               print(f"::warning::Goodnotes: the main thread stalled {r['afterLongestMs']:.0f} ms while importing (recorded only)")
           PY
+          fi
 
+          if want export; then
           # .flownotez: unpacked with the usual tools, every file must match the package.
           run_app export -FlowNoteExportCheck YES
           xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
@@ -695,12 +786,15 @@ jobs:
           if failed:
               raise SystemExit("::error::.flownotez does not unpack to the same files")
           PY
+          fi
 
       - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
 
       - name: Check the stroke shows on screen
+        env:
+          CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
           set -eu
           mkdir -p build/att shots/ui
@@ -725,6 +819,9 @@ jobs:
           print(f"Dark pixels in the stroke area: before={before} after={after} erased={erased} undone={undone}")
           if after - before < 2000:
               raise SystemExit("::error::The stroke did not show on screen")
+          import os
+          if not ({"all", "ink"} & set(os.environ.get("CHECKS", "").split())):
+              raise SystemExit(0)  # the ink screenshots were not taken
           # Scribble-to-erase (iPad 13" simulator, fit-width: 1 canvas unit = 1 pt = 2 px).
           # 2a has the demo wave, a line to the right of it and a small dot; 2b is after a wavy
           # scratch-out over the wave (grazing the line's left end), small loops over the dot, a sine
@@ -853,7 +950,7 @@ jobs:
 
       # iPhone: the same app, viewing only. The library and a note, on an iPhone simulator.
       - name: "iPhone: viewing only"
-        if: steps.iphone.outputs.run == 'true'
+        if: steps.iphone.outputs.run == 'true' || contains(format(' {0} ', steps.scope.outputs.checks), ' iphone ') || contains(format(' {0} ', steps.scope.outputs.checks), ' all ')
         run: |
           set -eu
           PHONE=$(xcrun simctl list devices available -j | python3 -c '
@@ -877,8 +974,11 @@ jobs:
           xcrun simctl shutdown "$PHONE" || true
 
       - name: "Share: windows stay as they are; frame drops of the share screens"
+        env:
+          CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
           set -u
+          want() { case " $CHECKS " in *" all "*|*" $1 "*) return 0 ;; esac; return 1; }
           DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
           APP=com.tappoi800.flownote
           crash_report() {
@@ -913,14 +1013,18 @@ jobs:
             echo "::warning::CI run '$*' did not finish"
             crash_report
           }
+          if want share; then
           # Frame drops (frameMs says the simulator's frame time).
           for mode in small large; do
             run_app "share-$mode" -FlowNoteShareTiming "$mode"
             cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
           done
+          fi
+          if want fade; then
           # The fade between the home screen and a note (a note tapped there, the home button).
           run_app "fade" -FlowNoteFadeTiming YES
           cp "$DATA/Documents/fade-timing.json" "shots/fade-timing.json" || echo "::warning::no fade timing"
+          fi
           python3 - <<'PY'
           import json, os, statistics
           for mode in ["small", "large"]:
@@ -944,9 +1048,10 @@ jobs:
                         f"dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
                         f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
                   if not all(r["faded"] for r in xs): print(f"::error::the {action} fade did not run")
-          else:
+          elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
               print("::error::no fade timing")
           PY
+          if want windows; then
           # Windows: a file shared with one window, two windows, and FlowNote not running (the UI
           # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
@@ -983,6 +1088,7 @@ jobs:
             tail -30 /tmp/windows.log
             echo "::error::Sharing a file made a new window, did not reach FlowNote, or did not go to the window used last"
             exit 1
+          fi
           fi
 
       - name: Upload screenshots
