@@ -1152,7 +1152,7 @@ extension RootViewController: LibraryViewControllerDelegate {
         guard let id = NoteLibrary.shared.id(of: url) else { return }
         let activity = NSUserActivity(activityType: Self.openNoteActivity)
         activity.userInfo = ["noteID": id.uuidString]
-        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: view.window?.windowScene))
+        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: nil)
     }
 
     func library(_ library: LibraryViewController, willDelete url: URL) {
@@ -1238,14 +1238,15 @@ extension RootViewController {
         }
     }
 
-    /// How a window is asked for (made, or brought to the front): as a standard window
-    /// (`UIWindowSceneStandardPlacement`), the windows there left as they are. Without a placement
-    /// the system picks one itself. CI `-FlowNoteCIWindowPlacement none` asks as before (to
-    /// compare).
+    /// How a window is asked for (made, or brought to the front): no placement (the system
+    /// picks one). CI `-FlowNoteCIWindowPlacement standard` asks for a standard window
+    /// (`UIWindowSceneStandardPlacement`) to compare: in Windowed Apps on the simulator both
+    /// made the new window cover the screen and sent the other to the background, so the cause
+    /// of windows moving is still open and nothing is changed here.
     static func windowOptions(from scene: UIWindowScene?) -> UIScene.ActivationRequestOptions {
         let options = UIWindowScene.ActivationRequestOptions()
         options.requestingScene = scene
-        if UserDefaults.standard.string(forKey: "FlowNoteCIWindowPlacement") != "none" {
+        if UserDefaults.standard.string(forKey: "FlowNoteCIWindowPlacement") == "standard" {
             options.placement = UIWindowSceneStandardPlacement()
         }
         return options
