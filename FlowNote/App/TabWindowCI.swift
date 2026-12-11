@@ -52,7 +52,10 @@ extension RootViewController {
         }
     }
 
-    /// Every window: its session, whether it is on screen, its tabs and the open one.
+    /// Every window: its session, whether it is on screen (`activationState`: 0 in front and
+    /// active, 1 in front and inactive, 2 in the background, e.g. made small), its place and
+    /// size on the screen (its coordinate space in the screen's), whether that is the whole screen,
+    /// its tabs and the open one.
     private static func ciWindows() -> [String: Any] {
         let app = UIApplication.shared
         var windows: [[String: Any]] = []
@@ -60,9 +63,17 @@ extension RootViewController {
             for window in scene.windows {
                 guard let root = window.rootViewController as? RootViewController else { continue }
                 let tabs = root.ciTabs
-                windows.append(["state": scene.activationState.rawValue, "tabs": tabs.titles, "open": tabs.selected ?? -1])
+                let space = scene.coordinateSpace, screen = scene.screen.bounds
+                let f = space.convert(space.bounds, to: scene.screen.coordinateSpace)
+                windows.append(["session": String(scene.session.persistentIdentifier.prefix(8)),
+                                "state": scene.activationState.rawValue, "tabs": tabs.titles, "open": tabs.selected ?? -1,
+                                "frame": [f.minX, f.minY, f.width, f.height].map { Double($0.rounded()) },
+                                "wholeScreen": f.insetBy(dx: -1, dy: -1).contains(screen)])
             }
         }
-        return ["connected": app.connectedScenes.count, "sessions": app.openSessions.count, "windows": windows]
+        let screen = (app.connectedScenes.first as? UIWindowScene)?.screen.bounds ?? .zero
+        return ["connected": app.connectedScenes.count, "sessions": app.openSessions.count, "windows": windows,
+                "screen": [screen.width, screen.height].map(Double.init),
+                "placement": UserDefaults.standard.string(forKey: "FlowNoteCIWindowPlacement") ?? "standard"]
     }
 }

@@ -1,6 +1,11 @@
-// CI: measures a screen recording of a note → the home screen (`-FlowNoteFadeRecord`).
+// CI: measures a screen recording of a note → the home screen (`-FlowNoteFadeRecord`), or with
+// `open` of the home screen → a note (`-FlowNoteFadeOpenRecord`).
 //
-//   swift fade_video.swift <video.mov> <fade-record.json> <out.json>
+//   swift fade_video.swift <video.mov> <fade-record.json> <out.json> [open]
+//
+// Opening: the note is the last frame. Going back from it, the bars get further from the note's
+// frame by frame through the fade; the frame where that stops (the home screen, still) is where
+// the fade starts. Each frame is fitted the same way (how much of the note screen shows).
 //
 // Every frame of the video is read. The fade is found from the end (the home screen): it starts
 // after the last frame whose bars are still the note's (`firstChange`: what changed in that
@@ -15,7 +20,8 @@ import Foundation
 struct Frame { let t: Double; let w: Int; let h: Int; let y: [UInt8] }
 
 let args = CommandLine.arguments
-guard args.count >= 4 else { print("usage: fade_video.swift video info out"); exit(2) }
+guard args.count >= 4 else { print("usage: fade_video.swift video info out [open]"); exit(2) }
+let opening = args.count > 4 && args[4] == "open"
 let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
 let info = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[2])))) as? [String: Any] ?? [:]
 guard let track = asset.tracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else {
@@ -78,22 +84,35 @@ func differs(_ a: [UInt8], _ b: [UInt8]) -> (count: Int, box: [Int]) {
 }
 // The fade, found from the end (the home screen): how far each frame's bars are from it. The
 // last frame still as far as the note before it is where the fade starts (`start`).
-let home = frames[frames.count - 1].y
 let barList = Array(bars).sorted()
-func far(_ f: [UInt8]) -> Double {
+func far(_ f: [UInt8], from g: [UInt8]) -> Double {
     var sum = 0.0
-    for idx in stride(from: 0, to: barList.count, by: 7) { sum += abs(Double(f[barList[idx]]) - Double(home[barList[idx]])) }
+    for idx in stride(from: 0, to: barList.count, by: 7) { sum += abs(Double(f[barList[idx]]) - Double(g[barList[idx]])) }
     return sum / Double(max(barList.count / 7, 1))
 }
-let distances = frames.map { far($0.y) }
-var homeFrom = frames.count - 1
-while homeFrom > 0, distances[homeFrom - 1] < 2 { homeFrom -= 1 }
-let before = distances[max(homeFrom - 60, 0)..<homeFrom]
-guard let steady = before.max(), steady > 10 else { print("no fade found"); exit(1) }
-var start = homeFrom - 1
-while start > 0, distances[start] < steady - 2 { start -= 1 }
+var start = 0
+var home = frames[frames.count - 1].y
+if opening {
+    let last = frames[frames.count - 1].y
+    let toNote = frames.map { far($0.y, from: last) }
+    var noteFrom = frames.count - 1
+    while noteFrom > 0, toNote[noteFrom - 1] < 2 { noteFrom -= 1 }
+    start = noteFrom - 1
+    while start > 0, toNote[start - 1] > toNote[start] + 0.5 { start -= 1 }
+    guard toNote[start] > 10 else { print("no fade found"); exit(1) }
+    home = frames[start].y
+}
+let distances = frames.map { far($0.y, from: home) }
+if !opening {
+    var homeFrom = frames.count - 1
+    while homeFrom > 0, distances[homeFrom - 1] < 2 { homeFrom -= 1 }
+    let before = distances[max(homeFrom - 60, 0)..<homeFrom]
+    guard let steady = before.max(), steady > 10 else { print("no fade found"); exit(1) }
+    start = homeFrom - 1
+    while start > 0, distances[start] < steady - 2 { start -= 1 }
+}
 let first = differs(frames[max(start - 1, 0)].y, frames[start].y)
-let note = frames[start].y
+let note = opening ? frames[frames.count - 1].y : frames[start].y
 
 // The pixels where the note screen and the home screen differ enough to read an opacity.
 let barPixels = bars.filter { abs(Int(note[$0]) - Int(home[$0])) > 30 }

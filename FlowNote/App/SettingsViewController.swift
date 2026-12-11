@@ -21,7 +21,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return CloudStorage.viewingOnly ? 4 : 8
+        case 0: return CloudStorage.viewingOnly ? 4 : 9
         case Self.themeSection: return 2
         default: return 3
         }
@@ -92,6 +92,16 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             toggle.addAction(UIAction { action in
                 UserDefaults.standard.set((action.sender as? UISwitch)?.isOn ?? false, forKey: InkNoteViewController.showsTuningKey)
                 NotificationCenter.default.post(name: InkNoteViewController.tuningShownChanged, object: nil)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+        } else if indexPath.section == 0, indexPath.row == 8 {
+            content.text = "ノートを開くときにフェードする"
+            content.secondaryText = "オフ：すぐに切り替わる"
+            let toggle = UISwitch()
+            toggle.isOn = RootViewController.fadesOnOpen
+            toggle.accessibilityIdentifier = "fadesOnOpen"
+            toggle.addAction(UIAction { action in
+                RootViewController.fadesOnOpen = (action.sender as? UISwitch)?.isOn ?? true
             }, for: .valueChanged)
             cell.accessoryView = toggle
         } else if indexPath.section == Self.themeSection, indexPath.row == 0 {

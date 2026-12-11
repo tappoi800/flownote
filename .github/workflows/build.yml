@@ -319,13 +319,27 @@ jobs:
           # open, search opened and closed again, a narrow strip (narrower tabs), the detail bubble,
           # the lasso's bar: one colour, mixed (rainbow), its palette, below, transforming; the
           # open tab's menu, and a tab being dragged to another place.
-          for mode in left right first search-open search-closed narrow detail lasso-one lasso-mixed lasso-colors lasso-below lasso-transform tab-menu tab-drag; do
+          for mode in left right first search-open search-closed narrow detail lasso-one lasso-mixed lasso-colors lasso-below lasso-transform tab-menu tab-drag tab-edge tab-chevron; do
             xcrun simctl terminate "$UDID" com.tappoi800.flownote
             xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteOpenDemo YES -FlowNoteDemoTabs "$mode"
             sleep 11
             assert_running "tabs $mode"
             xcrun simctl io "$UDID" screenshot "shots/7-tabs-$mode.png"
           done
+          D="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Documents"
+          cp "$D/tab-chevron.json" shots/tab-chevron.json || echo "::error::tab-chevron.json was not written"
+          cp "$D/tab-edge.json" shots/tab-edge.json || echo "::error::tab-edge.json was not written"
+          echo "TAB CHEVRON: $(cat shots/tab-chevron.json 2>/dev/null | tr -d '\n ')"
+          python3 - <<'PY'
+          import json, os
+          f = "shots/tab-edge.json"
+          if os.path.exists(f):
+              r = json.load(open(f))
+              print(f"TAB EDGE: offset {r['offsetBefore']:.0f} -> {r['offsetAfter']:.0f} (max {r['maxOffset']:.0f}), frame {r['frameMs']:.1f}ms, "
+                    f"dropped {r['afterDropped']}, longest {r['afterLongestMs']:.0f}ms")
+              if r["maxOffset"] > 0 and r["offsetAfter"] <= r["offsetBefore"]: print("::error::the tab strip did not scroll with a tab held at its edge")
+              if r["afterDropped"] > 2: print("::warning::frames were dropped while the tab strip scrolled by itself")
+          PY
           fi
           if want pages; then
           # The page list (in a 1210 x 834 window, as Goodnotes was measured): as opened, a page's
@@ -1036,11 +1050,47 @@ jobs:
           if [ -f shots/fade-record.json ] && [ -f shots/fade-record.mov ]; then
             swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
           fi
+          # The home screen → a note (with text), recorded and measured the same way.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-open-record.mov &
+          REC=$!
+          sleep 2
+          run_app "fade-open-record" -FlowNoteFadeOpenRecord YES
+          kill -INT $REC 2>/dev/null || true
+          wait $REC 2>/dev/null || true
+          cp "$DATA/Documents/fade-open-record.json" "shots/fade-open-record.json" || echo "::warning::no fade open record info"
+          if [ -f shots/fade-open-record.json ] && [ -f shots/fade-open-record.mov ]; then
+            swift scripts/ci/fade_video.swift shots/fade-open-record.mov shots/fade-open-record.json shots/fade-open-video.json open > /dev/null || echo "::warning::the open fade video was not measured"
+          fi
           fi
           if want tabs; then
           # A tab sent to another window: copy on (a new window), then off (to that window).
-          run_app "window-move" -FlowNoteCIWindowMove YES
+          # The simulator's window mode (Settings → multitasking; SpringBoard's own keys, for the log).
+          for k in SBChamoisWindowingEnabled SBMedusaMultitaskingEnabled; do
+            echo "WINDOW MODE $k=$(xcrun simctl spawn "$UDID" defaults read com.apple.springboard $k 2>/dev/null || echo unset)"
+          done
+          # The owner's iPad is in Windowed Apps; the simulator starts in Full Screen Apps (every
+          # window the whole screen). Switched in the Settings app as a person does, back after.
+          set_window_mode() {
+            TEST_RUNNER_FLOWNOTE_WINDOW_MODE="$1" xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+              -only-testing:FlowNoteUITests/WindowModeUITests -resultBundlePath "build/mode-$2.xcresult" > "/tmp/mode-$2.log" 2>&1 \
+              || echo "::error::could not switch the simulator to $1"
+            grep -E "WINDOW MODE|error:|Test Case .*(passed|failed|skipped)" "/tmp/mode-$2.log" | cut -c1-600
+            mkdir -p "shots/mode-$2"
+            xcrun xcresulttool export attachments --path "build/mode-$2.xcresult" --output-path "shots/mode-$2" >/dev/null 2>&1 || true
+            for k in SBChamoisWindowingEnabled SBMedusaMultitaskingEnabled; do
+              echo "WINDOW MODE after $2: $k=$(xcrun simctl spawn "$UDID" defaults read com.apple.springboard $k 2>/dev/null || echo unset)"
+            done
+          }
+          set_window_mode "Windowed Apps" windowed
+          # As asked before (no placement: the system picks one), then as now (standard placement).
+          run_app "window-move-none" -FlowNoteCIWindowMove YES -FlowNoteCIWindowPlacement none
+          cp "$DATA/Documents/window-move.json" "shots/window-move-none.json" || echo "::error::no window move result (none)"
+          xcrun simctl io "$UDID" screenshot shots/window-move-none.png || true
+          run_app "window-move" -FlowNoteCIWindowMove YES -FlowNoteCIWindowPlacement standard
           cp "$DATA/Documents/window-move.json" "shots/window-move.json" || echo "::error::no window move result"
+          xcrun simctl io "$UDID" screenshot shots/window-move-standard.png || true
+          set_window_mode "Full Screen Apps" fullscreen
           fi
           python3 - <<'PY'
           import json, os, statistics
@@ -1055,6 +1105,24 @@ jobs:
               if len(has(w["copy"], "窓テスト")) != 2: print("::error::copy on: the note should be in both windows")
               after = has(w["move"], "窓テスト")
               if len(after) != 1 or after[0]["tabs"].count("窓テスト") != 1: print("::error::copy off: the note should be in one tab of the other window only")
+          def placements(name, w, strict):
+              # Each window's place, size and state before and after each step: the ones there
+              # before must not change at all; a window made must not cover the whole screen.
+              steps = [("before", "copy"), ("copy", "move")]
+              for a, b in steps:
+                  was = {x["session"]: x for x in w[a]["windows"]}
+                  for x in w[b]["windows"]:
+                      old = was.get(x["session"])
+                      if old is None:
+                          print(f"WINDOW PLACE {name} {b}: new window frame {x['frame']} state {x['state']} whole screen {x['wholeScreen']}")
+                          if strict and x["wholeScreen"]: print(f"::error::{name}: the new window covers the whole screen")
+                          continue
+                      same = old["frame"] == x["frame"] and old["state"] == x["state"]
+                      print(f"WINDOW PLACE {name} {a}->{b}: {x['session']} frame {old['frame']} -> {x['frame']}, state {old['state']} -> {x['state']}, whole screen {old['wholeScreen']} -> {x['wholeScreen']}")
+                      if strict and not same: print(f"::error::{name}: a window there before changed ({x['session']})")
+          for name, strict in [("none", False), ("standard", False)]:  # recorded only: the cause is still open
+              f = "shots/window-move.json" if name == "standard" else "shots/window-move-none.json"
+              if os.path.exists(f): placements(name, json.load(open(f)), strict)
           for mode in ["small", "large"]:
               f = f"shots/share-timing-{mode}.json"
               if not os.path.exists(f): continue
@@ -1068,13 +1136,28 @@ jobs:
           f = "shots/fade-timing.json"
           if os.path.exists(f):
               rows = json.load(open(f))
-              for action in ["open", "home"]:
+              for action in ["open", "openOff", "home"]:
                   xs = [r for r in rows if r["action"] == action]
                   if not xs: continue
                   print(f"FADE FRAMES {action}: notes {xs[0]['libraryNotes']}, frame {xs[0]['frameMs']:.1f}ms, faded {[r['faded'] for r in xs]}, "
                         f"dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
                         f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
-                  if action == "open" and any(r["faded"] for r in xs): print("::error::opening a note faded (it should be at once)")
+                  if action == "openOff" and any(r["faded"] for r in xs): print("::error::opening a note with the fade off faded (it should be at once)")
+                  if action == "open":
+                      if not all(r["faded"] for r in xs): print("::error::the open fade did not run")
+                      T = [0, 17, 33, 50, 67, 100, 133, 167, 200, 233, 267, 300, 317]
+                      O = [0, 0, 0.09, 0.15, 0.23, 0.37, 0.51, 0.64, 0.77, 0.87, 0.95, 0.99, 1.00]
+                      def opened(ms):
+                          if ms <= 0: return 0.0
+                          for k in range(1, len(T)):
+                              if ms <= T[k]: return O[k-1] + (O[k] - O[k-1]) * (ms - T[k-1]) / (T[k] - T[k-1])
+                          return 1.0
+                      for r in xs:
+                          # shown: the home screen's opacity over the note; the note's is 1 minus it.
+                          pairs = [(a, 1 - s) for a, s in zip(r.get("shownAt", []), r["shown"]) if a >= 0]
+                          print(f"FADE OPEN round {r['round']}: ms/note/asked " + ", ".join(f"{a:.0f}/{s:.2f}/{opened(a):.2f}" for a, s in pairs))
+                          off = [(a, round(s, 2)) for a, s in pairs if abs(s - opened(a)) > 0.05]
+                          if off: print(f"::error::the open fade is off the values asked for: {off}")
                   if action == "home":
                       if not all(r["faded"] for r in xs): print("::error::the home fade did not run")
                       T = [0, 17, 33, 50, 67, 100, 133, 167, 200, 233, 267, 300, 317]
@@ -1104,6 +1187,18 @@ jobs:
               if any(r["barsOff"] > 300 for r in v["rows"]): print("::warning::the tab strip or the tool bar may have moved during the fade")
           elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
               print("::warning::no fade video")
+          f = "shots/fade-open-video.json"
+          if os.path.exists(f):
+              v = json.load(open(f))
+              asked = {0: 0, 17: 0, 33: 0.09, 50: 0.15, 67: 0.23, 100: 0.37, 133: 0.51, 167: 0.64, 200: 0.77, 233: 0.87, 267: 0.95, 300: 0.99, 317: 1.00}
+              print(f"FADE OPEN VIDEO: {v['frames']} frames, bar pixels {v['barPixels']}, text pixels {v['pagePixels']}")
+              for r in v["rows"]:
+                  near = min(asked, key=lambda m: abs(m - r["ms"]))
+                  print(f"FADE OPEN VIDEO {r['ms']:6.0f}ms: text {r['pages']:.3f} bars {r['bars']:.3f} (asked {near}ms {asked[near]:.2f}), "
+                        f"bars off {r['barsOff']} worst {r['barsWorst']}, changed {r['changed']} px in {r['changedBox']}")
+              if any(r["barsOff"] > 300 for r in v["rows"]): print("::warning::the tab strip or the tool bar may have moved during the open fade")
+          elif {"all", "fade"} & set(os.environ.get("CHECKS", "").split()):
+              print("::warning::no open fade video")
           PY
           if want windows; then
           # Windows: a file shared with one window, two windows, and FlowNote not running (the UI

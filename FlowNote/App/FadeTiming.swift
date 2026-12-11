@@ -3,10 +3,11 @@ import UIKit
 // MARK: - CI: the fade between a note and the home screen
 
 extension RootViewController {
-    /// CI (`-FlowNoteFadeTiming YES`): a note opened from the home screen (at once: no fade) and
-    /// the home button (the note screen fading out), three rounds, with 200 notes and 30 folders
-    /// in the library. Written to fade-timing.json: the frames that came late, whether a fade
-    /// ran, and for the home button how much of the note screen showed in each frame.
+    /// CI (`-FlowNoteFadeTiming YES`): a note opened from the home screen (the note screen fading
+    /// in), the home button (fading out), the note opened with 「ノートを開くときにフェードする」
+    /// off (at once), the home button again; three rounds, with 200 notes and 30 folders in the
+    /// library. Written to fade-timing.json: the frames that came late, whether a fade ran, and
+    /// how much of the screen going away showed in each frame (the home screen when opening).
     func runFadeTiming() {
         let library = NoteLibrary.shared
         if (try? library.existingDirectory("棚01")) == nil {
@@ -35,8 +36,19 @@ extension RootViewController {
             return finishCIRun()
         }
         let steps: [(String, () -> Void)] = [
-            ("open", { [weak self] in self?.openNote(at: url) }),
+            ("open", { [weak self] in
+                Self.fadesOnOpen = true
+                self?.openNote(at: url)
+            }),
             ("home", { [weak self] in self?.showHome() }),
+            ("openOff", { [weak self] in
+                Self.fadesOnOpen = false
+                self?.openNote(at: url)
+            }),
+            ("home", { [weak self] in
+                Self.fadesOnOpen = true
+                self?.showHome()
+            }),
         ]
         var rows = results
         func step(_ i: Int) {
@@ -64,7 +76,7 @@ extension RootViewController {
                     }
                     let fade = self.fadeForCI
                     if fade.running { ran = true }
-                    if steps[i].0 == "home" {
+                    if steps[i].0 != "openOff" {
                         shown.append(Double(fade.running ? fade.leftShown ?? 1 : (ran ? 0 : 1)))
                         shownAt.append(fade.running ? fade.at ?? -1 : -1)
                     }
@@ -116,6 +128,40 @@ extension RootViewController {
                     }
                     self.showHome()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.finishCIRun() }
+                }
+            }
+        }
+    }
+
+    /// CI (`-FlowNoteFadeOpenRecord YES`): for the screen recording of the home screen → a note
+    /// (with the text of the sample PDF). The home screen at an empty folder, then after 2 s the
+    /// note opened; fade-record.json says the frames (the tab strip's and the tool bar's) once it
+    /// is there. The run ends 2 s later.
+    func runFadeOpenRecord() {
+        let library = NoteLibrary.shared
+        let folder = "フェード録画"
+        if (try? library.existingDirectory(folder)) == nil { _ = try? library.createFolder(named: folder) }
+        library.refreshList { [weak self] _ in
+            let pdf = Bundle.main.url(forResource: "Sample", withExtension: "pdf").flatMap { try? Data(contentsOf: $0) }
+            let url = library.entries.first { $0.title == "フェード開く録画" }?.url
+                ?? pdf.flatMap { try? library.create(title: "フェード開く録画", pdf: $0, in: "") }
+            guard let self, let url else { return }
+            Self.fadesOnOpen = true
+            self.ciOpenFolder(folder)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.openNote(at: url)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self else { return }
+                    let info: [String: Any] = [
+                        "scale": self.view.window?.screen.scale ?? 2,
+                        "screen": [Double(self.view.bounds.width), Double(self.view.bounds.height)],
+                        "tabStrip": self.ciFrame(of: self.tabStripForCI),
+                        "toolBar": self.ciFrame(of: self.ciEditor?.toolBarView),
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted]) {
+                        try? data.write(to: self.ciDocuments.appendingPathComponent("fade-open-record.json"))
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.finishCIRun() }
                 }
             }
         }
