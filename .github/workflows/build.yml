@@ -1068,6 +1068,21 @@ jobs:
           for k in SBChamoisWindowingEnabled SBMedusaMultitaskingEnabled; do
             echo "WINDOW MODE $k=$(xcrun simctl spawn "$UDID" defaults read com.apple.springboard $k 2>/dev/null || echo unset)"
           done
+          # The owner's iPad is in Windowed Apps; the simulator starts in Full Screen Apps (every
+          # window the whole screen). Switched in the Settings app as a person does, back after.
+          set_window_mode() {
+            TEST_RUNNER_FLOWNOTE_WINDOW_MODE="$1" xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+              -only-testing:FlowNoteUITests/WindowModeUITests -resultBundlePath "build/mode-$2.xcresult" > "/tmp/mode-$2.log" 2>&1 \
+              || echo "::error::could not switch the simulator to $1"
+            grep -E "WINDOW MODE|error:|Test Case .*(passed|failed|skipped)" "/tmp/mode-$2.log" | cut -c1-600
+            mkdir -p "shots/mode-$2"
+            xcrun xcresulttool export attachments --path "build/mode-$2.xcresult" --output-path "shots/mode-$2" >/dev/null 2>&1 || true
+            for k in SBChamoisWindowingEnabled SBMedusaMultitaskingEnabled; do
+              echo "WINDOW MODE after $2: $k=$(xcrun simctl spawn "$UDID" defaults read com.apple.springboard $k 2>/dev/null || echo unset)"
+            done
+          }
+          set_window_mode "Windowed Apps" windowed
           # As asked before (no placement: the system picks one), then as now (standard placement).
           run_app "window-move-none" -FlowNoteCIWindowMove YES -FlowNoteCIWindowPlacement none
           cp "$DATA/Documents/window-move.json" "shots/window-move-none.json" || echo "::error::no window move result (none)"
@@ -1075,6 +1090,7 @@ jobs:
           run_app "window-move" -FlowNoteCIWindowMove YES -FlowNoteCIWindowPlacement standard
           cp "$DATA/Documents/window-move.json" "shots/window-move.json" || echo "::error::no window move result"
           xcrun simctl io "$UDID" screenshot shots/window-move-standard.png || true
+          set_window_mode "Full Screen Apps" fullscreen
           fi
           python3 - <<'PY'
           import json, os, statistics

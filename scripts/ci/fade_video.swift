@@ -3,9 +3,9 @@
 //
 //   swift fade_video.swift <video.mov> <fade-record.json> <out.json> [open]
 //
-// Opening: the home screen is the first frame, the note the last; the fade starts at the first
-// frame whose bars differ from the home screen's. Each frame is fitted the same way (how much
-// of the note screen shows).
+// Opening: the note is the last frame. Going back from it, the bars get further from the note's
+// frame by frame through the fade; the frame where that stops (the home screen, still) is where
+// the fade starts. Each frame is fitted the same way (how much of the note screen shows).
 //
 // Every frame of the video is read. The fade is found from the end (the home screen): it starts
 // after the last frame whose bars are still the note's (`firstChange`: what changed in that
@@ -84,20 +84,26 @@ func differs(_ a: [UInt8], _ b: [UInt8]) -> (count: Int, box: [Int]) {
 }
 // The fade, found from the end (the home screen): how far each frame's bars are from it. The
 // last frame still as far as the note before it is where the fade starts (`start`).
-let home = opening ? frames[0].y : frames[frames.count - 1].y
 let barList = Array(bars).sorted()
-func far(_ f: [UInt8]) -> Double {
+func far(_ f: [UInt8], from g: [UInt8]) -> Double {
     var sum = 0.0
-    for idx in stride(from: 0, to: barList.count, by: 7) { sum += abs(Double(f[barList[idx]]) - Double(home[barList[idx]])) }
+    for idx in stride(from: 0, to: barList.count, by: 7) { sum += abs(Double(f[barList[idx]]) - Double(g[barList[idx]])) }
     return sum / Double(max(barList.count / 7, 1))
 }
-let distances = frames.map { far($0.y) }
 var start = 0
+var home = frames[frames.count - 1].y
 if opening {
-    // The last frame still the home screen: the fade starts after it.
-    guard let firstAway = distances.firstIndex(where: { $0 > 1.5 }), firstAway > 0 else { print("no fade found"); exit(1) }
-    start = firstAway - 1
-} else {
+    let last = frames[frames.count - 1].y
+    let toNote = frames.map { far($0.y, from: last) }
+    var noteFrom = frames.count - 1
+    while noteFrom > 0, toNote[noteFrom - 1] < 2 { noteFrom -= 1 }
+    start = noteFrom - 1
+    while start > 0, toNote[start - 1] > toNote[start] + 0.5 { start -= 1 }
+    guard toNote[start] > 10 else { print("no fade found"); exit(1) }
+    home = frames[start].y
+}
+let distances = frames.map { far($0.y, from: home) }
+if !opening {
     var homeFrom = frames.count - 1
     while homeFrom > 0, distances[homeFrom - 1] < 2 { homeFrom -= 1 }
     let before = distances[max(homeFrom - 60, 0)..<homeFrom]
