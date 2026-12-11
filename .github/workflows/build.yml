@@ -917,7 +917,9 @@ jobs:
           # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
           # The link stands for the PDF below (in Documents: the app's tmp is emptied when the test installs it).
-          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/Documents/ci-share.pdf")"
+          # By name: the app finds it in its own Documents (the container's path changes when the
+          # UI test installs the app again).
+          LINK="flownote-ci://share?name=ci-share.pdf"
           # A small PDF in FlowNote's folder in the Files app (shared from there by the test).
           python3 - "$DATA/Documents/ci-share.pdf" <<'PY'
           import sys

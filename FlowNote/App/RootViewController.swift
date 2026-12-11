@@ -281,6 +281,20 @@ final class RootViewController: UIViewController {
     /// open; Documents when a note is open or the home screen shows 書類 / よく使う項目 itself.
     var shareStart: ShareDestination { .folder(showsHome ? library.openFolder : "") }
 
+    /// CI: the folder `-FlowNoteCIOpenFolders` gave this window, opened once the remembered
+    /// tabs are back.
+    var ciFolderPending: String?
+
+    func ciOpenPendingFolder() {
+        guard let path = ciFolderPending else { return }
+        guard !restoringSession else {
+            CIWindows.folderState = "waiting"
+            return
+        }
+        ciFolderPending = nil
+        ciOpenFolder(path)
+    }
+
     /// CI (`-FlowNoteCIOpenFolders`): the home screen with `path` open, each folder pushed in
     /// turn as tapping it does (made first when missing).
     func ciOpenFolder(_ path: String) {
@@ -305,6 +319,7 @@ final class RootViewController: UIViewController {
             opened = opened.isEmpty ? name : opened + "/" + name
             stack.pushViewController(DocumentListViewController(page: .documents, library: library, folder: opened), animated: false)
         }
+        CIWindows.folderState = "opened \(library.openFolder)"
     }
 
     /// The sheet over whatever is on top (the home screen, or the note being written in).
@@ -553,9 +568,15 @@ final class RootViewController: UIViewController {
             if let picture { self.fade = ContentFade.run(picture, over: content) }
         } else {
             editor = nil
+            // The lists as last shown from the fade's first frame; read again after it.
+            if picture != nil { library.holdsReload = true }
             show(library)
             library.reload()
-            if let picture { self.fade = ContentFade.run(picture, over: content) }
+            if let picture {
+                let animator = ContentFade.run(picture, over: content)
+                animator.addCompletion { [weak self] _ in self?.library.holdsReload = false }
+                self.fade = animator
+            }
         }
         // Notes not on screen keep no ink in memory.
         let shown = index.map { tabNotes[$0] }
@@ -732,6 +753,7 @@ final class RootViewController: UIViewController {
             restoringSession = false
             // Nothing remembered: as it is (a note opened meanwhile stays open), now remembered.
             if selected == nil { select(nil) } else { saveSession() }
+            ciOpenPendingFolder()
             return
         }
         restoringSession = true
@@ -758,6 +780,7 @@ final class RootViewController: UIViewController {
                     self.refresh()
                     self.saveSession()
                 }
+                self.ciOpenPendingFolder()
             }
             for (i, tab) in session.tabs.enumerated() {
                 guard let url = NoteLibrary.shared.url(of: tab.noteID) else {

@@ -43,7 +43,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let index = Self.ciWindowsMade
             Self.ciWindowsMade += 1
             if index < parts.count {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak root] in root?.ciOpenFolder(parts[index]) }
+                // Opened once the remembered tabs are back (or now, if they are already).
+                root.ciFolderPending = parts[index]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak root] in root?.ciOpenPendingFolder() }
             }
         }
         receive(connectionOptions.urlContexts.map(\.url), in: session)
