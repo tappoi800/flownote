@@ -221,6 +221,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
 
     /// A word from a chip (or CI): in the field, searched now.
     func searchWord(_ word: String) {
+        loadViewIfNeeded()
         field.text = word
         clearButton.isHidden = word.isEmpty
         typedAt = CACurrentMediaTime()
@@ -279,6 +280,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
     }
 
     private func showRecent() {
+        guard isViewLoaded else { return }
         let typed = !(field.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty
         recent.isHidden = typed
         collectionView.isHidden = !typed
@@ -290,6 +292,8 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
     }
 
     private func showResults() {
+        // Before its view is made (pushed on a stack not on screen) there is nothing to show yet.
+        guard isViewLoaded else { return }
         recent.isHidden = true
         collectionView.isHidden = false
         collectionView.backgroundView = results.isEmpty ? emptyLabel : nil

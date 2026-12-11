@@ -157,6 +157,8 @@ extension RootViewController {
     }
 
     private func measureHomeSearch(_ base: [String: Any]) {
+        // A note left open by an earlier run comes back as a tab: the home screen first.
+        showHome(fade: false)
         let home = homeScreen
         var result = base
         var frames: [[String: Any]] = []
