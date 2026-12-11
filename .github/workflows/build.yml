@@ -476,7 +476,7 @@ jobs:
             xcrun simctl terminate "$UDID" com.tappoi800.flownote 2>/dev/null || true
             rm -f "$DATA/Documents/ci-status.txt"
             xcrun simctl launch "$UDID" com.tappoi800.flownote "$@" -FlowNoteRunToken "$token" >/dev/null
-            for i in $(seq 1 240); do
+            for i in $(seq 1 "${RUN_APP_LIMIT:-240}"); do
               if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
               sleep 1
             done
@@ -607,7 +607,7 @@ jobs:
           # The home search with 200 notes of 25 PDF pages (5000 pages, made by the app): the notes'
           # text made (first time) and read again (cache), the time from a word to its results,
           # and the frames while the screen opens, shows results, scrolls and closes.
-          run_app homesearch -FlowNoteHomeSearchTiming YES
+          RUN_APP_LIMIT=600 run_app homesearch -FlowNoteHomeSearchTiming YES
           cp "$DATA/Documents/home-search-timing.json" shots/home-search-timing.json || echo "::warning::no home search timing"
           python3 - <<'PY'
           import json

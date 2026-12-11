@@ -668,8 +668,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             func next(_ rest: ArraySlice<HomeItem>) {
                 guard let item = rest.first else {
                     reload()
-                    if !failures.isEmpty { alert("コピーできませんでした", failures.joined(separator: "
-")) }
+                    if !failures.isEmpty { alert("コピーできませんでした", failures.joined(separator: "\n")) }
                     return done()
                 }
                 let finished: (Result<URL, Error>) -> Void = { result in
@@ -689,8 +688,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             func next(_ rest: ArraySlice<HomeItem>) {
                 guard let item = rest.first else {
                     reload()
-                    if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "
-")) }
+                    if !failures.isEmpty { alert("移動できませんでした", failures.joined(separator: "\n")) }
                     return finish()
                 }
                 guard let entry = item.entry else {
