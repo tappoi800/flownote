@@ -168,6 +168,8 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if query.isEmpty { field.becomeFirstResponder() }
+        // Back from a note: what changed meanwhile is read again (only those notes).
+        if !isMovingToParent { libraryRead() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -262,6 +264,8 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
 
     /// The library was read again: the results (or the chips' screen) follow it.
     private func libraryRead() {
+        // Only while it is on screen (nothing runs behind an open note).
+        guard view.window != nil else { return }
         LibraryText.shared.update(NoteLibrary.shared.entries)
         if query.isEmpty { return }
         search(now: true, timed: false)
