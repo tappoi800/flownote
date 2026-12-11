@@ -475,7 +475,6 @@ extension TabStripView {
         case .began:
             dragFingerX = p.x - scrollView.contentOffset.x
             beginDrag(at: p)
-            if drag != nil { startEdgeScroll() }
         case .changed:
             dragFingerX = p.x - scrollView.contentOffset.x
             moveDrag(to: p.x)
@@ -498,6 +497,7 @@ extension TabStripView {
         tab.center.x = x
         scrollView.isScrollEnabled = false
         drag = (i, tab, i, p.x - x)
+        startEdgeScroll()
         showAllTabs()
         tab.layer.shadowColor = UIColor.black.cgColor
         tab.layer.shadowOpacity = 0
