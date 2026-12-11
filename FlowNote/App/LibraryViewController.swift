@@ -68,6 +68,18 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         reload()
     }
 
+    /// While the home screen fades in, its lists stay as they were last shown (reading the
+    /// library again and redrawing every list would stop the fade for a moment); they are read
+    /// again once it is over.
+    var holdsReload = false {
+        didSet {
+            guard !holdsReload, reloadHeld else { return }
+            reloadHeld = false
+            reload()
+        }
+    }
+    private var reloadHeld = false
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()
@@ -186,6 +198,10 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
 
     /// Shows the list as last read at once, and reads it again in the background.
     func reload() {
+        guard !holdsReload else {
+            reloadHeld = true
+            return
+        }
         allLists.forEach { $0.showLibrary() }
         NoteLibrary.shared.refreshList { [weak self] _ in
             self?.allLists.forEach { $0.showLibrary() }

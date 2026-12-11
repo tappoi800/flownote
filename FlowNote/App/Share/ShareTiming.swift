@@ -106,6 +106,8 @@ enum CIWindows {
     static var lastActive = ""
     /// Where the last share sheet started (its 「読み込み先」).
     static var shareStart: ShareDestination?
+    /// What `-FlowNoteCIOpenFolders` did in this run ("-", "waiting", "opened <path>").
+    static var folderState = "-"
     private static var timer: Timer?
 
     static func watch() {
@@ -120,7 +122,7 @@ enum CIWindows {
         let lastRoot = app.connectedScenes.first { $0.session.persistentIdentifier == lastActive }
             .flatMap { ($0 as? UIWindowScene)?.windows.first?.rootViewController as? RootViewController }
         let line = "connected=\(app.connectedScenes.count) sessions=\(app.openSessions.count) received=\(receivedIn) lastActive=\(lastActive)"
-            + " start=\(name(shareStart)) lastActiveStart=\(name(lastRoot?.shareStart))"
+            + " start=\(name(shareStart)) lastActiveStart=\(name(lastRoot?.shareStart)) ciFolder=\(folderState.replacingOccurrences(of: " ", with: "_"))"
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ci-windows.txt")
         try? Data(line.utf8).write(to: url, options: .atomic)
         // The UI test reads it here (it cannot read the app's files): a tiny label on each window.
@@ -153,9 +155,13 @@ enum CIWindows {
 
     /// The file a `flownote-ci://share?path=<path>` link stands for (nil: not such a link).
     static func sharedFile(_ url: URL) -> URL? {
-        guard url.scheme == "flownote-ci",
-              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value
-        else { return nil }
+        guard url.scheme == "flownote-ci", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        // A file in this app's Documents by its name (its container's path changes when the UI
+        // test installs the app again), or a full path.
+        if let name = items.first(where: { $0.name == "name" })?.value {
+            return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        }
+        guard let path = items.first(where: { $0.name == "path" })?.value else { return nil }
         return URL(fileURLWithPath: path)
     }
 }

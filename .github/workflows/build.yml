@@ -138,6 +138,25 @@ jobs:
           assert_running() {
             if ! pgrep -f "FlowNote.app/FlowNote" >/dev/null; then
               echo "::error::FlowNote is not running ($1) - it probably crashed"
+              # Why it ended: the system's log of it, then the newest crash report (written a moment later).
+              xcrun simctl spawn "$UDID" log show --last 3m --style compact                 --predicate 'process == "FlowNote" OR (eventMessage CONTAINS[c] "flownote" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "terminat"))'                 2>/dev/null | grep -viE "UIKitCore.*(scene|layout)" | tail -60 | cut -c1-300 || true
+              sleep 20
+              ls -lt ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -8 || true
+              f=$(ls -t ~/Library/Logs/DiagnosticReports/FlowNote*.ips 2>/dev/null | head -1)
+              if [ -n "$f" ]; then
+                cp "$f" shots/ || true
+                python3 - "$f" <<'PY' || true
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text[text.index(chr(10)) + 1:])
+          print("CRASH:", body.get("exception"), "thread", body.get("faultingThread"))
+          t = body.get("threads", [])[body.get("faultingThread", 0)]
+          for f in t.get("frames", [])[:25]:
+              print("   ", body["usedImages"][f["imageIndex"]].get("name", "?"), f.get("symbol", "?"), f.get("symbolLocation", ""))
+          PY
+              else
+                echo "no crash report"
+              fi
               exit 1
             fi
           }
@@ -865,6 +884,9 @@ jobs:
             run_app "share-$mode" -FlowNoteShareTiming "$mode"
             cp "$DATA/Documents/share-timing-$mode.json" "shots/share-timing-$mode.json" || echo "::warning::no share timing ($mode)"
           done
+          # The fade between the home screen and a note (a note tapped there, the home button).
+          run_app "fade" -FlowNoteFadeTiming YES
+          cp "$DATA/Documents/fade-timing.json" "shots/fade-timing.json" || echo "::warning::no fade timing"
           python3 - <<'PY'
           import json, os, statistics
           for mode in ["small", "large"]:
@@ -877,12 +899,27 @@ jobs:
                   if not xs: continue
                   print(f"SHARE FRAMES {mode} {action}: dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
                         f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
+          f = "shots/fade-timing.json"
+          if os.path.exists(f):
+              rows = json.load(open(f))
+              for action in ["open", "home"]:
+                  xs = [r for r in rows if r["action"] == action]
+                  if not xs: continue
+                  print(f"FADE FRAMES {action}: notes {xs[0]['libraryNotes']}, frame {xs[0]['frameMs']:.1f}ms, faded {[r['faded'] for r in xs]}, "
+                        f"first frame shows the screen left {[round(r['firstShown'], 2) for r in xs]}, "
+                        f"dropped {[r['afterDropped'] for r in xs]} (avg {statistics.mean(r['afterDropped'] for r in xs):.1f}), "
+                        f"longest {[round(r['afterLongestMs']) for r in xs]}ms, before {[r['beforeDropped'] for r in xs]}")
+                  if not all(r["faded"] for r in xs): print(f"::error::the {action} fade did not run")
+          else:
+              print("::error::no fade timing")
           PY
           # Windows: a file shared with one window, two windows, and FlowNote not running (the UI
           # test opens the link, answers iOS's "Open in FlowNote?" and reads the app's windows).
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
           # The link stands for the PDF below (in Documents: the app's tmp is emptied when the test installs it).
-          LINK="flownote-ci://share?path=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DATA/Documents/ci-share.pdf")"
+          # By name: the app finds it in its own Documents (the container's path changes when the
+          # UI test installs the app again).
+          LINK="flownote-ci://share?name=ci-share.pdf"
           # A small PDF in FlowNote's folder in the Files app (shared from there by the test).
           python3 - "$DATA/Documents/ci-share.pdf" <<'PY'
           import sys
