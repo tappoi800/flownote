@@ -221,11 +221,11 @@ final class RootViewController: UIViewController {
             case .success(let note):
                 if !newTab, let index = self.tabNotes.firstIndex(where: { $0 === note }) {
                     NoteLibrary.shared.close(note)
-                    self.select(index, fade: fade)
+                    self.selectTab(index, fade: fade)
                 } else {
                     self.tabs.append(Tab(noteID: note.id, state: nil))
                     self.tabNotes.append(note)
-                    self.select(self.tabs.count - 1, fade: fade)
+                    self.selectTab(self.tabs.count - 1, fade: fade)
                 }
                 opened?()
             case .failure(let error):
@@ -455,7 +455,7 @@ final class RootViewController: UIViewController {
 
     /// Back to the home screen (the home button): the note fades out over it.
     func showHome(fade: Bool = true) {
-        select(nil, fade: fade)
+        selectTab(nil, fade: fade)
     }
 
     /// CI: a fade is under way, and how far the screen left is still shown.
@@ -466,13 +466,19 @@ final class RootViewController: UIViewController {
 
     /// `fade`: between the home screen and a note, the screen left fades out over the new one
     /// (`ContentFade`); any other change (a tab to another) is at once, as before.
-    private func select(_ index: Int?, fade: Bool = false) {
+    private func select(_ index: Int?) {
+        selectTab(index, fade: false)
+    }
+
+    /// (Not `select(_:fade:)`: with a default for `fade`, `select(nil)` would go to UIKit's own
+    /// `select(_:)` edit action instead.)
+    private func selectTab(_ index: Int?, fade: Bool) {
         // A stroke being written ends first (it is never lost by switching tabs).
         if let editor, editor.isWriting {
             let target = index.map { tabNotes[$0] }
             editor.whenPenUp { [weak self] in
                 guard let self else { return }
-                self.select(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } }, fade: fade)
+                self.selectTab(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } }, fade: fade)
             }
             return
         }
