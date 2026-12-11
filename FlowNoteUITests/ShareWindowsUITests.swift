@@ -126,8 +126,12 @@ final class ShareWindowsUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["-FlowNoteWindowWatch", "YES", "-FlowNoteCIOpenFolders", deep]
         app.launch()
-        sleep(10)
-        let one = state()
+        // The folder opens once the remembered tabs are back (slow with a library of 400 notes).
+        var one = state()
+        for _ in 0..<40 where !(one["ciFolder"] ?? "").hasPrefix("opened") {
+            sleep(1)
+            one = state()
+        }
         XCTAssertEqual(one["lastActiveStart"], deep, "one: the folder is open (\(one["ciFolder"] ?? "-"))")
         share("one", before: one, start: deep)
 
