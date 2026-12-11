@@ -138,6 +138,22 @@ jobs:
           assert_running() {
             if ! pgrep -f "FlowNote.app/FlowNote" >/dev/null; then
               echo "::error::FlowNote is not running ($1) - it probably crashed"
+              # Where it crashed (the newest crash report's faulting thread).
+              f=$(ls -t ~/Library/Logs/DiagnosticReports/FlowNote*.ips 2>/dev/null | head -1)
+              if [ -n "$f" ]; then
+                cp "$f" shots/ || true
+                python3 - "$f" <<'PY' || true
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text[text.index(chr(10)) + 1:])
+          print("CRASH:", body.get("exception"), "thread", body.get("faultingThread"))
+          t = body.get("threads", [])[body.get("faultingThread", 0)]
+          for f in t.get("frames", [])[:25]:
+              print("   ", body["usedImages"][f["imageIndex"]].get("name", "?"), f.get("symbol", "?"), f.get("symbolLocation", ""))
+          PY
+              else
+                echo "no crash report"
+              fi
               exit 1
             fi
           }
