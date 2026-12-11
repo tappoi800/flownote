@@ -54,7 +54,7 @@ extension RootViewController {
 
     /// Every window: its session, whether it is on screen (`activationState`: 0 in front and
     /// active, 1 in front and inactive, 2 in the background, e.g. made small), its place and
-    /// size on the screen (`effectiveGeometry.systemFrame`), whether that is the whole screen,
+    /// size on the screen (its coordinate space in the screen's), whether that is the whole screen,
     /// its tabs and the open one.
     private static func ciWindows() -> [String: Any] {
         let app = UIApplication.shared
@@ -63,7 +63,8 @@ extension RootViewController {
             for window in scene.windows {
                 guard let root = window.rootViewController as? RootViewController else { continue }
                 let tabs = root.ciTabs
-                let f = scene.effectiveGeometry.systemFrame, screen = scene.screen.bounds
+                let space = scene.coordinateSpace, screen = scene.screen.bounds
+                let f = space.convert(space.bounds, to: scene.screen.coordinateSpace)
                 windows.append(["session": String(scene.session.persistentIdentifier.prefix(8)),
                                 "state": scene.activationState.rawValue, "tabs": tabs.titles, "open": tabs.selected ?? -1,
                                 "frame": [f.minX, f.minY, f.width, f.height].map { Double($0.rounded()) },

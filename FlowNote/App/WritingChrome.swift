@@ -587,7 +587,7 @@ extension TabStripView {
         guard let chevron = openChevron, let tab = chevron.superview,
               let label = tab.subviews.compactMap({ $0 as? UILabel }).first, let window else { return nil }
         let l = label.convert(label.bounds, to: window), c = chevron.convert(chevron.bounds, to: window)
-        let image = chevron.currentImage?.size ?? .zero
+        let image = (chevron as? UIButton)?.currentImage?.size ?? .zero
         let r = { (r: CGRect) in [r.minX, r.minY, r.width, r.height].map { Double($0) } }
         return ["label": r(l), "chevron": r(c), "image": [image.width, image.height].map(Double.init),
                 "title": label.text ?? "", "fontSize": Double(label.font.pointSize), "fontName": label.font.fontName,
