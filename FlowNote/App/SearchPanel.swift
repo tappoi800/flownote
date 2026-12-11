@@ -356,6 +356,12 @@ final class SearchPanelView: UIView, UITableViewDataSource, UITableViewDelegate,
     /// The field takes the cursor (the word can be changed at once).
     func focus() { field.becomeFirstResponder() }
 
+    /// A word put in from outside (the home search); `run` searches it.
+    func setQuery(_ text: String) {
+        field.text = text
+        clearButton.isHidden = text.isEmpty
+    }
+
     private func queryChanged() {
         let text = field.text ?? ""
         clearButton.isHidden = text.isEmpty

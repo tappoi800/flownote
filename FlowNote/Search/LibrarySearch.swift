@@ -1,0 +1,197 @@
+import Foundation
+
+/// The text of every note, ready for the home search: per note, the PDF text of its pages
+/// (normalised as `SearchIndex.normalize`, each page's lines joined as the in-note search joins
+/// them, pages kept apart), so one search over the whole library is a plain text match per note.
+///
+/// - Kept in memory and on this device (Library/Caches/LibraryText/<note id>.json, with the
+///   note's modified date): a cache that can be deleted and is rebuilt; nothing is in a note.
+/// - Built in the background (`update`, at utility priority) when the home search opens and
+///   whenever the library changes after that: only notes whose modified date changed are read
+///   again. A PDF without an index gets one then (the same extraction the in-note search uses).
+/// - Nothing runs at launch, when a note opens, while writing or scrolling.
+final class LibraryText {
+    static let shared = LibraryText(folder: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("LibraryText"))
+    /// Posted (main queue) when more notes' text is ready: a search on screen runs again.
+    static let updated = Notification.Name("FlowNoteLibraryTextUpdated")
+
+    struct Item: Codable {
+        var modified: Double
+        var text: String
+    }
+
+    let folder: URL
+    private let queue = DispatchQueue(label: "flownote.library-text", qos: .utility)
+    private let lock = NSLock()
+    private var texts: [UUID: (modified: Double, text: NSString)] = [:]
+    private var updating = false
+    private var again: [NoteLibrary.Entry]?
+    /// The library is being followed (the home search was opened once).
+    private(set) var following = false
+    /// Seconds the last full `update` took (CI).
+    private(set) var lastUpdateSeconds: Double = 0
+
+    init(folder: URL) {
+        self.folder = folder
+    }
+
+    /// Reads (or makes) the text of these notes in the background; others are forgotten.
+    /// Calls made while one runs are merged into one more run after it.
+    func update(_ entries: [NoteLibrary.Entry], done: (() -> Void)? = nil) {
+        following = true
+        let notes = entries.filter { $0.id != nil && !$0.isShortcut }
+        lock.lock()
+        if updating {
+            again = notes
+            lock.unlock()
+            if let done { queue.async { DispatchQueue.main.async(execute: done) } }
+            return
+        }
+        updating = true
+        lock.unlock()
+        queue.async { self.run(notes, done: done) }
+    }
+
+    private func run(_ notes: [NoteLibrary.Entry], done: (() -> Void)?) {
+        let start = Date()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let wanted = Set(notes.compactMap(\.id))
+        lock.lock()
+        texts = texts.filter { wanted.contains($0.key) }
+        let known = texts.mapValues { $0.modified }
+        lock.unlock()
+        var added = 0
+        for entry in notes {
+            guard let id = entry.id else { continue }
+            let modified = entry.modified.timeIntervalSince1970
+            if known[id] == modified { continue }
+            autoreleasepool {
+                let file = folder.appendingPathComponent("\(id.uuidString).json")
+                var item = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Item.self, from: $0) }
+                if item?.modified != modified {
+                    guard let toc = try? NoteFileStore.readTOC(at: entry.url) else { return }
+                    item = Item(modified: modified, text: Self.text(of: toc, note: entry.url))
+                    if let item, let data = try? JSONEncoder().encode(item) { try? data.write(to: file, options: .atomic) }
+                }
+                guard let item else { return }
+                lock.lock()
+                texts[id] = (item.modified, item.text as NSString)
+                lock.unlock()
+                added += 1
+                if added % 20 == 0 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) } }
+            }
+        }
+        // Files of notes that are gone.
+        if let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
+            for name in files where name.hasSuffix(".json") {
+                guard let id = UUID(uuidString: String(name.dropLast(5))), !wanted.contains(id) else { continue }
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+        }
+        lastUpdateSeconds = Date().timeIntervalSince(start)
+        lock.lock()
+        let next = again
+        again = nil
+        if next == nil { updating = false }
+        lock.unlock()
+        DispatchQueue.main.async {
+            if added > 0 { NotificationCenter.default.post(name: Self.updated, object: self) }
+            done?()
+        }
+        if let next { run(next, done: nil) }
+    }
+
+    /// A note's text: each page's PDF lines (keys) joined, pages apart (a match never runs from
+    /// one page into the next, as in the note's own search).
+    static func text(of toc: NoteTOC, note url: URL) -> String {
+        var files: [UUID: SearchIndex.File] = [:]
+        let used = Set(toc.pages.compactMap { $0.background.kind == .pdf ? $0.background.attachment : nil })
+        for attachment in toc.attachments where used.contains(attachment.id) {
+            guard let sha = attachment.sha256 else { continue }
+            let file = url.appendingPathComponent(attachment.file)
+            files[attachment.id] = SearchIndexer.shared.index(sha256: sha) { try? Data(contentsOf: file) }
+        }
+        var pages: [String] = []
+        for page in toc.pages {
+            guard page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
+                  let file = files[attachment], number < file.pages.count else { continue }
+            pages.append(file.pages[number].lines.map(\.key).joined())
+        }
+        return pages.joined(separator: "\u{1}")
+    }
+
+    /// The notes (of `ids`) whose text has `key` (normalised). Notes not read yet are left out.
+    func notes(containing key: String, among ids: [UUID]) -> Set<UUID> {
+        guard !key.isEmpty else { return [] }
+        lock.lock()
+        let snapshot = texts
+        lock.unlock()
+        var found = Set<UUID>()
+        for id in ids {
+            guard let text = snapshot[id]?.text else { continue }
+            if text.range(of: key, options: .literal).location != NSNotFound { found.insert(id) }
+        }
+        return found
+    }
+
+    /// How many notes' text is ready.
+    var readyCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return texts.count
+    }
+}
+
+/// The home search: names of notes and folders, and the PDF text in notes.
+enum LibrarySearch {
+    struct Scope: Equatable {
+        /// Only this folder and the folders in it (「このフォルダのみ」); nil: the whole library.
+        var folder: String?
+    }
+
+    /// One result: a folder or a note (or shortcut), and whether its name matched (else the
+    /// text inside: it opens with the search going on in it).
+    struct Found {
+        var item: HomeItem
+        var byName: Bool
+    }
+
+    /// The results for `query`, in order: name matches (folders, then notes), then notes whose
+    /// text matches (not by name); each group by name. Not the trash (the library lists never
+    /// have it). A shortcut and its note are one result: the note's, or — when only the folder
+    /// is searched and only the shortcut is in it — the shortcut's.
+    static func search(_ query: String, scope: Scope, entries: [NoteLibrary.Entry], shortcuts: [NoteLibrary.Entry],
+                       folders: [NoteLibrary.Folder], text: LibraryText) -> [Found] {
+        let key = SearchIndex.normalize(query)
+        guard !key.isEmpty else { return [] }
+        func inScope(_ path: String) -> Bool {
+            guard let folder = scope.folder, !folder.isEmpty else { return true }
+            return path == folder || path.hasPrefix(folder + "/")
+        }
+        func byName(_ a: String, _ b: String) -> Bool { a.localizedStandardCompare(b) == .orderedAscending }
+
+        // The notes as they show: each note once (itself when it is in scope, else a shortcut to
+        // it that is).
+        var notes: [NoteLibrary.Entry] = entries.filter { inScope($0.folder) }
+        var seen = Set(notes.compactMap(\.id))
+        for shortcut in shortcuts.sorted(by: { byName($0.folder, $1.folder) }) where inScope(shortcut.folder) {
+            guard let id = shortcut.id, !seen.contains(id) else { continue }
+            seen.insert(id)
+            notes.append(shortcut)
+        }
+        let matchingFolders = folders.filter { inScope($0.parent) && (scope.folder == nil || $0.path != scope.folder)
+            && SearchIndex.normalize($0.name).contains(key) }
+            .sorted { byName($0.name, $1.name) }
+        var named: [NoteLibrary.Entry] = []
+        var rest: [NoteLibrary.Entry] = []
+        for note in notes {
+            if SearchIndex.normalize(note.title).contains(key) { named.append(note) } else { rest.append(note) }
+        }
+        let inside = text.notes(containing: key, among: rest.compactMap(\.id))
+        let byText = rest.filter { $0.id.map(inside.contains) ?? false }
+        return matchingFolders.map { Found(item: .folder($0), byName: true) }
+            + named.sorted { byName($0.title, $1.title) }.map { Found(item: .note($0), byName: true) }
+            + byText.sorted { byName($0.title, $1.title) }.map { Found(item: .note($0), byName: false) }
+    }
+}
