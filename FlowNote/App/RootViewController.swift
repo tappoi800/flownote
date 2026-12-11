@@ -73,8 +73,21 @@ final class RootViewController: UIViewController {
     var shownEditor: InkNoteViewController? { editor }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        usesTabStrip && (!showsHome || statusBarStaysLight) ? .lightContent : .default
+        usesTabStrip && !statusBarStaysDark && (!showsHome || statusBarStaysLight) ? .lightContent : .default
     }
+    /// Opening a note from the home screen with a fade: the status bar stays dark (over the
+    /// home screen, fading) until the note screen is half there.
+    private var statusBarStaysDark = false {
+        didSet { if statusBarStaysDark != oldValue { setNeedsStatusBarAppearanceUpdate() } }
+    }
+    /// 「ノートを開くときにフェードする」 (home settings; on unless turned off).
+    static let fadesOnOpenKey = "FlowNoteFadesOnOpen"
+    static var fadesOnOpen: Bool {
+        get { UserDefaults.standard.object(forKey: fadesOnOpenKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: fadesOnOpenKey) }
+    }
+    /// When a note was asked for from the home screen (its fade counted from then).
+    private var openPressedAt: CFTimeInterval?
     /// Going home: the status bar stays light (over the note's dark band, fading) until the note
     /// screen is half gone.
     private var statusBarStaysLight = false {
@@ -231,6 +244,10 @@ final class RootViewController: UIViewController {
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeRecord") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runFadeRecord() }
         }
+        // CI: the home screen → a note, for a screen recording (`runFadeOpenRecord`).
+        if UserDefaults.standard.bool(forKey: "FlowNoteFadeOpenRecord") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runFadeOpenRecord() }
+        }
         if let mode = UserDefaults.standard.string(forKey: "FlowNoteShareTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runShareTiming(mode) }
         }
@@ -245,6 +262,7 @@ final class RootViewController: UIViewController {
     /// note is read in the background; `opened` runs once its tab is shown. The note is there
     /// at once (no fade), from the home screen too.
     func openNote(at url: URL, newTab: Bool = false, opened: (() -> Void)? = nil) {
+        if selected == nil { openPressedAt = CACurrentMediaTime() }
         showLoading(true)
         NoteLibrary.shared.open(url) { [weak self] result in
             guard let self else { return }
@@ -567,6 +585,14 @@ final class RootViewController: UIViewController {
         if fade !== leaving { fade?.finish() }
         fade = nil
         let leaving = index == nil ? leaving : nil
+        // From the home screen to a note: the home screen as it is, laid over the note screen
+        // and faded out (the note screen fading in under it, nothing in it moving).
+        // Only a note asked for there (tapped, a search result, after a move): not the tabs read
+        // back at launch.
+        let pressed = openPressedAt
+        openPressedAt = nil
+        let homePicture = index != nil && pressed != nil && selected == nil && editor == nil && Self.fadesOnOpen && !restoringSession
+            && view.window != nil && current === library ? view.snapshotView(afterScreenUpdates: false) : nil
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
             // Leaving a note: its changes are saved right away.
@@ -668,6 +694,27 @@ final class RootViewController: UIViewController {
         }
         refresh()
         saveSession()
+        if let homePicture, let editor {
+            fadeIn(editor, under: homePicture, pressed: pressed ?? CACurrentMediaTime())
+        }
+    }
+
+    /// The note screen coming in under the home screen fading out (its opacity the going-home
+    /// one turned round): the pen's colour strip once it is over; writing works all along.
+    private func fadeIn(_ editor: InkNoteViewController, under homePicture: UIView, pressed: CFTimeInterval) {
+        let fade = ContentFade(homePicture, over: view, from: pressed, skipUpTo: ContentFade.times[2])
+        self.fade = fade
+        editor.showsColourStrip = false
+        statusBarStaysDark = true
+        let half = max(pressed + ContentFade.halfGone - CACurrentMediaTime(), 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
+            guard let self, let fade, self.fade === fade else { return }
+            self.statusBarStaysDark = false
+        }
+        fade.whenDone { [weak self, weak editor] in
+            self?.statusBarStaysDark = false
+            editor?.showsColourStrip = true
+        }
     }
 
     private func closeTab(_ index: Int) {
@@ -1088,7 +1135,7 @@ extension RootViewController: LibraryViewControllerDelegate {
             openNote(at: url) { [weak self] in self?.editor?.showPage(page) }
         case .folder(let path):
             select(nil)
-            library.showFolder(path)
+            library.showFolder(path, animated: true)
         }
     }
 
@@ -1105,7 +1152,7 @@ extension RootViewController: LibraryViewControllerDelegate {
         guard let id = NoteLibrary.shared.id(of: url) else { return }
         let activity = NSUserActivity(activityType: Self.openNoteActivity)
         activity.userInfo = ["noteID": id.uuidString]
-        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: nil)
+        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: view.window?.windowScene))
     }
 
     func library(_ library: LibraryViewController, willDelete url: URL) {
@@ -1176,8 +1223,7 @@ extension RootViewController {
         let used = SceneDelegate.windowsUsed
         let target = others.min { (used.firstIndex(of: $0.session.persistentIdentifier) ?? .max) < (used.firstIndex(of: $1.session.persistentIdentifier) ?? .max) }
         if !copy { closeWhenShownElsewhere(note) }
-        let options = UIScene.ActivationRequestOptions()
-        options.requestingScene = mine
+        let options = Self.windowOptions(from: mine)
         if let target, let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
             root.openNote(at: note.url) { [weak root] in
                 guard let root else { return }
@@ -1190,6 +1236,19 @@ extension RootViewController {
             activity.userInfo = ["noteID": note.id.uuidString]
             UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
         }
+    }
+
+    /// How a window is asked for (made, or brought to the front): as a standard window
+    /// (`UIWindowSceneStandardPlacement`), the windows there left as they are. Without a placement
+    /// the system picks one itself. CI `-FlowNoteCIWindowPlacement none` asks as before (to
+    /// compare).
+    static func windowOptions(from scene: UIWindowScene?) -> UIScene.ActivationRequestOptions {
+        let options = UIWindowScene.ActivationRequestOptions()
+        options.requestingScene = scene
+        if UserDefaults.standard.string(forKey: "FlowNoteCIWindowPlacement") != "none" {
+            options.placement = UIWindowSceneStandardPlacement()
+        }
+        return options
     }
 
     /// Closes this window's tab of `note` once another window shows it (never if it does not
@@ -1242,6 +1301,40 @@ extension RootViewController {
                 let W = ChromeStyle.tabWidth, f = ChromeStyle.tabFlare
                 self.tabStrip.beginDrag(at: CGPoint(x: f + 1.5 * W, y: ChromeStyle.tabStripHeight - ChromeStyle.tabHeight / 2))
                 self.tabStrip.moveDrag(to: f + 3.1 * W)
+            }
+        case "tab-edge":
+            // A tab lifted and held near the strip's right edge for 1.5 s: the strip scrolls by
+            // itself (frames recorded at 120 Hz), the lifted tab under the finger.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                let strip = self.tabStrip, W = ChromeStyle.tabWidth, f = ChromeStyle.tabFlare
+                let scroll: UIScrollView? = strip.ciScrollView
+                let y = ChromeStyle.tabStripHeight - ChromeStyle.tabHeight / 2
+                let offset0 = scroll?.contentOffset.x ?? 0
+                strip.beginDrag(at: CGPoint(x: offset0 + f + 0.5 * W, y: y))
+                let recorder = FrameRecorder()
+                recorder.rate = 120
+                recorder.start()
+                recorder.mark()
+                let width = scroll?.bounds.width ?? strip.bounds.width
+                strip.ciHoldDrag(atVisibleX: width - 12)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self else { return }
+                    var row = recorder.stop()
+                    row["offsetBefore"] = Double(offset0)
+                    row["offsetAfter"] = Double(scroll?.contentOffset.x ?? 0)
+                    row["maxOffset"] = Double(max((scroll?.contentSize.width ?? 0) - width, 0))
+                    row["width"] = Double(width)
+                    if let data = try? JSONSerialization.data(withJSONObject: row, options: [.prettyPrinted]) {
+                        try? data.write(to: self.ciDocuments.appendingPathComponent("tab-edge.json"))
+                    }
+                }
+            }
+        case "tab-chevron":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, let g = self.tabStrip.ciChevronGeometry,
+                      let data = try? JSONSerialization.data(withJSONObject: g, options: [.prettyPrinted]) else { return }
+                try? data.write(to: self.ciDocuments.appendingPathComponent("tab-chevron.json"))
             }
         default:
             break

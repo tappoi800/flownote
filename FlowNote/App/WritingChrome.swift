@@ -221,6 +221,11 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private(set) weak var openChevron: UIView?
     /// A tab being dragged: which, where it would go now, where the finger holds it.
     private var drag: (index: Int, tab: UIView, target: Int, grab: CGFloat)?
+    /// While a tab is dragged: the finger's place in the visible strip (from its left edge),
+    /// and the frame clock scrolling the strip when the finger is near an edge.
+    fileprivate var dragFingerX: CGFloat = 0
+    fileprivate var edgeLink: CADisplayLink?
+    fileprivate var edgeLastTime: CFTimeInterval = 0
 
     private let homeButton = UIButton(type: .system)
     private let startLine = UIView()
@@ -467,8 +472,13 @@ extension TabStripView {
     @objc fileprivate func pressed(_ press: UILongPressGestureRecognizer) {
         let p = press.location(in: scrollView)
         switch press.state {
-        case .began: beginDrag(at: p)
-        case .changed: moveDrag(to: p.x)
+        case .began:
+            dragFingerX = p.x - scrollView.contentOffset.x
+            beginDrag(at: p)
+            if drag != nil { startEdgeScroll() }
+        case .changed:
+            dragFingerX = p.x - scrollView.contentOffset.x
+            moveDrag(to: p.x)
         case .ended: endDrag(commit: true)
         case .cancelled, .failed: endDrag(commit: false)
         default: break
@@ -519,8 +529,74 @@ extension TabStripView {
         self.drag = drag
     }
 
+    /// Near the strip's left or right edge (`edgeZone`), the tabs scroll that way, the faster the
+    /// nearer (up to `edgeSpeed` points a second at the very edge), every frame (120 Hz); the
+    /// lifted tab stays under the finger and the others make room as it goes.
+    static let edgeZone: CGFloat = 60
+    static let edgeSpeed: CGFloat = 900
+
+    private func startEdgeScroll() {
+        edgeLink?.invalidate()
+        let link = CADisplayLink(target: EdgeScrollTarget(self), selector: #selector(EdgeScrollTarget.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        edgeLink = link
+        edgeLastTime = 0
+    }
+
+    fileprivate func stopEdgeScroll() {
+        edgeLink?.invalidate()
+        edgeLink = nil
+    }
+
+    /// The scroll speed (points a second, minus to the left) for a finger `x` points from the
+    /// visible strip's left edge, `width` wide.
+    static func edgeScrollSpeed(fingerX x: CGFloat, width: CGFloat) -> CGFloat {
+        let zone = min(edgeZone, width / 3)
+        if x < zone { let f = (zone - max(x, 0)) / zone; return -edgeSpeed * f * f }
+        if x > width - zone { let f = (x - (width - zone)) / zone; return edgeSpeed * min(f, 1) * min(f, 1) }
+        return 0
+    }
+
+    fileprivate func edgeScrollStep(_ link: CADisplayLink) {
+        guard drag != nil else { return stopEdgeScroll() }
+        let dt = edgeLastTime == 0 ? link.targetTimestamp - link.timestamp : link.timestamp - edgeLastTime
+        edgeLastTime = link.timestamp
+        let speed = Self.edgeScrollSpeed(fingerX: dragFingerX, width: scrollView.bounds.width)
+        guard speed != 0 else { return }
+        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width, 0)
+        let x = min(max(scrollView.contentOffset.x + speed * CGFloat(min(dt, 0.05)), 0), maxX)
+        guard x != scrollView.contentOffset.x else { return }
+        scrollView.contentOffset.x = x
+        // The finger has not moved, but the tabs under it have: the lifted tab follows.
+        moveDrag(to: x + dragFingerX)
+    }
+
+    /// CI: the scrolling tabs.
+    var ciScrollView: UIScrollView { scrollView }
+
+    /// CI: the finger held still at `x` points from the visible strip's left edge (the strip
+    /// scrolls by itself there when it is near an edge).
+    func ciHoldDrag(atVisibleX x: CGFloat) {
+        dragFingerX = x
+        moveDrag(to: scrollView.contentOffset.x + x)
+    }
+
+    /// CI: the open tab's title and chevron, in the window (points), and the chevron's image size.
+    var ciChevronGeometry: [String: Any]? {
+        guard let chevron = openChevron, let tab = chevron.superview,
+              let label = tab.subviews.compactMap({ $0 as? UILabel }).first, let window else { return nil }
+        let l = label.convert(label.bounds, to: window), c = chevron.convert(chevron.bounds, to: window)
+        let image = chevron.currentImage?.size ?? .zero
+        let r = { (r: CGRect) in [r.minX, r.minY, r.width, r.height].map { Double($0) } }
+        return ["label": r(l), "chevron": r(c), "image": [image.width, image.height].map(Double.init),
+                "title": label.text ?? "", "fontSize": Double(label.font.pointSize), "fontName": label.font.fontName,
+                "scale": Double(window.screen.scale), "strip": r(convert(bounds, to: window))]
+    }
+
     /// The finger lifted: the tab set down in its new place (`onMove`), or back.
     func endDrag(commit: Bool) {
+        stopEdgeScroll()
         guard let drag else { return }
         let target = commit ? drag.target : drag.index
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
@@ -537,6 +613,16 @@ extension TabStripView {
                 self.setTabs(self.shownTabs.titles, selected: self.shownTabs.selected)
             }
         }
+    }
+}
+
+/// The display link's target (it holds its target strongly: this one holds the strip weakly).
+private final class EdgeScrollTarget: NSObject {
+    weak var strip: TabStripView?
+    init(_ strip: TabStripView) { self.strip = strip }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let strip else { return link.invalidate() }
+        strip.edgeScrollStep(link)
     }
 }
 

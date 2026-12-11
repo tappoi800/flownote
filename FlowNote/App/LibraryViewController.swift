@@ -670,7 +670,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             // Then that folder's list (the items there now).
             guard choice.copy else {
                 move(items, into: folder) { [weak self] in
-                    self?.showFolder(folder)
+                    self?.showFolder(folder, animated: true)
                     done()
                 }
                 return
@@ -679,7 +679,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             func next(_ rest: ArraySlice<HomeItem>) {
                 guard let item = rest.first else {
                     reload()
-                    showFolder(folder)
+                    showFolder(folder, animated: true)
                     if !failures.isEmpty { alert("コピーできませんでした", failures.joined(separator: "\n")) }
                     return done()
                 }
@@ -754,16 +754,36 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
     }
 
-    /// 書類 with `path` open, each folder pushed as tapping it does ("": 書類 itself): where
-    /// items were moved to.
-    func showFolder(_ path: String) {
+    /// 書類 with `path` open ("": 書類 itself): where items were moved to. Its parents lie under
+    /// it in order (the back button goes up one by one), the lists already open for them kept.
+    /// `animated`: it comes in as a folder tapped does (the standard push), however far it is
+    /// from what was shown; nothing moves when it is shown already.
+    func showFolder(_ path: String, animated: Bool = false) {
         select(.documents)
-        guard let stack = stack(of: .documents) else { return }
-        stack.popToRootViewController(animated: false)
+        guard let stack = stack(of: .documents), let root = stack.viewControllers.first else { return }
+        let shown = (stack.topViewController as? DocumentListViewController)?.folder ?? ""
+        let names = path.split(separator: "/").map(String.init)
+        var lists: [UIViewController] = [root]
         var opened = ""
-        for name in path.split(separator: "/").map(String.init) {
+        for (k, name) in names.enumerated() {
             opened = opened.isEmpty ? name : opened + "/" + name
-            stack.pushViewController(DocumentListViewController(page: .documents, library: self, folder: opened), animated: false)
+            let isLast = k == names.count - 1
+            // The list already there for a parent; the folder gone to gets a new one (pushed, so
+            // it comes in as tapping a folder does), unless it is the one shown.
+            let existing = stack.viewControllers.dropFirst().first { ($0 as? DocumentListViewController)?.folder == opened }
+            if isLast, path == shown, let top = stack.topViewController {
+                lists.append(top)
+            } else if !isLast, let existing {
+                lists.append(existing)
+            } else {
+                lists.append(DocumentListViewController(page: .documents, library: self, folder: opened))
+            }
+        }
+        if path.isEmpty, shown != "", animated, stack.viewControllers.count > 1 {
+            // 書類 itself: back to it.
+            stack.popToRootViewController(animated: true)
+        } else {
+            stack.setViewControllers(lists, animated: animated && path != shown)
         }
         reload()
     }
