@@ -19,6 +19,9 @@ extension RootViewController {
         guard !Self.scenarioStarted else { return }
         Self.scenarioStarted = true
         if name.hasPrefix("front-") { Self.ciFrontWay = String(name.dropFirst(6)) }
+        // 93-<scenario>: the same, sent as build 93 did it (to compare).
+        Self.ciBuild93 = name.hasPrefix("93-")
+        let scenario = Self.ciBuild93 ? String(name.dropFirst(3)) : name
         CIWindows.watch()
         CIWindows.step = "setup"
         let app = UIApplication.shared
@@ -61,7 +64,7 @@ extension RootViewController {
                     }
                 }
                 Self.ciResize(mine, "W1") {
-                    switch name {
+                    switch scenario {
                     case "one":
                         self.openNote(at: sent, fades: false) {
                             made(otherID, "窓テスト2", "W2") { w2 in
@@ -81,14 +84,16 @@ extension RootViewController {
                     case "small":
                         self.openNote(at: sent, fades: false) {
                             made(otherID, "窓テスト2", "W2") { w2 in
-                                Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, true, "new") }
+                                // Made small only: as build 93 (to W2 while it is connected, else a new window).
+                                Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, true, w2.scene == nil ? "new" : "W2") }
                             }
                         }
                     case "three", _ where name.hasPrefix("front-"):
                         self.openNote(at: other, fades: false) {
                             made(sentID, "窓テスト", "W2") { w2 in
                                 made(otherID, "窓テスト2", "W3") { w3 in
-                                    Self.ciMinimize(w3, "W3") { minimized = $0; finish(w2, true, "W1") }
+                                    // Build 93 took the one used last, W3 (made small but connected).
+                                    Self.ciMinimize(w3, "W3") { minimized = $0; finish(w2, true, Self.ciBuild93 && w3.scene != nil ? "W3" : "W1") }
                                 }
                             }
                         }
@@ -105,6 +110,8 @@ extension RootViewController {
     private static var ciSetup: [String] = []
     /// front-<way>: how the window a tab was handed to is brought forward, and what came of it.
     static var ciFrontWay: String?
+    /// 93-<scenario>: 「別ウィンドウで開く」 as build 93 did it.
+    static var ciBuild93 = false
     static var ciFrontResult = "-"
 
     /// One way of bringing an existing window to the front (CI tries each; none is used by the
