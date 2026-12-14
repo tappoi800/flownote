@@ -169,10 +169,10 @@ final class PagePictures {
         let note = self.note
         let draw: ([PageStroke]) -> Void = { [weak self] ink in
             let paper = note.paper(of: page), pdf = note.pdfPage(of: page), overlay = note.overlayPage(of: page)
-            let fit = page.background.kind == .template, unit = note.toc.unitWidth
+            let fit = page.background.kind == .template, unit = note.toc.unitWidth, pictures = note.images
             Self.queue.async {
                 let image = NoteThumbnail.image(page: page, paper: paper, pdf: pdf, fitPDF: fit, overlay: overlay,
-                                                ink: ink, unitWidth: unit, width: width)
+                                                ink: ink, unitWidth: unit, images: pictures, width: width)
                 DispatchQueue.main.async {
                     guard let self, self.box == box else { return }
                     self.images[page.id] = image

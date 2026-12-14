@@ -8,6 +8,7 @@ import Foundation
 ///     PageClipboard/
 ///       clip.json          `PageClip`: the pages (with their ink), templates and attachments
 ///       pdf/<sha256>.pdf   each PDF the pages use, once
+///       images/<sha256>.<ext>  each picture the pages' text boxes and pictures use, once
 ///
 /// A new copy is written next to the old one and then put in its place, so a copy that stops
 /// half way never leaves a broken clipboard.
@@ -24,6 +25,9 @@ struct PageClip: Codable, Equatable {
     /// Attachments the pages use; `file` is relative to the clipboard folder.
     var attachments: [NoteAttachment]
     var copied: Date
+    /// The pictures the pages use (`images/<sha256>.<ext>`, the same name in every note);
+    /// missing in copies made before pictures existed.
+    var images: [String]? = nil
 }
 
 final class PageClipboard {
@@ -92,6 +96,8 @@ final class PageClipboard {
         var pages: [Page]
         var templates: [NoteTemplate]
         var attachments: [Attachment]
+        /// The note's pictures (read in the background for the pictures the pages use).
+        var images: NoteImages? = nil
     }
 
     /// Copies the pages (reading what is needed in the background); `done` runs on the main queue.
@@ -113,8 +119,9 @@ final class PageClipboard {
         }
     }
 
-    /// The copied pages in memory, and each PDF they use by its hash (read in the background):
-    /// what is written to the clipboard, and what moving pages to another note pastes there.
+    /// The copied pages in memory, and each PDF they use by its hash and each picture by its file
+    /// name (`images/...`; read in the background): what is written to the clipboard, and what
+    /// moving pages to another note pastes there.
     static func make(_ source: Source, now: Date) throws -> (clip: PageClip, pdfs: [String: Data]) {
         var attachments: [NoteAttachment] = []
         var pdfs: [String: Data] = [:]
@@ -131,7 +138,16 @@ final class PageClipboard {
             page.history = nil
             return PageClip.Page(page: page, strokes: strokes)
         }
-        return (PageClip(unitWidth: source.unitWidth, pages: pages, templates: source.templates, attachments: attachments, copied: now), pdfs)
+        // Pictures: the files go with the pages.
+        var pictures: [String] = []
+        for file in Set(pages.flatMap { $0.strokes.compactMap(\.e?.image) }).sorted() {
+            guard let data = source.images?.data(file) else { continue }
+            pdfs[file] = data
+            pictures.append(file)
+        }
+        var clip = PageClip(unitWidth: source.unitWidth, pages: pages, templates: source.templates, attachments: attachments, copied: now)
+        clip.images = pictures.isEmpty ? nil : pictures
+        return (clip, pdfs)
     }
 
     private func write(_ source: Source, now: Date) throws -> Int {
@@ -142,8 +158,13 @@ final class PageClipboard {
         try fm.createDirectory(at: fresh.appendingPathComponent("pdf"), withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: fresh) }
         let (clip, pdfs) = try Self.make(source, now: now)
-        for (hash, data) in pdfs {
-            try data.write(to: fresh.appendingPathComponent("pdf/\(hash).pdf"))
+        for (key, data) in pdfs {
+            if key.hasPrefix(NoteImages.directory + "/") {
+                try fm.createDirectory(at: fresh.appendingPathComponent(NoteImages.directory), withIntermediateDirectories: true)
+                try data.write(to: fresh.appendingPathComponent(key))
+            } else {
+                try data.write(to: fresh.appendingPathComponent("pdf/\(key).pdf"))
+            }
         }
         try NoteFormat.encoder().encode(clip).write(to: fresh.appendingPathComponent("clip.json"))
         // The new copy takes the old one's place.
@@ -170,6 +191,9 @@ final class PageClipboard {
                 for entry in clip.attachments {
                     guard let hash = entry.sha256, !known.contains(hash) else { continue }
                     pdfs[hash] = try Data(contentsOf: folder.appendingPathComponent(entry.file))
+                }
+                for file in clip.images ?? [] {
+                    pdfs[file] = try Data(contentsOf: folder.appendingPathComponent(file))
                 }
                 return (clip, pdfs)
             }

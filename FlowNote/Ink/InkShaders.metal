@@ -25,10 +25,17 @@ static float4 toClip(float2 p, constant Uniforms &u) {
 // Each stroke is a chain of segments. Every segment is drawn as a capsule (a segment with round
 // ends) of constant radius: the quad around it is expanded in pixel space and the fragment shader
 // computes the exact distance to the segment, so edges are anti-aliased at the current zoom and
-// screen resolution, and caps and joins are round. Ink is black; segments are combined with MIN
-// blending on 1 - coverage x (1 - colour), so overlapping capsules of a stroke never darken or
-// thicken joints (black ink is plain 1 - coverage).
-// The stroke being written and committed strokes use exactly this shader.
+// screen resolution, and caps and joins are round. A stroke is drawn in one of two ways
+// (`InkStroke.paints`), both keeping overlapping capsules of a stroke from darkening or
+// thickening its joints:
+// - darken (strokes saved before build 97, Goodnotes lines): MIN blending on
+//   1 - coverage x (1 - colour), the darker of ink and page in each of red, green and blue;
+// - paint (strokes written since): two draws of the same capsules. `ink_cover_fragment` writes
+//   1 - coverage into the target's alpha with MIN blending (alpha is 1 everywhere before: the
+//   page, paper and tiles all write 1), so each pixel holds the stroke's largest coverage; then
+//   `ink_paint_fragment` blends the colour over the page by that coverage and sets alpha back
+//   to 1, so later capsules of the same stroke on that pixel change nothing.
+// The stroke being written and committed strokes use exactly these shaders.
 
 struct Segment {
     float4 ab;  // a.xy, b.xy in canvas units
@@ -72,18 +79,40 @@ vertex InkOut ink_vertex(uint vid [[vertex_id]],
     return o;
 }
 
-fragment float4 ink_fragment(InkOut in [[stage_in]]) {
+static float inkCoverage(InkOut in) {
     float2 p = in.position.xy;  // pixel centre
     float2 ab = in.b - in.a;
     float l2 = dot(ab, ab);
     float t = l2 > 0.0 ? clamp(dot(p - in.a, ab) / l2, 0.0, 1.0) : 0.0;
     float dist = length(p - (in.a + ab * t));
-    float coverage = clamp(in.radius - dist + 0.5, 0.0, 1.0);
+    return clamp(in.radius - dist + 0.5, 0.0, 1.0);
+}
+
+fragment float4 ink_fragment(InkOut in [[stage_in]]) {
+    float coverage = inkCoverage(in);
     if (coverage <= 0.0) {
         discard_fragment();
     }
     float3 v = 1.0 - coverage * (1.0 - in.color);  // combined with MIN blending
     return float4(v, 1.0);
+}
+
+// Paint, first draw: 1 - coverage into alpha only (MIN blending).
+fragment float4 ink_cover_fragment(InkOut in [[stage_in]]) {
+    float coverage = inkCoverage(in);
+    if (coverage <= 0.0) {
+        discard_fragment();
+    }
+    return float4(0.0, 0.0, 0.0, 1.0 - coverage);
+}
+
+// Paint, second draw: colour x (1 - alpha) + page x alpha, and alpha back to 1.
+fragment float4 ink_paint_fragment(InkOut in [[stage_in]]) {
+    float coverage = inkCoverage(in);
+    if (coverage <= 0.0) {
+        discard_fragment();
+    }
+    return float4(in.color, 1.0);
 }
 
 // MARK: - PDF tiles and page backgrounds
@@ -110,7 +139,15 @@ vertex QuadOut quad_vertex(uint vid [[vertex_id]],
 fragment float4 tile_fragment(QuadOut in [[stage_in]],
                               texture2d<float> tile [[texture(0)]],
                               sampler smp [[sampler(0)]]) {
-    return tile.sample(smp, in.uv);
+    // Opaque (alpha 1): painted ink keeps its coverage in the alpha channel for a moment.
+    return float4(tile.sample(smp, in.uv).rgb, 1.0);
+}
+
+// A text box or picture (premultiplied BGRA), blended over the page; alpha is left at 1.
+fragment float4 element_fragment(QuadOut in [[stage_in]],
+                                 texture2d<float> picture [[texture(0)]],
+                                 sampler smp [[sampler(0)]]) {
+    return picture.sample(smp, in.uv);
 }
 
 fragment float4 solid_fragment(QuadOut in [[stage_in]],

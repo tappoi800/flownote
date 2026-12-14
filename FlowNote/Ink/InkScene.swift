@@ -16,6 +16,17 @@ final class InkStroke {
     /// Solid, dashed or dotted, and where along its pattern the line starts (canvas units).
     var style = LineStyle.solid
     var phase: CGFloat = 0
+    /// How it is drawn over what is under it: false (strokes saved before build 97 and the lines
+    /// brought in from Goodnotes): darken, keeping the darker of the ink and the page in each of
+    /// red, green and blue; true (strokes written since): the pen's colour painted over (opaque).
+    var paints = false
+    /// Not a line: a text box or picture on the page (canvas units, text sizes too), carried in
+    /// the stroke list so that undo, the lasso, copying and saving handle it as they handle ink.
+    /// It has no points (nothing draws it as a line, the eraser and scratch-out pass it by);
+    /// the renderer draws it under the ink. See `PageElement`.
+    var element: PageElement? {
+        didSet { cachedBounds = nil }
+    }
     private var cachedBounds: CGRect?
 
     init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
@@ -23,11 +34,22 @@ final class InkStroke {
         self.color = color
     }
 
-    /// Bounding box of the centre line (canvas units).
+    convenience init(element: PageElement) {
+        self.init(width: 0)
+        self.element = element
+    }
+
+    var isElement: Bool { element != nil }
+
+    /// Bounding box of the centre line (canvas units); an element's box as it is on the page.
     var bounds: CGRect {
         if let cachedBounds { return cachedBounds }
         var box = CGRect.null
-        for p in points { box = box.union(CGRect(origin: p, size: .zero)) }
+        if let element {
+            box = element.bounds
+        } else {
+            for p in points { box = box.union(CGRect(origin: p, size: .zero)) }
+        }
         cachedBounds = box
         return box
     }
@@ -36,6 +58,7 @@ final class InkStroke {
         points = points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
         width *= factor
         phase *= factor
+        element = element?.scaled(by: factor, textBy: factor)
     }
 
     /// A new stroke with `transform` applied to the points; the width follows the transform's
@@ -46,6 +69,19 @@ final class InkStroke {
         result.points = points.map { $0.applying(transform) }
         result.style = style
         result.phase = phase * scale
+        result.paints = paints
+        if let element {
+            var moved = element.transformed(transform)
+            // Recoloured (the lasso's colour, the text box's): its text takes the colour.
+            if let newColor, moved.text != nil {
+                moved.text = moved.text?.map { run in
+                    var run = run
+                    run.c = [newColor.x, newColor.y, newColor.z]
+                    return run
+                }
+            }
+            result.element = moved
+        }
         return result
     }
 }
@@ -78,6 +114,12 @@ final class InkScene {
     var selection: SelectionRender? {
         didSet { changed() }
     }
+    /// The text box being written in: not drawn (the text view shows it).
+    var hiddenElement: ObjectIdentifier? {
+        didSet { if hiddenElement != oldValue { changed() } }
+    }
+    /// The note's pictures (for drawing pictures on the page).
+    var images: NoteImages?
     /// The stroke being written was dropped, not kept (a scribble that erased, a cancelled
     /// stroke): the renderer stops drawing it at once. A stroke that is kept goes on being drawn
     /// as the live stroke until it is drawn as committed ink (never a frame without it).

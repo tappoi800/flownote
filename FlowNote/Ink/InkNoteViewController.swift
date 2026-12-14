@@ -1,6 +1,8 @@
 import Metal
 import PDFKit
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// The Ink version of the note: the bundled PDF in a zooming scroll view, with strokes modeled
 /// by Google's Ink Stroke Modeler and drawn by FlowNote itself.
@@ -51,7 +53,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     static let scribbleCell: CGFloat = 8
     static let maxUndo = 200
 
-    enum Tool { case pen, eraser, lasso }
+    enum Tool { case pen, eraser, lasso, text }
 
     let note: NoteDocument
     /// Zoom and scroll position to restore when the view is first laid out.
@@ -719,6 +721,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var tool: Tool = .pen {
         // Switching tools puts any lasso selection down.
         didSet {
+            if tool != oldValue, textEditor != nil { endTextEditing() }
             if tool != oldValue, selection != nil { commitSelection() }
             if tool != oldValue {
                 // Kept: the app opens with the tool last used.
@@ -756,6 +759,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .pen: return .pen
         case .eraser: return .eraser
         case .lasso: return .lasso
+        case .text: return .textBox
         }
     }
 
@@ -818,6 +822,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                 animated: animated)
         case .lasso:
             subBarView.setItems([], animated: animated)  // nothing to set: only undo / redo
+        case .text:
+            let bar = (subBarView.content as? TextBarView) ?? TextBarView()
+            bar.onChange = { [weak self] change in self?.applyTextStyle(change) }
+            bar.onFont = { [weak self] source in self?.openFontPicker(from: source) }
+            if subBarView.content !== bar { subBarView.setContent(bar, animated: animated) }
+            updateTextBar()
         }
     }
 
@@ -826,7 +836,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .pen: setTool(.pen)
         case .eraser: setTool(.eraser)
         case .lasso: setTool(.lasso)
-        case .textBox, .image, .laser, .sticker:
+        case .textBox: setTool(.text)
+        case .image:
+            // The photo picker; the tool in use stays (shown selected while the picker is open).
+            chromeWritingTool = item
+            updateChrome()
+            pickImage()
+        case .laser, .sticker:
             // Not working yet: only selected.
             chromeWritingTool = item
             updateChrome()
@@ -1060,19 +1076,37 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var selection: InkSelection? {
         didSet {
             inkView.selection = selection?.render
+            // Its pictures stay in the note while it is held (saves do not take their files away).
+            note.images.held = Set(selection?.strokes.compactMap(\.element?.image) ?? [])
+            selectedElementOriginal = nil
             updateHistoryButtons()
+            updateTextBar()
         }
     }
     private var lassoPoints: [CGPoint]?
-    private var clipboard: [InkStroke] = []
+    /// What was copied or cut, in this note or another (`InkClipboard`), at this editor's scale.
+    private var clipboard: [InkStroke] {
+        get { InkClipboard.shared.strokes(unitsPerPoint: canvasPerPoint(page: activePage), images: note.images) }
+        set { InkClipboard.shared.set(newValue, unitsPerPoint: canvasPerPoint(page: activePage), images: note.images) }
+    }
     private var pasteCanvasPoint: CGPoint?
     private var pencilManipulating = false
     private enum Manipulation {
         case move(start: CGPoint, startTransform: CGAffineTransform)
         case scale(anchor: CGPoint, startDistance: CGFloat, startTransform: CGAffineTransform)
         case rotate(center: CGPoint, startAngle: CGFloat, startTransform: CGAffineTransform)
+        /// A text box's left (0) or right (1) edge: its own width.
+        case side(edge: Int, start: PageElement)
     }
     private var manipulation: Manipulation?
+    /// Writing in a text box (the text tool).
+    private var textEditor: TextBoxEditor?
+    /// The Pencil touched down with the text tool here (a tap there makes or picks a text box).
+    private var textPencilStart: CGPoint?
+    /// This touch only ended writing or put a selection down: it makes no new text box.
+    private var textTapConsumed = false
+    /// A text box or picture held as a block: the stroke it was taken from.
+    private var selectedElementOriginal: InkStroke?
     private let selectionPan = UIPanGestureRecognizer()
     private let tapToCommit = UITapGestureRecognizer()
     private let longPressToPaste = UILongPressGestureRecognizer()
@@ -1203,6 +1237,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             scrollView.bouncesHorizontally = false
         }
         scrollView.backgroundColor = .clear
+        inkView.images = note.images
         view.addSubview(scrollView)
         scrollView.addSubview(contentView)
         eraserCursor.fillColor = UIColor.systemGray.withAlphaComponent(0.12).cgColor
@@ -1377,6 +1412,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func updateOverlay() {
         updateSearchHighlight()
         let t = canvasTransform()
+        if let textEditor {
+            let overlayView = overlay.view
+            textEditor.layout(toScreen: { [view] p in
+                overlayView.convert(CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y), to: view)
+            }, scale: t.scale, screenScale: screenScale)
+        }
         overlay.update(lasso: lassoPoints, selection: selection,
                        toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
                        handleOffset: 30 / max(t.scale, 0.01),
@@ -1700,6 +1741,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     @objc func undo() {
+        if textEditor != nil { endTextEditing() }
         if selection != nil {
             cancelSelection()
             return
@@ -1713,6 +1755,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     @objc func redo() {
+        if textEditor != nil { endTextEditing() }
         if selection != nil { commitSelection() }
         guard pendingLifts == 0 else { return whenLiftsDone { [weak self] in self?.redo() } }
         guard inkView.live == nil, eraserSnapshot == nil else { return }
@@ -1844,10 +1887,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func canvasStroke(_ stroke: PageStroke, page: Int) -> InkStroke {
-        Self.canvasStroke(stroke, origin: layout?.pages[page].frame.origin ?? .zero, k: canvasPerInkUnit(page: page))
+        Self.canvasStroke(stroke, origin: layout?.pages[page].frame.origin ?? .zero, k: canvasPerInkUnit(page: page),
+                          pointsPerInkUnit: CGFloat(note.toc.unitWidth) / 1000)
     }
 
-    private static func canvasStroke(_ stroke: PageStroke, origin: CGPoint, k: CGFloat) -> InkStroke {
+    private static func canvasStroke(_ stroke: PageStroke, origin: CGPoint, k: CGFloat, pointsPerInkUnit: CGFloat) -> InkStroke {
+        if let element = stroke.e {
+            // Lengths: ink units -> canvas units; text sizes: points -> canvas units.
+            return InkStroke(element: element.scaled(by: k, textBy: k / max(pointsPerInkUnit, 0.0001)).offset(origin.x, origin.y))
+        }
         let color = stroke.c.count == 3 ? SIMD3<Float>(stroke.c[0], stroke.c[1], stroke.c[2]) : SIMD3<Float>(0, 0, 0)
         let result = InkStroke(width: CGFloat(stroke.w) * k, color: color)
         result.points = stride(from: 0, to: stroke.p.count - 1, by: 2).map {
@@ -1855,12 +1903,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         result.style = stroke.style
         result.phase = CGFloat(stroke.ph ?? 0) * k
+        result.paints = stroke.paints
         return result
     }
 
     private func pageStroke(_ stroke: InkStroke, page: Int) -> PageStroke {
         let origin = layout?.pages[page].frame.origin ?? .zero
         let k = canvasPerInkUnit(page: page)
+        if let element = stroke.element {
+            let pointsPerInkUnit = CGFloat(note.toc.unitWidth) / 1000
+            return .element(element.offset(-origin.x, -origin.y).scaled(by: 1 / k, textBy: pointsPerInkUnit / k))
+        }
         var flat: [Float] = []
         flat.reserveCapacity(stroke.points.count * 2)
         for point in stroke.points {
@@ -1874,6 +1927,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let period = stroke.style.pattern(width: stroke.width)?.period ?? 0
             result.ph = Float((period > 0 ? stroke.phase.truncatingRemainder(dividingBy: period) : 0) / k)
         }
+        if stroke.paints { result.m = PageStroke.paintMode }
         return result
     }
 
@@ -2005,8 +2059,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let origin = layout.pages[page].frame.origin
         let k = canvasPerInkUnit(page: page)
         let generation = layoutGeneration
+        let pointsPerInkUnit = CGFloat(note.toc.unitWidth) / 1000
         Self.convertQueue.async { [weak self] in
-            let strokes = ink.map { Self.canvasStroke($0, origin: origin, k: k) }
+            let strokes = ink.map { Self.canvasStroke($0, origin: origin, k: k, pointsPerInkUnit: pointsPerInkUnit) }
             DispatchQueue.main.async {
                 guard let self, self.layoutGeneration == generation else { return }
                 self.convertedPages[page] = (generation, strokes)
@@ -2222,12 +2277,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
 
         // The ink is reloaded from the note at the new size (the note keeps it in page units).
+        if textEditor != nil { endTextEditing() }
         loadedPages = []
         syncedPages = [:]
         inkView.strokes = []
-        if abs(factor - 1) > 0.0001 {
-            for stroke in clipboard { stroke.scale(by: factor) }
-        }
 
         updateZoomOutLimit()
         scrollView.maximumZoomScale = Self.maxZoomFactor
@@ -2346,6 +2399,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var scrollBoundsForTesting: CGRect { scrollView.bounds }
     var contentInsetForTesting: UIEdgeInsets { scrollView.contentInset }
     var contentFrameForTesting: CGRect { contentView.frame }
+    /// Canvas units -> pixels of the frame the renderer draws (`RenderCore.captureForTesting`).
+    func framePixelForTesting(_ p: CGPoint, frameWidth: Int) -> CGPoint {
+        let t = canvasTransform()
+        let inView = CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y)
+        let k = CGFloat(frameWidth) / max(renderer.view.bounds.width, 1)
+        return CGPoint(x: inView.x * k, y: inView.y * k)
+    }
+    /// Draws a frame now and hands over its texture (`RenderCore.captureForTesting`).
+    func redrawForTesting() { renderer.setNeedsRender() }
     var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
     var pagesFrameForTesting: CGRect { scrollView.frame }
     // The lasso, for tests: circle a rectangle (canvas units), press a button, put it down.
@@ -2554,6 +2616,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             piece.points = run
             piece.style = stroke.style
             piece.phase = phase
+            piece.paints = stroke.paints
             return piece
         }
     }
@@ -2645,12 +2708,22 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // touching elsewhere.
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
             overlay.hidePaste()
+            textTapConsumed = false
+            // Writing in a text box: a touch elsewhere only ends it.
+            if textEditor != nil {
+                endTextEditing()
+                textTapConsumed = true
+            }
             if let selection, let handle = selection.hit(first.location, tolerance: touchTolerance, handleOffset: handleOffset) {
                 beginManipulation(handle, at: first.location)
                 pencilManipulating = true
+                textPencilStart = first.location
                 return
             }
-            if selection != nil { commitSelection() }
+            if selection != nil {
+                commitSelection()
+                textTapConsumed = true
+            }
         }
         if pencilManipulating {
             switch phase {
@@ -2659,11 +2732,21 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             case .up, .cancel:
                 manipulation = nil
                 pencilManipulating = false
+                // The text tool: a tap on the text box held as a block starts writing in it.
+                if phase == .up, tool == .text, let start = textPencilStart, let end = samples.last?.location,
+                   hypot(end.x - start.x, end.y - start.y) <= touchTolerance, let selection, selection.isTextBox {
+                    beginEditingSelectedTextBox(at: start)
+                }
+                textPencilStart = nil
                 updateHistoryButtons()
                 updateOverlay()
             case .down:
                 break
             }
+            return
+        }
+        if tool == .text, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
+            handleTextPencil(phase, samples)
             return
         }
         if (tool == .lasso && inkView.live == nil && eraserSnapshot == nil) || lassoPoints != nil {
@@ -2684,6 +2767,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(PenSettings.shared.width) * canvasUnitsPerPageUnit, color: penColor)
             stroke.style = PenSettings.shared.style
+            // The pen's colour painted over the page, whatever is under it.
+            stroke.paints = true
             // Drawn only on its page while written: off the page it is not shown (and not on
             // another page), back on the page it goes on (as Goodnotes).
             stroke.clip = pageFrame
@@ -2929,7 +3014,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         var box = CGRect.null
         for p in raw { box = box.union(CGRect(origin: p, size: .zero)) }
         box = box.insetBy(dx: -5 * step - 1, dy: -5 * step - 1)
-        for other in inkView.strokes where !own.contains(ObjectIdentifier(other))
+        for other in inkView.strokes where !own.contains(ObjectIdentifier(other)) && !other.isElement
             && other.bounds.insetBy(dx: -other.width, dy: -other.width).intersects(box) {
             let copy = InkStroke(width: other.width, color: other.color)
             copy.points = other.points
@@ -3017,7 +3102,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var zoomScaleForTesting: CGFloat { scrollView.zoomScale }
 
     private func scribbleTargets(_ stroke: InkStroke, raw: [CGPoint], duration: TimeInterval, step: CGFloat) -> [InkStroke]? {
-        InkGeometry.scribbleTargets(stroke, raw: raw, others: inkView.strokes,
+        InkGeometry.scribbleTargets(stroke, raw: raw, others: inkView.strokes.filter { !$0.isElement },
                                     minSwings: Int(swingsSlider.value.rounded()),
                                     minInkPasses: Int(inkCrossSlider.value.rounded()),
                                     minCoverage: CGFloat(scribbleAreaSlider.value), step: step,
@@ -3130,6 +3215,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .rotate:
             let c = selection.frameCenter
             manipulation = .rotate(center: c, startAngle: atan2(point.y - c.y, point.x - c.x), startTransform: t)
+        case .side(let edge):
+            guard let element = selection.strokes.first?.element else { return }
+            manipulation = .side(edge: edge, start: element)
         }
     }
 
@@ -3148,6 +3236,22 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case let .rotate(c, a0, t0):
             let angle = atan2(point.y - c.y, point.x - c.x) - a0
             selection.transform = t0.concatenating(about(c, CGAffineTransform(rotationAngle: angle)))
+        case let .side(edge, start):
+            // The box's own width: the edge follows the touch (in the box's upright space); the
+            // other edge stays. Its height follows the text.
+            let local = point.applying(selection.transform.inverted())
+            let minimum = 12 * canvasUnitsPerPageUnit
+            var e = start
+            let left = CGFloat(start.x), right = left + start.size.width
+            if edge == 1 {
+                e.w = Float(max(local.x - left, minimum))
+            } else {
+                let x = min(local.x, right - minimum)
+                e.x = Float(x)
+                e.w = Float(right - x)
+            }
+            e.wrap = nil
+            selection.replace([InkStroke(element: e)])
         }
         inkView.selection = selection.render
         updateOverlay()
@@ -3223,14 +3327,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let offset = 20 * canvasUnitsPerPageUnit
             let copies = selection.placedStrokes().map { $0.transformed(CGAffineTransform(translationX: offset, y: offset)) }
             commitSelection()
-            self.selection = InkSelection(mode: .block, strokes: copies, outline: [], snapshot: inkView.strokes, isNew: true)
+            self.selection = InkSelection.block(copies, snapshot: inkView.strokes, isNew: true)
         case .delete:
             removeSelection()
         case .element:
             break  // making an element: not yet (the button is there, as Goodnotes)
         case .paste:
             overlay.hidePaste()
-            guard let point = pasteCanvasPoint, !clipboard.isEmpty else { return }
+            guard let point = pasteCanvasPoint, !InkClipboard.shared.isEmpty else { return }
             if selection != nil { commitSelection() }
             paste(at: point)
         }
@@ -3289,7 +3393,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func openLassoColors(from source: UIView) {
         guard let selection, presentedViewController == nil else { return }
         let palette = LassoColorsViewController(colors: PenSettings.shared.colors,
-                                                current: LassoColor(selection.strokes.map(\.color)) ?? .mixed)
+                                                current: LassoColor(selection.colors) ?? .mixed)
         palette.onPick = { [weak self, weak palette] rgb in
             self?.selectionAction(.color(rgb))
             palette?.dismiss(animated: true)
@@ -3300,7 +3404,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Paste the clipboard centred on `point` as a transformable block.
     private func paste(at point: CGPoint) {
         let copies = clipboard.map { $0.transformed(CGAffineTransform(translationX: point.x, y: point.y)) }
-        selection = InkSelection(mode: .block, strokes: copies, outline: [], snapshot: inkView.strokes, isNew: true)
+        selection = InkSelection.block(copies, snapshot: inkView.strokes, isNew: true)
     }
 
     // MARK: - Finger gestures for the selection
@@ -3332,14 +3436,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     @objc private func tappedCanvas(_ tap: UITapGestureRecognizer) {
         overlay.hidePaste()
-        guard let selection else { return }
-        if selection.hit(tap.location(in: contentView), tolerance: touchTolerance, handleOffset: handleOffset) == nil {
-            commitSelection()
-        }
+        fingerTap(at: tap.location(in: contentView))
     }
 
     @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
-        guard press.state == .began, !clipboard.isEmpty else { return }
+        guard press.state == .began, !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = press.location(in: contentView)
         overlay.showPaste(at: press.location(in: view))
     }
@@ -3407,7 +3508,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         var changed = false
         var widest: CGFloat = 0
         for stroke in inkView.strokes {
-            if let pieces = InkGeometry.erase(stroke, center: center, radius: radius, extra: extra) {
+            // Text boxes and pictures are not erased (the eraser is for ink).
+            if !stroke.isElement, let pieces = InkGeometry.erase(stroke, center: center, radius: radius, extra: extra) {
                 result += pieces
                 changed = true
                 widest = max(widest, stroke.width)
@@ -3747,4 +3849,324 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             try? data.write(to: documents.appendingPathComponent("shapes.json"))
         }
     }
+}
+
+// MARK: - Text boxes and pictures
+
+extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerViewControllerDelegate {
+    /// Canvas units per PDF point on page `page` (text sizes are kept in points).
+    func canvasPerPoint(page: Int) -> CGFloat {
+        canvasPerInkUnit(page: page) * 1000 / CGFloat(note.toc.unitWidth)
+    }
+
+    /// The topmost text box (or picture) under `p`.
+    private func topElement(at p: CGPoint, text: Bool) -> InkStroke? {
+        inkView.strokes.last { stroke in
+            guard let e = stroke.element, e.isText == text else { return false }
+            return e.contains(p, slop: text ? touchTolerance * 0.3 : 0)
+        }
+    }
+
+    /// The Pencil with the text tool: a tap makes a text box there, or picks the one there.
+    private func handleTextPencil(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        switch phase {
+        case .down:
+            textPencilStart = samples.first?.location
+        case .move:
+            break
+        case .up:
+            if let start = textPencilStart, !textTapConsumed {
+                let end = samples.last?.location ?? start
+                if hypot(end.x - start.x, end.y - start.y) <= touchTolerance { textTap(at: start) }
+            }
+            textPencilStart = nil
+            textTapConsumed = false
+        case .cancel:
+            textPencilStart = nil
+            textTapConsumed = false
+        }
+    }
+
+    /// A finger tap on the page: ends writing in a text box or puts a selection down; with the
+    /// text tool, a tap on the text box held starts writing in it; else a picture tapped is
+    /// held as a block (whatever the tool); else, with the text tool, as a Pencil tap.
+    private func fingerTap(at p: CGPoint) {
+        if textEditor != nil {
+            endTextEditing()
+            return
+        }
+        if let selection {
+            let hit = selection.hit(p, tolerance: touchTolerance, handleOffset: handleOffset)
+            if hit == nil {
+                commitSelection()
+            } else if tool == .text, selection.isTextBox, hit == .move {
+                beginEditingSelectedTextBox(at: p)
+            }
+            return
+        }
+        if let picture = topElement(at: p, text: false) {
+            selectElement(picture)
+            return
+        }
+        if tool == .text { textTap(at: p) }
+    }
+
+    /// The text tool, nothing held: a text box there is held as a block; anywhere else on a page
+    /// a new one is made there and written in.
+    private func textTap(at p: CGPoint) {
+        if let box = topElement(at: p, text: true) {
+            selectElement(box)
+            return
+        }
+        guard let page = page(containing: p), let frame = layout?.pages[page].frame else { return }
+        let unitsPerPoint = canvasPerPoint(page: page)
+        var style = TextSettings.shared.style
+        style.size = Float(CGFloat(style.size) * unitsPerPoint)
+        let line = PageText.font(style).lineHeight
+        let origin = CGPoint(x: p.x, y: p.y - line / 2)
+        let element = PageElement.textBox(at: origin, wrap: max(frame.maxX - p.x, 24 * unitsPerPoint), style: style)
+        startEditing(TextBoxEditor(stroke: nil, element: element, snapshot: inkView.strokes, unitsPerPoint: unitsPerPoint, base: style))
+    }
+
+    /// Holds a text box or picture as a block (frame, handles, the bar).
+    private func selectElement(_ stroke: InkStroke) {
+        if selection != nil { commitSelection() }
+        let snapshot = inkView.strokes
+        inkView.strokes.removeAll { $0 === stroke }
+        selection = InkSelection(element: stroke, snapshot: snapshot, isNew: false)
+        selectedElementOriginal = stroke
+        updateOverlay()
+    }
+
+    /// The text box held as a block: put down and written in, the caret at `p`.
+    private func beginEditingSelectedTextBox(at p: CGPoint) {
+        guard let selection, selection.isTextBox else { return }
+        let modified = selection.isModified
+        let original = selectedElementOriginal ?? selection.strokes.first
+        commitSelection()
+        guard let stroke = modified ? inkView.strokes.last : original, stroke.element?.isText == true,
+              inkView.strokes.contains(where: { $0 === stroke }) else { return }
+        beginEditing(stroke, caretAt: p)
+    }
+
+    /// Writing in a text box on the page: its text and settings as they are; with no width of
+    /// its own, it wraps at the right edge of the page where it is now.
+    private func beginEditing(_ stroke: InkStroke, caretAt p: CGPoint?) {
+        guard var element = stroke.element else { return }
+        let page = pageIndex(of: stroke)
+        let unitsPerPoint = canvasPerPoint(page: page)
+        if element.w == nil, let frame = layout?.pages[page].frame {
+            element.wrap = Float(max(frame.maxX - CGFloat(element.x), 24 * unitsPerPoint))
+        }
+        let base = element.text?.last ?? TextSettings.shared.style
+        let editor = TextBoxEditor(stroke: stroke, element: element, snapshot: inkView.strokes, unitsPerPoint: unitsPerPoint, base: base)
+        startEditing(editor)
+        if let p { editor.placeCaret(at: p) }
+    }
+
+    private func startEditing(_ editor: TextBoxEditor) {
+        if selection != nil { commitSelection() }
+        textEditor = editor
+        inkView.hiddenElement = editor.stroke.map { ObjectIdentifier($0) }
+        view.insertSubview(editor.textView, belowSubview: overlay.view)
+        editor.onChange = { [weak self] in
+            self?.updateOverlay()
+            self?.updateTextBar()
+        }
+        updateOverlay()
+        editor.textView.becomeFirstResponder()
+        updateTextBar()
+    }
+
+    /// Done writing: the text goes on the page (one undo step); an empty box goes.
+    private func endTextEditing() {
+        guard let editor = textEditor else { return }
+        textEditor = nil
+        let element = editor.current
+        editor.onChange = nil
+        editor.textView.delegate = nil
+        editor.textView.resignFirstResponder()
+        editor.textView.removeFromSuperview()
+        inkView.hiddenElement = nil
+        let empty = element.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let stroke = editor.stroke, let index = inkView.strokes.firstIndex(where: { $0 === stroke }) {
+            if empty {
+                inkView.strokes.remove(at: index)
+                pushUndo(editor.snapshot)
+            } else if element != editor.original {
+                inkView.strokes[index] = InkStroke(element: element)
+                pushUndo(editor.snapshot)
+            }
+        } else if !empty {
+            inkView.strokes.append(InkStroke(element: element))
+            pushUndo(editor.snapshot)
+        }
+        updateHistoryButtons()
+        updateTextBar()
+        updateOverlay()
+    }
+
+    // MARK: The text sub bar
+
+    /// A change from the text sub bar: to the text being written (the characters selected, or
+    /// all of it), to the text box held as a block (all of it), or else to the next text box.
+    private func applyTextStyle(_ change: TextStyleChange) {
+        if let editor = textEditor {
+            editor.apply(change)
+            return
+        }
+        if let selection, selection.isTextBox, let stroke = selection.strokes.first, var element = stroke.element {
+            let unitsPerPoint = canvasPerPoint(page: pageIndex(of: stroke))
+            let first = element.text?.first ?? TextSettings.shared.style
+            let on: Bool
+            switch change {
+            case .bold: on = !first.bold
+            case .italic: on = !first.italic
+            default: on = true
+            }
+            element.text = element.text?.map { run in
+                var run = run
+                change.apply(to: &run, unitsPerPoint: unitsPerPoint, on: on)
+                return run
+            }
+            selection.replace([InkStroke(element: element)])
+            inkView.selection = selection.render
+            updateOverlay()
+            updateTextBar()
+            return
+        }
+        TextSettings.shared.apply(change)
+        updateTextBar()
+    }
+
+    /// The sub bar shows the look the next change goes to (sizes in points).
+    private func updateTextBar() {
+        guard let bar = subBarView?.content as? TextBarView else { return }
+        var style: TextRun
+        if let editor = textEditor {
+            style = editor.currentStyle
+            style.size = Float(CGFloat(style.size) / max(editor.unitsPerPoint, 0.0001))
+        } else if let selection, selection.isTextBox, let stroke = selection.strokes.first,
+                  let first = stroke.element?.text?.first {
+            style = first
+            style.size = Float(CGFloat(first.size) / max(canvasPerPoint(page: pageIndex(of: stroke)), 0.0001))
+        } else {
+            style = TextSettings.shared.style
+        }
+        bar.show(style)
+    }
+
+    private func openFontPicker(from source: UIView) {
+        guard presentedViewController == nil else { return }
+        let configuration = UIFontPickerViewController.Configuration()
+        configuration.includeFaces = false
+        let picker = UIFontPickerViewController(configuration: configuration)
+        picker.delegate = self
+        picker.modalPresentationStyle = .popover
+        picker.popoverPresentationController?.sourceView = source
+        picker.popoverPresentationController?.sourceRect = source.bounds
+        present(picker, animated: true)
+    }
+
+    func fontPickerViewControllerDidPickFont(_ viewController: UIFontPickerViewController) {
+        let family = viewController.selectedFontDescriptor?.object(forKey: .family) as? String
+        viewController.dismiss(animated: true)
+        applyTextStyle(.font(family))
+        textEditor?.textView.becomeFirstResponder()
+    }
+
+    // MARK: Pictures
+
+    /// The image tool: the system's photo picker.
+    private func pickImage() {
+        guard presentedViewController == nil else { return }
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        // Back to the tool used before.
+        chromeWritingTool = Self.chromeTool(for: tool)
+        updateChrome()
+        guard let provider = results.first?.itemProvider, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { return }
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+            guard let data else { return }
+            DispatchQueue.main.async { [weak self] in self?.addPicture(data) }
+        }
+    }
+
+    /// A picture put in the middle of the page on screen, keeping its proportions, as big as
+    /// fits in 60 % of the page's width and 60 % of its height; then held as a block.
+    private func addPicture(_ data: Data) {
+        guard let layout, !layout.pages.isEmpty else { return }
+        let file = note.images.add(data)
+        guard let pixels = note.images.pixelSize(file), pixels.width > 0, pixels.height > 0 else { return }
+        if textEditor != nil { endTextEditing() }
+        if selection != nil { commitSelection() }
+        let t = canvasTransform()
+        let middle = CGPoint(x: (metalView.bounds.midX - t.origin.x) / t.scale, y: (metalView.bounds.midY - t.origin.y) / t.scale)
+        let page = self.page(containing: middle) ?? pageIndex(atY: middle.y)
+        let frame = layout.pages[page].frame
+        let s = min(frame.width * 0.6 / pixels.width, frame.height * 0.6 / pixels.height)
+        let size = CGSize(width: pixels.width * s, height: pixels.height * s)
+        let box = CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height)
+        let stroke = InkStroke(element: .picture(file, frame: box))
+        selection = InkSelection(element: stroke, snapshot: inkView.strokes, isNew: true)
+        updateOverlay()
+        scheduleSync()
+    }
+
+    // MARK: Tests
+
+    /// A tap at a canvas point: with the Pencil (through the pen input) or a finger.
+    func tapForTesting(at p: CGPoint, pencil: Bool) {
+        if pencil {
+            handle(.down, [.init(location: p, time: 1)])
+            handle(.up, [.init(location: p, time: 1.05)])
+        } else {
+            overlay.hidePaste()
+            fingerTap(at: p)
+        }
+    }
+    /// A finger drag from a to b (scrolls; never selects).
+    func fingerDragForTesting(from a: CGPoint, to b: CGPoint) -> Bool {
+        // A drag is not a tap: only the selection's pan could take it, and only on a selection.
+        selection?.hit(a, tolerance: touchTolerance, handleOffset: handleOffset) != nil
+    }
+    func setToolForTesting(_ newTool: Tool) { setTool(newTool) }
+    var isWritingTextForTesting: Bool { textEditor != nil }
+    var textViewForTesting: UITextView? { textEditor?.textView }
+    func typeForTesting(_ text: String) { textEditor?.textView.insertText(text) }
+    func endTextEditingForTesting() { endTextEditing() }
+    func applyTextStyleForTesting(_ change: TextStyleChange) { applyTextStyle(change) }
+    func addPictureForTesting(_ data: Data) { addPicture(data) }
+    /// The text boxes and pictures on the canvas now (canvas units), and the one held.
+    var elementsForTesting: [PageElement] { inkView.strokes.compactMap(\.element) }
+    var heldElementForTesting: PageElement? {
+        guard let selection, selection.strokes.count == 1, let e = selection.strokes[0].element else { return nil }
+        return e.transformed(selection.transform)
+    }
+    func canvasPerPointForTesting(page: Int) -> CGFloat { canvasPerPoint(page: page) }
+    func pageFrameForTesting(_ page: Int) -> CGRect { layout?.pages[page].frame ?? .zero }
+    /// Drags a side handle of the text box held (0 left, 1 right) to a canvas point.
+    func dragTextSideForTesting(_ edge: Int, to p: CGPoint) {
+        guard let selection else { return }
+        beginManipulation(.side(edge), at: selection.sideHandles[edge])
+        updateManipulation(to: p)
+        manipulation = nil
+        updateOverlay()
+    }
+    var selectionBarItemsForTesting: [LassoBarView.Item] { selection.map { SelectionOverlay.barItems(for: $0) } ?? [] }
+    /// The paste menu out at a canvas point (as a long press there).
+    func longPressForTesting(at p: CGPoint) {
+        guard !InkClipboard.shared.isEmpty else { return }
+        pasteCanvasPoint = p
+        overlay.showPaste(at: screenPointForTesting(p))
+    }
+    var pasteMenuShownForTesting: Bool { overlay.pasteMenuShown }
 }

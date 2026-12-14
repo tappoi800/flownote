@@ -19,6 +19,8 @@ final class InkSelection {
         case move
         case corner(Int)  // 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left (local frame)
         case rotate
+        /// A text box alone: its left (0) or right (1) edge, setting its width.
+        case side(Int)
     }
 
     /// Every selection gets its own id, so the renderer never reuses another selection's strokes.
@@ -39,6 +41,9 @@ final class InkSelection {
     let isNew: Bool
     /// Applied on top of the original coordinates.
     var transform: CGAffineTransform = .identity
+    /// The transform it was taken with (a turned text box or picture is held upright, turned by
+    /// this): put down unchanged while the transform is still this.
+    private(set) var startTransform: CGAffineTransform = .identity
 
     init(mode: Mode, strokes: [InkStroke], outline: [CGPoint], snapshot: [InkStroke], isNew: Bool) {
         Self.nextID += 1
@@ -50,7 +55,52 @@ final class InkSelection {
         self.isNew = isNew
     }
 
-    var isModified: Bool { isNew || colorChanged || transform != .identity }
+    /// One text box or picture as a block: held upright and turned by the transform, so that
+    /// its frame is its own box.
+    convenience init(element stroke: InkStroke, snapshot: [InkStroke], isNew: Bool) {
+        var upright = stroke.element
+        let angle = upright?.rotation ?? 0
+        upright?.r = nil
+        let held = InkStroke(element: upright ?? PageElement(x: 0, y: 0))
+        self.init(mode: .block, strokes: [held], outline: [], snapshot: snapshot, isNew: isNew)
+        if let box = upright?.box, angle != 0 {
+            let c = CGPoint(x: box.midX, y: box.midY)
+            transform = CGAffineTransform(translationX: -c.x, y: -c.y).concatenating(CGAffineTransform(rotationAngle: angle))
+                .concatenating(CGAffineTransform(translationX: c.x, y: c.y))
+            startTransform = transform
+        }
+    }
+
+    /// Pasted or duplicated as a block: one text box or picture is held upright (as when tapped).
+    static func block(_ strokes: [InkStroke], snapshot: [InkStroke], isNew: Bool) -> InkSelection {
+        if strokes.count == 1, strokes[0].isElement {
+            return InkSelection(element: strokes[0], snapshot: snapshot, isNew: isNew)
+        }
+        return InkSelection(mode: .block, strokes: strokes, outline: [], snapshot: snapshot, isNew: isNew)
+    }
+
+    var isModified: Bool { isNew || colorChanged || transform != startTransform }
+
+    /// A text box alone, held upright (its width is set by its sides, not its corners).
+    var isTextBox: Bool { strokes.count == 1 && strokes[0].element?.isText == true && strokes[0].element?.r == nil }
+    /// Only pictures (no colour to set).
+    var isPicturesOnly: Bool { !strokes.isEmpty && strokes.allSatisfy { $0.element?.isImage == true } }
+
+    /// The colours of what is selected (a text box: its text's; pictures have none).
+    var colors: [SIMD3<Float>] {
+        strokes.compactMap { stroke in
+            guard let element = stroke.element else { return stroke.color }
+            guard let c = element.text?.first?.c, c.count >= 3 else { return nil }
+            return SIMD3(c[0], c[1], c[2])
+        }
+    }
+
+    /// Changed in place (a text box's width or look): the strokes as given from now on.
+    func replace(_ newStrokes: [InkStroke]) {
+        strokes = newStrokes
+        colorChanged = true
+        revision += 1
+    }
 
     var render: SelectionRender {
         // Unique per selection and per change of its strokes.
@@ -72,6 +122,8 @@ final class InkSelection {
 
     /// Frame of the selected strokes in original coordinates (padded by half the widest stroke).
     var localFrame: CGRect {
+        // One text box or picture: its own box.
+        if strokes.count == 1, let element = strokes[0].element, element.r == nil { return element.box }
         var box = CGRect.null
         var widest: CGFloat = 0
         for s in strokes {
@@ -88,6 +140,13 @@ final class InkSelection {
         let r = localFrame
         return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
                 CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)].map { $0.applying(transform) }
+    }
+
+    /// The middles of the left and right edges (a text box's width handles).
+    var sideHandles: [CGPoint] {
+        let c = frameCorners
+        return [CGPoint(x: (c[0].x + c[3].x) / 2, y: (c[0].y + c[3].y) / 2),
+                CGPoint(x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2)]
     }
 
     var frameCenter: CGPoint {
@@ -115,8 +174,14 @@ final class InkSelection {
         if mode == .block {
             let r = rotationHandle(offset: handleOffset)
             if hypot(p.x - r.x, p.y - r.y) <= tolerance * 1.4 { return .rotate }
-            for (i, c) in frameCorners.enumerated() where hypot(p.x - c.x, p.y - c.y) <= tolerance {
-                return .corner(i)
+            if isTextBox {
+                for (i, s) in sideHandles.enumerated() where hypot(p.x - s.x, p.y - s.y) <= tolerance * 1.2 {
+                    return .side(i)
+                }
+            } else {
+                for (i, c) in frameCorners.enumerated() where hypot(p.x - c.x, p.y - c.y) <= tolerance {
+                    return .corner(i)
+                }
             }
             let local = p.applying(transform.inverted())
             let scale = max(sqrt(abs(transform.a * transform.d - transform.b * transform.c)), 0.001)
@@ -149,6 +214,13 @@ final class InkSelection {
         var box = CGRect.null
         for p in lasso { box = box.union(CGRect(origin: p, size: .zero)) }
         return strokes.filter { stroke in
+            // A text box or picture: picked when the lasso goes round its middle or crosses its box.
+            if let element = stroke.element {
+                if polygonContains(lasso, element.center) { return true }
+                let corners = element.corners
+                if corners.contains(where: { polygonContains(lasso, $0) }) { return true }
+                return lasso.contains { element.contains($0) }
+            }
             let reach = stroke.width / 2
             guard stroke.bounds.insetBy(dx: -reach, dy: -reach).intersects(box) else { return false }
             let samples = InkGeometry.resample(stroke.points, step: max(stroke.width, 1))

@@ -31,9 +31,18 @@ enum NoteFormat {
     /// ignore the UTF-8 name flag) unpacks it. The note's name is its title in `document.json`
     /// and the `.flownotez` file name.
     static let archiveFolder = "note.flownote"
-    /// Bump when the format changes; `NoteTOC.decode` must keep reading every older version.
+    /// The newest version this app reads. Bump when the format changes; `NoteTOC.decode` must
+    /// keep reading every older version.
     /// 1: first version (build 24). 2: templates defined once in the table of contents.
-    static let currentVersion = 2
+    /// 3: pages with text boxes and pictures (build 97): `PageInkFile.elements`, `NotePage.images`.
+    static let currentVersion = 3
+    /// The version a note is written in when no page (in the trash neither) has a text box or a
+    /// picture: older apps open it as before.
+    static let plainVersion = 2
+    /// The version a note is written in when a page has a text box or a picture (and each such
+    /// page file): older apps then say it is a newer note and do not open it, so they never save
+    /// it without them.
+    static let elementsVersion = 3
     static let tocFile = "document.json"
     static let pagesDirectory = "pages"
     static let attachmentsDirectory = "attachments"
@@ -88,7 +97,7 @@ enum NoteFormat {
 /// `document.json`.
 struct NoteTOC: Codable, Equatable {
     var format: String = NoteFormat.formatName
-    var formatVersion: Int = NoteFormat.currentVersion
+    var formatVersion: Int = NoteFormat.plainVersion
     var id: UUID
     var title: String
     var created: Date
@@ -107,6 +116,12 @@ struct NoteTOC: Codable, Equatable {
 
     /// The pages and the pages in the trash: what the note's files must keep.
     var allPages: [NotePage] { pages + trash.map(\.page) }
+
+    /// The version to write: with a text box or picture on any page (the trash too: a page put
+    /// back must not lose them in an older app), the version older apps do not open.
+    var versionToWrite: Int {
+        allPages.contains { ($0.elements ?? 0) > 0 } ? NoteFormat.elementsVersion : NoteFormat.plainVersion
+    }
 
     func template(_ id: UUID?) -> NoteTemplate? {
         guard let id else { return nil }
@@ -150,7 +165,7 @@ struct NoteTOC: Codable, Equatable {
                 break
             }
         }
-        formatVersion = NoteFormat.currentVersion
+        formatVersion = NoteFormat.plainVersion
     }
 }
 
@@ -223,6 +238,11 @@ struct NotePage: Codable, Equatable {
     /// which of two versions written on different devices is the newer one (`NoteMerge`).
     /// Missing in notes written before it existed.
     var history: [String]? = nil
+    /// How many text boxes and pictures the page's ink file has (nil: none), and the picture
+    /// files they use (`images/...`; nil: none): the note keeps these files, and its version
+    /// follows (`NoteTOC.versionToWrite`). Version 3.
+    var elements: Int? = nil
+    var images: [String]? = nil
 
     /// What `history` records for the current ink.
     var inkMark: String { ink ?? "" }
@@ -276,14 +296,59 @@ struct PageStroke: Codable, Equatable {
     /// versions without them read every stroke as solid.
     var s: Int? = nil
     var ph: Float? = nil
+    /// How the stroke is drawn over the page (optional key, not part of the format version):
+    /// 1 (`paintMode`): the colour painted over, whatever is under it (strokes written since
+    /// build 97). Missing: darken, the darker of ink and page in each of red, green and blue —
+    /// every stroke saved before (their look must not change: Goodnotes highlighter and pencil
+    /// lines were turned into their colour on white paper for this) and the Goodnotes import.
+    /// Older app versions ignore the key and draw every stroke darkened, as they always did.
+    var m: Int? = nil
+    /// In memory only (never in a page file's `strokes`): a text box or picture on the page,
+    /// carried in the page's list like a stroke so that undo, saving, merging and copying pages
+    /// treat it as they treat ink. Such an entry has no points (nothing draws it as a line); the
+    /// page file keeps it apart, in `PageInkFile.elements`.
+    var e: PageElement? = nil
+
+    static let paintMode = 1
+
+    /// The list entry carrying a text box or picture.
+    static func element(_ element: PageElement) -> PageStroke {
+        PageStroke(p: [], w: 0, c: [0, 0, 0], e: element)
+    }
 
     var style: LineStyle { s.flatMap(LineStyle.init(rawValue:)) ?? .solid }
+    var paints: Bool { m == Self.paintMode }
 }
 
-/// `pages/<id>-<rev>.json`.
+/// `pages/<id>-<rev>.json`: the page's strokes, and its text boxes and pictures (`elements`, an
+/// optional key added in build 97: files without it have none). A file with elements is version
+/// 3 (older apps do not read it); without, version 2 as before.
 struct PageInkFile: Codable {
-    var formatVersion: Int = NoteFormat.currentVersion
+    var formatVersion: Int = NoteFormat.plainVersion
     var strokes: [PageStroke]
+    var elements: [PageElement]?
+
+    init(formatVersion: Int = NoteFormat.plainVersion, strokes: [PageStroke], elements: [PageElement]?) {
+        self.formatVersion = formatVersion
+        self.strokes = strokes
+        self.elements = elements
+    }
+
+    /// The strokes alone, as a page file says it (tests: a file of another version).
+    init(formatVersion: Int, strokes: [PageStroke]) {
+        self.init(formatVersion: formatVersion, strokes: strokes, elements: nil)
+    }
+
+    /// From a page's list as kept in memory: strokes and elements apart.
+    init(strokes list: [PageStroke]) {
+        strokes = list.filter { $0.e == nil }
+        let kept = list.compactMap(\.e)
+        elements = kept.isEmpty ? nil : kept
+        formatVersion = kept.isEmpty ? NoteFormat.plainVersion : NoteFormat.elementsVersion
+    }
+
+    /// The page's list as kept in memory: the strokes, then the elements (drawn under the ink).
+    var content: [PageStroke] { strokes + (elements ?? []).map(PageStroke.element) }
 }
 
 enum NoteFileError: Error, LocalizedError {

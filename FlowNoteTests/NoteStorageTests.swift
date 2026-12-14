@@ -97,7 +97,7 @@ final class NoteStorageTests: XCTestCase {
         try note.saveNow()
 
         let back = try reread(url)
-        XCTAssertEqual(back.toc.formatVersion, NoteFormat.currentVersion)
+        XCTAssertEqual(back.toc.formatVersion, NoteFormat.plainVersion, "no text box or picture: the version older apps open")
         XCTAssertEqual(back.toc.pages.map(\.background), note.toc.pages.map(\.background))
         XCTAssertEqual(back.toc.pages.map(\.width), [612, 595, 842, 595, 595])
         XCTAssertEqual(back.toc.pages.map(\.height), [792, 842, 595, 842, 842])

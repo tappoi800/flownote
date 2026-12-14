@@ -25,6 +25,8 @@ final class InkGPUStore {
         let count: Int
         let bounds: CGRect
         let width: CGFloat
+        /// Painted over (`InkStroke.paints`) or darkened.
+        let paints: Bool
     }
 
     private let device: MTLDevice
@@ -33,6 +35,9 @@ final class InkGPUStore {
     private var capacity = 0
     private var used = 0
     private var syncedVersion = -1
+    /// Each stroke's place in the list (painted strokes cover the ones under them, so the ranges
+    /// are drawn in the list's order, whatever order they reached the buffer in).
+    private var order: [ObjectIdentifier: Int] = [:]
     /// Strokes of the current version not on the GPU yet (appended over the next frames).
     private var pending: [RenderStroke] = []
 
@@ -86,6 +91,7 @@ final class InkGPUStore {
         if version != syncedVersion || fullRebuild {
             changed = true
             syncedVersion = version
+            order = Dictionary(strokes.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
             if fullRebuild {
                 rebuild(strokes)
                 pending.removeAll()
@@ -120,8 +126,25 @@ final class InkGPUStore {
             if !all, appended % 16 == 0, CACurrentMediaTime() > deadline { break }
         }
         pending.removeFirst(appended)
-        if changed || appended > 0 { onGPU = Set(ranges.map(\.id)) }
+        if changed || appended > 0 {
+            onGPU = Set(ranges.map(\.id))
+            sortRanges()
+        }
         return changed || appended > 0
+    }
+
+    /// Ranges in the strokes' order (appended ones may have come in another order: undo, pages
+    /// loading over several frames).
+    private func sortRanges() {
+        var sorted = true
+        var last = Int.min
+        for range in ranges {
+            let place = order[range.id] ?? Int.max
+            if place < last { sorted = false; break }
+            last = place
+        }
+        guard !sorted else { return }
+        ranges.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
     }
 
     private func append(_ stroke: RenderStroke) {
@@ -132,7 +155,7 @@ final class InkGPUStore {
         }
         write(segments, at: used)
         ranges.append(Range(id: stroke.id, owner: stroke.owner, start: used, count: segments.count,
-                            bounds: stroke.bounds, width: stroke.width))
+                            bounds: stroke.bounds, width: stroke.width, paints: stroke.paints))
         used += segments.count
     }
 
@@ -143,7 +166,7 @@ final class InkGPUStore {
             let segments = Self.segments(of: stroke)
             guard !segments.isEmpty else { continue }
             newRanges.append(Range(id: stroke.id, owner: stroke.owner, start: all.count, count: segments.count,
-                                   bounds: stroke.bounds, width: stroke.width))
+                                   bounds: stroke.bounds, width: stroke.width, paints: stroke.paints))
             all += segments
         }
         capacity = max(all.count * 3 / 2, 4096)

@@ -1,0 +1,216 @@
+import UIKit
+
+/// A change from the text sub bar.
+enum TextStyleChange {
+    case color(SIMD3<Float>)
+    /// Bigger or smaller by `steps` points.
+    case size(Int)
+    /// A font family (nil: the system font).
+    case font(String?)
+    case bold
+    case italic
+    /// 0 left, 1 centre, 2 right.
+    case align(Int)
+
+    /// Applied to one run (`pointsPerUnit`: the run's size units per point; `on`: for bold and
+    /// italic, the value to set).
+    func apply(to run: inout TextRun, unitsPerPoint: CGFloat, on: Bool) {
+        switch self {
+        case .color(let c): run.c = [c.x, c.y, c.z]
+        case .size(let steps):
+            let points = (CGFloat(run.size) / max(unitsPerPoint, 0.0001)).rounded()
+            let next = min(max(points + CGFloat(steps), TextSettings.minSize), TextSettings.maxSize)
+            run.size = Float(next * unitsPerPoint)
+        case .font(let family): run.font = family
+        case .bold: run.b = on ? true : nil
+        case .italic: run.i = on ? true : nil
+        case .align(let a): run.align = a == 0 ? nil : a
+        }
+    }
+}
+
+/// The look of the next text box (the text sub bar with nothing selected), kept between runs.
+final class TextSettings {
+    static let shared = TextSettings()
+    static let changed = Notification.Name("FlowNoteTextSettingsChanged")
+    static let minSize: CGFloat = 6
+    static let maxSize: CGFloat = 144
+    private let key = "FlowNote.textStyle"
+
+    /// Sizes in points.
+    private(set) var style: TextRun
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: key), let saved = try? JSONDecoder().decode(TextRun.self, from: data) {
+            style = saved
+        } else {
+            style = .defaultStyle
+        }
+    }
+
+    func apply(_ change: TextStyleChange) {
+        var s = style
+        let on: Bool
+        switch change {
+        case .bold: on = !s.bold
+        case .italic: on = !s.italic
+        default: on = true
+        }
+        change.apply(to: &s, unitsPerPoint: 1, on: on)
+        style = s
+        if let data = try? JSONEncoder().encode(s) { UserDefaults.standard.set(data, forKey: key) }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+}
+
+/// Writing in a text box: a system text view (iOS's own text input, caret, selection, copy and
+/// paste) over the page where the box is, turned and zoomed with it. Its text is laid out as the
+/// page draws it (TextKit 1, no padding, the box's width or where it wraps).
+///
+/// Lengths and text sizes are in canvas units, like the box (`PageElement`).
+final class TextBoxEditor: NSObject, UITextViewDelegate {
+    /// The box's entry in the stroke list (nil: a new box, not in the list until written in).
+    let stroke: InkStroke?
+    /// The stroke list before writing began (for the undo step).
+    let snapshot: [InkStroke]
+    let original: PageElement?
+    let textView: UITextView
+    /// Canvas units per point (for the sub bar's sizes, in points).
+    let unitsPerPoint: CGFloat
+    var onChange: (() -> Void)?
+    private var element: PageElement
+    private let base: TextRun
+
+    init(stroke: InkStroke?, element: PageElement, snapshot: [InkStroke], unitsPerPoint: CGFloat, base: TextRun) {
+        self.stroke = stroke
+        self.snapshot = snapshot
+        self.original = stroke?.element
+        self.element = element
+        self.unitsPerPoint = unitsPerPoint
+        self.base = base
+        textView = UITextView(usingTextLayoutManager: false)
+        super.init()
+        textView.backgroundColor = .clear
+        textView.isScrollEnabled = false
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainerInset = PageText.insets(element)
+        // Laid out in the width it wraps at, whatever the view's size is at the moment.
+        textView.textContainer.widthTracksTextView = false
+        textView.textContainer.size = CGSize(width: PageText.layoutWidth(element), height: .greatestFiniteMagnitude)
+        textView.layoutManager.usesFontLeading = true
+        textView.autocorrectionType = .default
+        textView.delegate = self
+        textView.accessibilityIdentifier = "textBoxEditor"
+        textView.attributedText = PageText.attributed(element.text ?? [])
+        textView.typingAttributes = PageText.attributes((element.text ?? []).last ?? base)
+        textView.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+    }
+
+    /// The box as written so far.
+    var current: PageElement {
+        var e = element
+        e.text = PageText.runs(textView.attributedText, base: typingRun)
+        return e
+    }
+
+    private var typingRun: TextRun {
+        PageText.run("", textView.typingAttributes, scale: 1, base: base)
+    }
+
+    /// The look where the caret is (or of the first character selected).
+    var currentStyle: TextRun {
+        let range = textView.selectedRange
+        if range.length > 0, range.location < textView.attributedText.length {
+            return PageText.run("", textView.attributedText.attributes(at: range.location, effectiveRange: nil), scale: 1, base: base)
+        }
+        return typingRun
+    }
+
+    /// The box's size as it is being written: as wide as where it wraps (or its own width).
+    private var editingSize: CGSize {
+        let insets = PageText.insets(element)
+        let width = PageText.layoutWidth(element) + insets.left + insets.right
+        textView.layoutManager.ensureLayout(for: textView.textContainer)
+        var height = textView.layoutManager.usedRect(for: textView.textContainer).height
+        let font = (textView.typingAttributes[.font] as? UIFont) ?? PageText.font(base)
+        height = max(height, textView.layoutManager.extraLineFragmentRect.maxY, font.lineHeight)
+        return CGSize(width: width, height: ceil(height) + insets.top + insets.bottom)
+    }
+
+    /// Placed over the page: `toScreen` canvas units -> the text view's superview, `scale` screen
+    /// points per canvas unit.
+    func layout(toScreen: (CGPoint) -> CGPoint, scale: CGFloat, screenScale: CGFloat) {
+        let size = editingSize
+        textView.transform = .identity
+        textView.bounds = CGRect(origin: .zero, size: size)
+        // Turned about the box's middle as the page draws it.
+        let centre = CGPoint(x: CGFloat(element.x) + size.width / 2, y: CGFloat(element.y) + size.height / 2)
+        textView.center = toScreen(centre)
+        textView.transform = CGAffineTransform(scaleX: scale, y: scale).rotated(by: element.rotation)
+        // Sharp at the zoom (the view is drawn at its own size, then scaled).
+        let factor = min(screenScale * scale, screenScale * 6)
+        if abs(textView.contentScaleFactor - factor) > 0.01 { Self.setScale(factor, textView) }
+    }
+
+    private static func setScale(_ factor: CGFloat, _ view: UIView) {
+        view.contentScaleFactor = factor
+        view.layer.contentsScale = factor
+        for sub in view.subviews { setScale(factor, sub) }
+    }
+
+    /// Puts the caret where the canvas point `p` is (nearest character).
+    func placeCaret(at p: CGPoint) {
+        let size = editingSize
+        let placement = CGAffineTransform(translationX: -size.width / 2, y: -size.height / 2)
+            .concatenating(CGAffineTransform(rotationAngle: element.rotation))
+            .concatenating(CGAffineTransform(translationX: CGFloat(element.x) + size.width / 2, y: CGFloat(element.y) + size.height / 2))
+        let local = p.applying(placement.inverted())
+        if let position = textView.closestPosition(to: local) {
+            textView.selectedTextRange = textView.textRange(from: position, to: position)
+        }
+    }
+
+    /// A change from the sub bar: on the characters selected, or (none selected) on the whole
+    /// box and what is typed next.
+    func apply(_ change: TextStyleChange) {
+        let storage = textView.textStorage
+        var range = textView.selectedRange
+        if range.length == 0 { range = NSRange(location: 0, length: storage.length) }
+        if case .align(_) = change {
+            // Alignment: whole paragraphs.
+            range = (storage.string as NSString).paragraphRange(for: range)
+        }
+        let style = currentStyle
+        let on: Bool
+        switch change {
+        case .bold: on = !style.bold
+        case .italic: on = !style.italic
+        default: on = true
+        }
+        let keep = textView.selectedRange
+        if range.length > 0 {
+            storage.beginEditing()
+            var pieces: [(NSRange, [NSAttributedString.Key: Any])] = []
+            storage.enumerateAttributes(in: range) { attributes, sub, _ in
+                var run = PageText.run("", attributes, scale: 1, base: base)
+                change.apply(to: &run, unitsPerPoint: unitsPerPoint, on: on)
+                pieces.append((sub, PageText.attributes(run)))
+            }
+            for (sub, attributes) in pieces { storage.setAttributes(attributes, range: sub) }
+            storage.endEditing()
+        }
+        var typing = typingRun
+        change.apply(to: &typing, unitsPerPoint: unitsPerPoint, on: on)
+        textView.typingAttributes = PageText.attributes(typing)
+        textView.selectedRange = keep
+        onChange?()
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        onChange?()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        onChange?()
+    }
+}

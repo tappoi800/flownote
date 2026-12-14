@@ -143,10 +143,13 @@ final class LassoBarTests: XCTestCase {
 
     func testToolsWithNothingToSetLeaveTheSubBarEmpty() throws {
         let (note, editor) = try editor(colors: [Self.black])
-        for tool in [ChromeTool.lasso, .textBox, .image, .laser, .sticker] {
+        for tool in [ChromeTool.lasso, .image, .laser, .sticker] {
             editor.chromeTapped(tool)
             XCTAssertTrue(editor.subBarContentForTesting.isEmpty, "\(tool): no name shown")
         }
+        // The text tool has its own bar (colours, size, font, bold, italic, alignment).
+        editor.chromeTapped(.textBox)
+        XCTAssertFalse(editor.subBarContentForTesting.isEmpty, "the text tool has its bar")
         editor.chromeTapped(.pen)
         XCTAssertFalse(editor.subBarContentForTesting.isEmpty, "the pen still has its bar")
         library.close(note)

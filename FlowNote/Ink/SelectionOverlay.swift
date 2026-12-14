@@ -28,10 +28,10 @@ final class PassthroughView: UIView {
 
 /// Screen-space chrome for the lasso: the dashed line while circling, the selection's outline
 /// (the lasso closed, state A) or the frame with corner handles and a rotate-arrow handle
-/// (state B), the button bar (`LassoBarView`) and the paste button. Positions are recomputed every
-/// frame from canvas units with the same transform the Metal renderer uses. Only the bar and the
-/// paste button take touches.
-final class SelectionOverlay {
+/// (state B), the button bar (`LassoBarView`) and the paste menu (the system's edit menu,
+/// `UIEditMenuInteraction`). Positions are recomputed every frame from canvas units with the same
+/// transform the Metal renderer uses. Only the bar and the menu take touches.
+final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, element, delete, paste }
 
     let view = PassthroughView()
@@ -44,14 +44,17 @@ final class SelectionOverlay {
     private let handlesLayer = CAShapeLayer()
     private let rotateIcon = UIImageView(image: UIImage(systemName: "arrow.clockwise.circle.fill"))
     let bar = LassoBarView()
-    private let pasteButton = UIButton(type: .system)
+    /// The paste menu: the system's edit menu, out where the page was pressed.
+    private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+    private(set) var pasteMenuShown = false
     /// The selection the bar is out for (nil: hidden or going).
     private var barFor: Int?
-    private var barMode: InkSelection.Mode?
+    private var barMode: String?
     private var barColorKey: Int?
     private(set) var barBelow = false
 
-    init() {
+    override init() {
+        super.init()
         for layer in [lassoLayer, outlineLayer] {
             layer.fillColor = nil
             layer.strokeColor = LassoStyle.line.cgColor
@@ -91,16 +94,7 @@ final class SelectionOverlay {
         }
         view.addSubview(bar)
 
-        pasteButton.setTitle("ペースト", for: .normal)
-        pasteButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
-        pasteButton.backgroundColor = .systemBackground
-        pasteButton.layer.cornerRadius = 8
-        pasteButton.layer.shadowOpacity = 0.2
-        pasteButton.layer.shadowRadius = 6
-        pasteButton.isHidden = true
-        pasteButton.accessibilityIdentifier = "paste"
-        pasteButton.addAction(UIAction { [weak self] _ in self?.onAction?(.paste) }, for: .touchUpInside)
-        view.addSubview(pasteButton)
+        view.addInteraction(editMenu)
     }
 
     /// The bar's buttons for a selection: all of them, or (transforming) all but "transform".
@@ -108,17 +102,41 @@ final class SelectionOverlay {
         mode == .block ? LassoBarView.Item.allCases.filter { $0 != .transform } : LassoBarView.Item.allCases
     }
 
-    // MARK: - Paste button
+    /// A text box alone: its colour, copy, cut, duplicate, delete; pictures: no colour.
+    static func barItems(for selection: InkSelection) -> [LassoBarView.Item] {
+        if selection.isPicturesOnly { return [.copy, .cut, .duplicate, .delete] }
+        if selection.isTextBox { return [.color, .copy, .cut, .duplicate, .delete] }
+        return barItems(for: selection.mode)
+    }
 
+    // MARK: - Paste menu
+
+    /// The edit menu with ペースト at `point` (this overlay's view).
     func showPaste(at point: CGPoint) {
-        let size = CGSize(width: 96, height: 36)
-        pasteButton.frame = CGRect(x: point.x - size.width / 2, y: point.y - size.height - 16,
-                                   width: size.width, height: size.height)
-        pasteButton.isHidden = false
+        pasteMenuShown = true
+        let configuration = UIEditMenuConfiguration(identifier: "paste", sourcePoint: point)
+        configuration.preferredArrowDirection = .down
+        editMenu.presentEditMenu(with: configuration)
     }
 
     func hidePaste() {
-        pasteButton.isHidden = true
+        guard pasteMenuShown else { return }
+        pasteMenuShown = false
+        editMenu.dismissMenu()
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let paste = UIAction(title: "ペースト", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+            self?.pasteMenuShown = false
+            self?.onAction?(.paste)
+        }
+        return UIMenu(children: [paste])
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                             animator: UIEditMenuInteractionAnimating) {
+        pasteMenuShown = false
     }
 
     // MARK: - Per-frame update
@@ -176,8 +194,18 @@ final class SelectionOverlay {
             let handles = UIBezierPath()
             handles.move(to: topMid)
             handles.addLine(to: rotate)
-            for c in corners {
-                handles.append(UIBezierPath(ovalIn: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14)))
+            if selection.isTextBox {
+                // A text box: a bar on each side (its width), turned with the box.
+                let angle = atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x)
+                for s in selection.sideHandles.map(toScreen) {
+                    let bar = UIBezierPath(roundedRect: CGRect(x: -4, y: -11, width: 8, height: 22), cornerRadius: 4)
+                    bar.apply(CGAffineTransform(rotationAngle: angle).concatenating(CGAffineTransform(translationX: s.x, y: s.y)))
+                    handles.append(bar)
+                }
+            } else {
+                for c in corners {
+                    handles.append(UIBezierPath(ovalIn: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14)))
+                }
             }
             handlesLayer.path = handles.cgPath
             handlesLayer.isHidden = false
@@ -193,13 +221,15 @@ final class SelectionOverlay {
             return
         }
         // The bar: its buttons for the mode, its colour for the strokes, then where it goes.
-        if barMode != selection.mode {
-            barMode = selection.mode
-            bar.setItems(Self.barItems(for: selection.mode))
+        let items = Self.barItems(for: selection)
+        let itemsKey = items.map(\.rawValue).joined(separator: ",")
+        if barMode != itemsKey {
+            barMode = itemsKey
+            bar.setItems(items)
         }
         if barColorKey != selection.render.version {
             barColorKey = selection.render.version
-            if let color = LassoColor(selection.strokes.map(\.color)) { bar.setColor(color) }
+            if let color = LassoColor(selection.colors) { bar.setColor(color) }
         }
         var box = CGRect.null
         for p in shape { box = box.union(CGRect(origin: p, size: .zero)) }
