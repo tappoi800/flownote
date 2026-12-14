@@ -147,8 +147,7 @@ final class InkColorTests: XCTestCase {
     }
 
     private func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float = 4 / 255) -> Bool {
-        let d = abs(a - b)
-        return max(d.x, max(d.y, d.z)) <= tolerance
+        max(Swift.abs(a.x - b.x), Swift.abs(a.y - b.y), Swift.abs(a.z - b.z)) <= tolerance
     }
 
     private func text(_ c: SIMD3<Float>) -> String {
