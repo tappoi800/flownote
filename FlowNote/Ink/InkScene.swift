@@ -16,6 +16,10 @@ final class InkStroke {
     /// Solid, dashed or dotted, and where along its pattern the line starts (canvas units).
     var style = LineStyle.solid
     var phase: CGFloat = 0
+    /// How it is drawn over what is under it: false (strokes saved before build 97 and the lines
+    /// brought in from Goodnotes): darken, keeping the darker of the ink and the page in each of
+    /// red, green and blue; true (strokes written since): the pen's colour painted over (opaque).
+    var paints = false
     private var cachedBounds: CGRect?
 
     init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
@@ -46,6 +50,7 @@ final class InkStroke {
         result.points = points.map { $0.applying(transform) }
         result.style = style
         result.phase = phase * scale
+        result.paints = paints
         return result
     }
 }

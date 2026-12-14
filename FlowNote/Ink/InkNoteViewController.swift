@@ -1855,6 +1855,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         result.style = stroke.style
         result.phase = CGFloat(stroke.ph ?? 0) * k
+        result.paints = stroke.paints
         return result
     }
 
@@ -1874,6 +1875,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let period = stroke.style.pattern(width: stroke.width)?.period ?? 0
             result.ph = Float((period > 0 ? stroke.phase.truncatingRemainder(dividingBy: period) : 0) / k)
         }
+        if stroke.paints { result.m = PageStroke.paintMode }
         return result
     }
 
@@ -2346,6 +2348,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var scrollBoundsForTesting: CGRect { scrollView.bounds }
     var contentInsetForTesting: UIEdgeInsets { scrollView.contentInset }
     var contentFrameForTesting: CGRect { contentView.frame }
+    /// Canvas units -> pixels of the frame the renderer draws (`RenderCore.captureForTesting`).
+    func framePixelForTesting(_ p: CGPoint, frameWidth: Int) -> CGPoint {
+        let t = canvasTransform()
+        let inView = CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y)
+        let k = CGFloat(frameWidth) / max(renderer.view.bounds.width, 1)
+        return CGPoint(x: inView.x * k, y: inView.y * k)
+    }
+    /// Draws a frame now and hands over its texture (`RenderCore.captureForTesting`).
+    func redrawForTesting() { renderer.setNeedsRender() }
     var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
     var pagesFrameForTesting: CGRect { scrollView.frame }
     // The lasso, for tests: circle a rectangle (canvas units), press a button, put it down.
@@ -2554,6 +2565,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             piece.points = run
             piece.style = stroke.style
             piece.phase = phase
+            piece.paints = stroke.paints
             return piece
         }
     }
@@ -2684,6 +2696,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // Width in page units, converted to canvas units; not divided by the zoom.
             let stroke = InkStroke(width: CGFloat(PenSettings.shared.width) * canvasUnitsPerPageUnit, color: penColor)
             stroke.style = PenSettings.shared.style
+            // The pen's colour painted over the page, whatever is under it.
+            stroke.paints = true
             // Drawn only on its page while written: off the page it is not shown (and not on
             // another page), back on the page it goes on (as Goodnotes).
             stroke.clip = pageFrame

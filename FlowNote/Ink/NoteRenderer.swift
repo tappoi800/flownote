@@ -51,6 +51,7 @@ struct RenderStroke {
     let bounds: CGRect
     let style: LineStyle
     let phase: CGFloat
+    let paints: Bool
 
     var id: ObjectIdentifier { ObjectIdentifier(owner) }
 
@@ -63,6 +64,7 @@ struct RenderStroke {
         bounds = stroke.bounds
         style = stroke.style
         phase = stroke.phase
+        paints = stroke.paints
     }
 
     /// The stroke being written, with the predicted points after it (no bounds needed).
@@ -74,6 +76,7 @@ struct RenderStroke {
         bounds = .null
         style = stroke.style
         phase = stroke.phase
+        paints = stroke.paints
         clip = stroke.clip
     }
 
@@ -653,6 +656,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private var pendingRestore: (id: UUID, pageIDs: [UUID], until: CFTimeInterval)?
     private var selectionBuffer: MTLBuffer?
     private var selectionCount = 0
+    /// Each selected stroke's segments in `selectionBuffer` (start, count, painted).
+    private var selectionRanges: [(start: Int, count: Int, paints: Bool)] = []
     private var selectionVersion = -1
 
     init(layer: CAMetalLayer, device: MTLDevice, mailbox: RenderMailbox) {
@@ -916,13 +921,25 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         if idle { link?.isPaused = true }
     }
 
+    /// Tests: each frame is drawn into a texture they can read (instead of the drawable, which
+    /// cannot be read), handed over once the GPU has finished it (on a Metal thread).
+    static var captureForTesting: ((MTLTexture) -> Void)?
+
     /// Encodes and presents one frame; returns the number of tiles drawn.
     private func encode(drawable: CAMetalDrawable, transform: CanvasTransform) -> Int {
         guard let resources, let layout else { return 0 }
         let scale = state.screenScale
         let size = CGSize(width: (state.viewSize.width * scale).rounded(), height: (state.viewSize.height * scale).rounded())
         if layer.drawableSize != size { layer.drawableSize = size }  // takes effect from the next drawable
-        let texture = drawable.texture
+        var texture = drawable.texture
+        let capture = Self.captureForTesting
+        if capture != nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: texture.pixelFormat, width: texture.width,
+                                                             height: texture.height, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .shared
+            if let readable = device.makeTexture(descriptor: d) { texture = readable }
+        }
         // A drawable of the old size (a note just shown gets one at the layer's first size, often
         // 1x): this frame is coarse, so the next is drawn again at the right size — nothing else
         // may change to ask for it (until then the ink stayed coarse until the first scroll).
@@ -1019,23 +1036,48 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         }
 
         // Ink: committed strokes from the GPU buffer, then the selection, then the stroke being written.
-        encoder.setRenderPipelineState(resources.ink)
+        // One stroke: darkened in one draw, or painted in two (see InkShaders.metal).
+        var inkPipeline: MTLRenderPipelineState?
+        func use(_ pipeline: MTLRenderPipelineState) {
+            if inkPipeline !== pipeline {
+                encoder.setRenderPipelineState(pipeline)
+                inkPipeline = pipeline
+            }
+        }
+        func drawStroke(_ count: Int, paints: Bool) {
+            if paints {
+                use(resources.inkCover)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+                use(resources.inkPaint)
+            } else {
+                use(resources.ink)
+            }
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        }
+        use(resources.ink)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+        let stride = MemoryLayout<GPUSegment>.stride
         if let buffer = store.buffer {
             encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-            let stride = MemoryLayout<GPUSegment>.stride
             for range in store.ranges {
                 let margin = range.width
                 guard range.bounds.insetBy(dx: -margin, dy: -margin).intersects(visible) else { continue }
                 // Point the shader at this stroke's segments (works on every GPU, unlike baseInstance).
                 encoder.setVertexBufferOffset(range.start * stride, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: range.count)
+                drawStroke(range.count, paints: range.paints)
             }
         }
         if let selection = state.selection {
             if selection.version != selectionVersion {
                 selectionVersion = selection.version
-                let segments = selection.strokes.flatMap { InkGPUStore.segments(of: $0) }
+                var segments: [GPUSegment] = []
+                selectionRanges = []
+                for stroke in selection.strokes {
+                    let own = InkGPUStore.segments(of: stroke)
+                    guard !own.isEmpty else { continue }
+                    selectionRanges.append((segments.count, own.count, stroke.paints))
+                    segments += own
+                }
                 selectionCount = segments.count
                 selectionBuffer = segments.isEmpty ? nil : device.makeBuffer(
                     bytes: segments, length: segments.count * MemoryLayout<GPUSegment>.stride, options: .storageModeShared)
@@ -1045,7 +1087,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 selectionUniforms.setModel(selection.transform)
                 encoder.setVertexBytes(&selectionUniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
                 encoder.setVertexBuffer(selectionBuffer, offset: 0, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: selectionCount)
+                for range in selectionRanges {
+                    encoder.setVertexBufferOffset(range.start * stride, index: 0)
+                    drawStroke(range.count, paints: range.paints)
+                }
                 encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             }
         }
@@ -1065,7 +1110,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                     encoder.setScissorRect(MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
                 }
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: segments.count)
+                drawStroke(segments.count, paints: live.paints)
                 if live.clip != nil {
                     encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: texture.width, height: texture.height))
                 }
@@ -1121,6 +1166,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         if SwitchWatch.shared.isOn { SwitchWatch.shared.frame(sharp: tiles.visibleComplete && fullSize, by: ObjectIdentifier(self)) }
+        if let capture, texture !== drawable.texture {
+            let drawn = texture
+            commands.addCompletedHandler { _ in capture(drawn) }
+        }
         commands.present(drawable)
         commands.commit()
         RenderStats.presented()
@@ -1135,6 +1184,9 @@ final class RendererResources {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ink: MTLRenderPipelineState
+    /// Painted ink: coverage into alpha, then the colour by it (see InkShaders.metal).
+    let inkCover: MTLRenderPipelineState
+    let inkPaint: MTLRenderPipelineState
     let tile: MTLRenderPipelineState
     let solid: MTLRenderPipelineState
     let shadow: MTLRenderPipelineState
@@ -1180,6 +1232,21 @@ final class RendererResources {
                   c.rgbBlendOperation = .min
                   c.alphaBlendOperation = .min
               }),
+              let inkCover = pipeline("ink_vertex", "ink_cover_fragment", configure: { c in
+                  c.writeMask = .alpha
+                  c.isBlendingEnabled = true
+                  c.rgbBlendOperation = .min
+                  c.alphaBlendOperation = .min
+              }),
+              let inkPaint = pipeline("ink_vertex", "ink_paint_fragment", configure: { c in
+                  c.isBlendingEnabled = true
+                  c.rgbBlendOperation = .add
+                  c.sourceRGBBlendFactor = .oneMinusDestinationAlpha
+                  c.destinationRGBBlendFactor = .destinationAlpha
+                  c.alphaBlendOperation = .add
+                  c.sourceAlphaBlendFactor = .one
+                  c.destinationAlphaBlendFactor = .zero
+              }),
               let tile = pipeline("quad_vertex", "tile_fragment", configure: { _ in }),
               let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in }),
               let shadow = pipeline("quad_vertex", "shadow_fragment", configure: { c in
@@ -1200,6 +1267,8 @@ final class RendererResources {
         self.device = device
         self.queue = queue
         self.ink = ink
+        self.inkCover = inkCover
+        self.inkPaint = inkPaint
         self.tile = tile
         self.solid = solid
         self.shadow = shadow

@@ -1591,14 +1591,16 @@ enum NoteThumbnail {
 /// Draws strokes as vector paths (round caps and joins, like the editor's capsules), in a
 /// context whose units are page points; `unit` is points per ink unit.
 enum InkDrawing {
-    /// As on screen: each stroke keeps the darker of itself and what is under it (a light
-    /// colour, such as a highlighter's, never hides the page's text).
+    /// As on screen: a stroke written since build 97 paints its colour over the page (one
+    /// path per stroke, so where it crosses itself it is no darker); older strokes and lines
+    /// from Goodnotes keep the darker of themselves and what is under it (a highlighter's light
+    /// colour never hides the page's text). See `PageStroke.m`.
     static func draw(_ strokes: [PageStroke], unit: CGFloat, in cg: CGContext) {
         cg.saveGState()
-        cg.setBlendMode(.darken)
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
         for stroke in strokes where stroke.p.count >= 2 {
+            cg.setBlendMode(stroke.paints ? .normal : .darken)
             let c = stroke.c.count == 3 ? stroke.c : [0, 0, 0]
             cg.setStrokeColor(CGColor(srgbRed: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1))
             cg.setLineWidth(max(CGFloat(stroke.w) * unit, 0.01))

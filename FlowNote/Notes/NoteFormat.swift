@@ -276,8 +276,18 @@ struct PageStroke: Codable, Equatable {
     /// versions without them read every stroke as solid.
     var s: Int? = nil
     var ph: Float? = nil
+    /// How the stroke is drawn over the page (optional key, not part of the format version):
+    /// 1 (`paintMode`): the colour painted over, whatever is under it (strokes written since
+    /// build 97). Missing: darken, the darker of ink and page in each of red, green and blue —
+    /// every stroke saved before (their look must not change: Goodnotes highlighter and pencil
+    /// lines were turned into their colour on white paper for this) and the Goodnotes import.
+    /// Older app versions ignore the key and draw every stroke darkened, as they always did.
+    var m: Int? = nil
+
+    static let paintMode = 1
 
     var style: LineStyle { s.flatMap(LineStyle.init(rawValue:)) ?? .solid }
+    var paints: Bool { m == Self.paintMode }
 }
 
 /// `pages/<id>-<rev>.json`.

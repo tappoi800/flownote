@@ -176,6 +176,7 @@ enum InkGeometry {
             // A dashed or dotted piece keeps the pattern where it was.
             result.style = stroke.style
             result.phase = stroke.phase + k0
+            result.paints = stroke.paints
             return result
         }
     }
