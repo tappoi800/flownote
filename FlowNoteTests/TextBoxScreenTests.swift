@@ -384,6 +384,18 @@ final class TextBoxScreenTests: XCTestCase {
         editor.addPictureForTesting(TextBoxImageTests.picturePNG())
         editor.lassoActionForTesting(.copy)
         let press = canvas(editor, note, CGPoint(x: 300, y: 500))
+        // Research: where each direction asked for puts it.
+        if ProcessInfo.processInfo.environment["FLOWNOTE_PASTE_PROBE"] != nil {
+            for (name, direction) in [("automatic", UIEditMenuArrowDirection.automatic), ("up", .up), ("down", .down)] {
+                SelectionOverlay.pasteArrowForTesting = direction
+                editor.longPressForTesting(at: press)
+                spin(1.0)
+                print("PASTE MENU probe \(name): pressed \(editor.screenPointForTesting(press)) menu \(String(describing: editor.pasteMenuFrameForTesting()))")
+                editor.hidePasteForTesting()
+                spin(0.6)
+            }
+            SelectionOverlay.pasteArrowForTesting = nil
+        }
         editor.longPressForTesting(at: press)
         spin(1.0)
         XCTAssertTrue(editor.pasteMenuShownForTesting)

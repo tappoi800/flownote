@@ -115,9 +115,13 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     func showPaste(at point: CGPoint) {
         pasteMenuShown = true
         let configuration = UIEditMenuConfiguration(identifier: "paste", sourcePoint: point)
-        configuration.preferredArrowDirection = .down
+        // The arrow points down at the point: the menu above it (below only without room).
+        configuration.preferredArrowDirection = Self.pasteArrowForTesting ?? .down
         editMenu.presentEditMenu(with: configuration)
     }
+
+    /// Tests: the direction asked for (nil: the app's own).
+    static var pasteArrowForTesting: UIEditMenuArrowDirection?
 
     /// Tests: the edit menu's frame on screen in `target`'s coordinates (the system draws it in
     /// views of its own; found by their class names). Logs what it looked at when not found.
@@ -127,9 +131,14 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
         func look(_ v: UIView, depth: Int) {
             let name = String(describing: type(of: v))
             if depth < 4 { names.append(name) }
+            let frame = v.convert(v.bounds, to: target)
             if !v.isHidden, v.alpha > 0.01, name.contains("EditMenu") || name.contains("Callout") || name.contains("ContextMenu") {
-                found = found.union(v.convert(v.bounds, to: target))
-                return
+                print("PASTE MENU view \(name) at \(frame)")
+                // The menu itself, not a container over the whole window.
+                if frame.width < target.bounds.width * 0.6 {
+                    found = found.union(frame)
+                    return
+                }
             }
             for s in v.subviews { look(s, depth: depth + 1) }
         }

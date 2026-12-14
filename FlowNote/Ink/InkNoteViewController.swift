@@ -3446,7 +3446,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = press.location(in: contentView)
-        overlay.showPaste(at: press.location(in: view))
+        // In the overlay's own coordinates: it lies under the bars, not at the top of `view`.
+        overlay.showPaste(at: press.location(in: overlay.view))
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -4170,9 +4171,10 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     func longPressForTesting(at p: CGPoint) {
         guard !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = p
-        overlay.showPaste(at: screenPointForTesting(p))
+        overlay.showPaste(at: view.convert(screenPointForTesting(p), to: overlay.view))
     }
     var pasteMenuShownForTesting: Bool { overlay.pasteMenuShown }
+    func hidePasteForTesting() { overlay.hidePaste() }
     /// The paste menu on screen, in this view's coordinates (nil: not found).
     func pasteMenuFrameForTesting() -> CGRect? { overlay.editMenuFrameForTesting(in: view) }
     /// Turns the held selection by `angle` with its rotate handle.

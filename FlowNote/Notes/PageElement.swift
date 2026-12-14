@@ -288,7 +288,9 @@ enum PageText {
         return max(outer - insets.left - insets.right, 1)
     }
 
-    /// TextKit objects laying out `e`'s text in `width`.
+    /// TextKit objects laying out `e`'s text in `width`. Keep the text storage while the layout
+    /// manager is used: the storage owns the manager, not the other way round (a manager whose
+    /// storage has gone lays out and draws nothing).
     static func layout(_ e: PageElement, width: CGFloat) -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: attributed(e.text ?? []))
         let manager = NSLayoutManager()
@@ -329,13 +331,16 @@ enum PageText {
         let size = boxSize(e)
         // Laid out in the width it shows (alignment inside the box as drawn).
         let width = max(size.width - insets.left - insets.right, 1)
-        let (manager, container, _) = layout(e, width: e.w != nil ? layoutWidth(e) : width)
-        UIGraphicsPushContext(cg)
-        let glyphs = manager.glyphRange(for: container)
-        let origin = CGPoint(x: insets.left, y: insets.top)
-        manager.drawBackground(forGlyphRange: glyphs, at: origin)
-        manager.drawGlyphs(forGlyphRange: glyphs, at: origin)
-        UIGraphicsPopContext()
+        let (manager, container, storage) = layout(e, width: e.w != nil ? layoutWidth(e) : width)
+        // The storage kept until the text is drawn (see `layout`).
+        withExtendedLifetime(storage) {
+            UIGraphicsPushContext(cg)
+            let glyphs = manager.glyphRange(for: container)
+            let origin = CGPoint(x: insets.left, y: insets.top)
+            manager.drawBackground(forGlyphRange: glyphs, at: origin)
+            manager.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            UIGraphicsPopContext()
+        }
     }
 }
 
