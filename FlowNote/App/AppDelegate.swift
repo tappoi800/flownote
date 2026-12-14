@@ -28,5 +28,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didDiscardSceneSessions sceneSessions: Set<UISceneSession>) {
         let store = TabSessionStore(defaults: .standard)
         for session in sceneSessions { store.forget(window: session.persistentIdentifier) }
+        let gone = Set(sceneSessions.map(\.persistentIdentifier))
+        SceneDelegate.windowsUsed.removeAll { gone.contains($0) }
     }
 }

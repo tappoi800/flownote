@@ -110,6 +110,8 @@ enum CIWindows {
     static var folderState = "-"
     /// The remembered tabs read back so far ("-": none to read, "3/5", "done").
     static var restoreState = "-"
+    /// Where a CI window scenario is (`runWindowScenario`): the UI test acts on `minimize-…`.
+    static var step = "-"
     private static var timer: Timer?
 
     static func watch() {
@@ -124,7 +126,7 @@ enum CIWindows {
         let lastRoot = app.connectedScenes.first { $0.session.persistentIdentifier == lastActive }
             .flatMap { ($0 as? UIWindowScene)?.windows.first?.rootViewController as? RootViewController }
         let line = "connected=\(app.connectedScenes.count) sessions=\(app.openSessions.count) received=\(receivedIn) lastActive=\(lastActive)"
-            + " start=\(name(shareStart)) lastActiveStart=\(name(lastRoot?.shareStart)) ciFolder=\(folderState.replacingOccurrences(of: " ", with: "_")) restore=\(restoreState)"
+            + " start=\(name(shareStart)) lastActiveStart=\(name(lastRoot?.shareStart)) ciFolder=\(folderState.replacingOccurrences(of: " ", with: "_")) restore=\(restoreState) step=\(step)"
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ci-windows.txt")
         try? Data(line.utf8).write(to: url, options: .atomic)
         // The UI test reads it here (it cannot read the app's files): a tiny label on each window.

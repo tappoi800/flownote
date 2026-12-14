@@ -8,9 +8,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var themeObserver: NSObjectProtocol?
     private var root: RootViewController?
     private static var ciWindowsMade = 0
+    private static var ciWindowsSized = 0
     /// The windows (their sessions' ids), the one used last first: 「別ウィンドウで開く」 sends a
-    /// tab to the one used last of the others.
-    static private(set) var windowsUsed: [String] = []
+    /// tab to the one used last of the others. Remembered (a window made small may be
+    /// disconnected, and stay so after the app restarts); a window goes when it is closed.
+    private static let windowsUsedKey = "FlowNote.windowsUsed"
+    static var windowsUsed: [String] {
+        get { UserDefaults.standard.stringArray(forKey: windowsUsedKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: windowsUsedKey) }
+    }
 
     func scene(
         _ scene: UIScene,
@@ -35,6 +41,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         NoteLibrary.shared.warmUp()
         self.root = root
         if UserDefaults.standard.bool(forKey: "FlowNoteWindowWatch") { CIWindows.watch() }
+        // CI: windows smaller than the screen (if iPadOS keeps to it), each a little different.
+        if UserDefaults.standard.string(forKey: "FlowNoteCIWindowScenario") != nil {
+            let n = CGFloat(Self.ciWindowsSized % 3)
+            Self.ciWindowsSized += 1
+            windowScene.sizeRestrictions?.maximumSize = CGSize(width: 640 + 60 * n, height: 760 + 60 * n)
+        }
         if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.openSessions.count < 2 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
@@ -74,13 +86,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         CIWindows.lastActive = scene.session.persistentIdentifier
-        Self.windowsUsed.removeAll { $0 == scene.session.persistentIdentifier }
-        Self.windowsUsed.insert(scene.session.persistentIdentifier, at: 0)
+        let open = Set(UIApplication.shared.openSessions.map(\.persistentIdentifier))
+        Self.windowsUsed = [scene.session.persistentIdentifier] + Self.windowsUsed.filter { $0 != scene.session.persistentIdentifier && open.contains($0) }
         Self.takeSharedFiles(in: scene)
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
-        Self.windowsUsed.removeAll { $0 == scene.session.persistentIdentifier }
         // A window closed: it no longer asks for shared files (the one used next will).
         scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(format: "FALSEPREDICATE")
     }

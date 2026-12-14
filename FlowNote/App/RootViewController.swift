@@ -236,9 +236,9 @@ final class RootViewController: UIViewController {
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runFadeTiming() }
         }
-        // CI: a tab sent to another window (`runWindowMove`).
-        if UserDefaults.standard.bool(forKey: "FlowNoteCIWindowMove") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runWindowMove() }
+        // CI: a tab sent to another window with other windows there (`runWindowScenario`).
+        if let scenario = UserDefaults.standard.string(forKey: "FlowNoteCIWindowScenario") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runWindowScenario(scenario) }
         }
         // CI: a note → the home screen, for a screen recording (`runFadeRecord`).
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeRecord") {
@@ -261,8 +261,8 @@ final class RootViewController: UIViewController {
     /// Opens a note in a new tab (or selects the tab already showing it, unless `newTab`). The
     /// note is read in the background; `opened` runs once its tab is shown. The note is there
     /// at once (no fade), from the home screen too.
-    func openNote(at url: URL, newTab: Bool = false, opened: (() -> Void)? = nil) {
-        if selected == nil { openPressedAt = CACurrentMediaTime() }
+    func openNote(at url: URL, newTab: Bool = false, fades: Bool = true, opened: (() -> Void)? = nil) {
+        if selected == nil, fades { openPressedAt = CACurrentMediaTime() }
         showLoading(true)
         NoteLibrary.shared.open(url) { [weak self] result in
             guard let self else { return }
@@ -1211,44 +1211,78 @@ extension RootViewController {
         }
     }
 
-    /// 「別ウィンドウで開く」: the note in a tab of the other window used last (its tab there shown
-    /// if it has one), else in a new window. `copy`: the tab stays here too (both windows write in
-    /// the same note and see each other's ink); else it is closed here once it is shown there
-    /// (then the next tab here, else the one before, else the home screen).
+    /// 「別ウィンドウで開く」. With this window the only one: a new window with the note (iPadOS
+    /// asked for one, as before). With any other (in front, behind, or made small): nothing is
+    /// asked of iPadOS (asking to show a window that is there made it the only one on screen,
+    /// the others made small); the note is handed to that window here, in the app, as a tab
+    /// (its tab shown if it has one): the one used last of those on screen, else of those made
+    /// small. A window made small and no longer connected gets the tab in its remembered tabs
+    /// (shown when it comes back). No window moves, changes size or comes to the front.
+    /// `copy`: the tab stays here too (both windows write in the same note and see each other's
+    /// ink); else it is closed here once it is shown there (then the next tab here, else the one
+    /// before, else the home screen).
     func openInOtherWindow(_ note: NoteDocument, copy: Bool) {
-        let mine = view.window?.windowScene
-        let others = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter {
-            $0 !== mine && $0.activationState != .unattached && $0.windows.contains { $0.rootViewController is RootViewController }
-        }
-        let used = SceneDelegate.windowsUsed
-        let target = others.min { (used.firstIndex(of: $0.session.persistentIdentifier) ?? .max) < (used.firstIndex(of: $1.session.persistentIdentifier) ?? .max) }
-        if !copy { closeWhenShownElsewhere(note) }
-        let options = Self.windowOptions(from: mine)
-        if let target, let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
-            root.openNote(at: note.url) { [weak root] in
-                guard let root else { return }
-                NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil,
-                                                userInfo: ["noteID": note.id, "window": root.sessionID])
-            }
-            UIApplication.shared.requestSceneSessionActivation(target.session, userActivity: nil, options: options)
-        } else {
+        let mine = view.window?.windowScene?.session
+        let others = UIApplication.shared.openSessions.filter { $0 !== mine }
+        guard let target = Self.windowToAddTo(others) else {
+            if !copy { closeWhenShownElsewhere(note) }
             let activity = NSUserActivity(activityType: Self.openNoteActivity)
             activity.userInfo = ["noteID": note.id.uuidString]
-            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: view.window?.windowScene))
+            return
+        }
+        if !copy { closeWhenShownElsewhere(note) }
+        let window = target.persistentIdentifier
+        let said = { NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil, userInfo: ["noteID": note.id, "window": window]) }
+        if let root = (target.scene as? UIWindowScene)?.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
+            root.openNote(at: note.url, fades: false, opened: said)
+        } else {
+            Self.addTab(note.id, toRememberedWindow: window)
+            DispatchQueue.main.async(execute: said)
         }
     }
 
-    /// How a window is asked for (made, or brought to the front): no placement (the system
-    /// picks one). CI `-FlowNoteCIWindowPlacement standard` asks for a standard window
-    /// (`UIWindowSceneStandardPlacement`) to compare: in Windowed Apps on the simulator both
-    /// made the new window cover the screen and sent the other to the background, so the cause
-    /// of windows moving is still open and nothing is changed here.
+    /// Of the other windows, the one a tab is handed to: of those on screen (connected, in front
+    /// or behind), the one used last; with none on screen, the one used last of the rest.
+    static func windowToAddTo(_ others: Set<UISceneSession>) -> UISceneSession? {
+        let used = SceneDelegate.windowsUsed
+        func rank(_ s: UISceneSession) -> Int { used.firstIndex(of: s.persistentIdentifier) ?? .max }
+        func onScreen(_ s: UISceneSession) -> Bool {
+            guard let state = s.scene?.activationState else { return false }
+            return state == .foregroundActive || state == .foregroundInactive
+        }
+        let shown = others.filter(onScreen)
+        return (shown.isEmpty ? others : shown).min { rank($0) < rank($1) }
+    }
+
+    /// A note added to a window's remembered tabs (a window not connected now, e.g. made small):
+    /// its tab of the note if it has one, else a new one at the end; that tab open when the
+    /// window comes back. The same record as the window keeps itself.
+    static func addTab(_ id: UUID, toRememberedWindow window: String) {
+        let store = TabSessionStore(defaults: .standard)
+        var session = store.load(window: window, firstWindow: false).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+            ?? Session(tabs: [], selected: nil)
+        if let index = session.tabs.firstIndex(where: { $0.noteID == id }) {
+            session.selected = index
+        } else {
+            session.tabs.append(Tab(noteID: id, state: nil))
+            session.selected = session.tabs.count - 1
+        }
+        if let data = try? JSONEncoder().encode(session) { store.save(data, window: window) }
+    }
+
+    /// CI: a window's remembered tabs (titles) and the open one.
+    static func ciRememberedTabs(_ window: String) -> (titles: [String], selected: Int?) {
+        guard let data = TabSessionStore(defaults: .standard).load(window: window, firstWindow: false),
+              let session = try? JSONDecoder().decode(Session.self, from: data) else { return ([], nil) }
+        let titles = session.tabs.map { NoteLibrary.shared.url(of: $0.noteID)?.deletingPathExtension().lastPathComponent ?? "?" }
+        return (titles, session.selected)
+    }
+
+    /// How a new window is asked for: from this window, placed by the system.
     static func windowOptions(from scene: UIWindowScene?) -> UIScene.ActivationRequestOptions {
         let options = UIWindowScene.ActivationRequestOptions()
         options.requestingScene = scene
-        if UserDefaults.standard.string(forKey: "FlowNoteCIWindowPlacement") == "standard" {
-            options.placement = UIWindowSceneStandardPlacement()
-        }
         return options
     }
 
@@ -1344,6 +1378,10 @@ extension RootViewController {
 
     /// CI: a tab shown.
     func ciSelect(_ index: Int) { select(index) }
+    func ciCloseAllTabs() {
+        while !tabs.isEmpty { closeTab(tabs.count - 1) }
+        select(nil)
+    }
     /// CI: the note in the open tab.
     var ciOpenNote: NoteDocument? { selected.map { tabNotes[$0] } }
 }
