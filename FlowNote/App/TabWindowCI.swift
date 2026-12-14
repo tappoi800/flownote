@@ -5,16 +5,20 @@ import UIKit
 extension RootViewController {
     private static var scenarioStarted = false
 
-    /// CI (`-FlowNoteCIWindowScenario back|small|three`, run by WindowScenarioUITests, which
-    /// makes a window small with ⌘M when the label says `step=minimize…`): windows made, then
-    /// 「別ウィンドウで開く」 for the note 窓テスト, the windows before and after written to
-    /// window-scenario-<name>.json (each window: on screen or not, place, size, tabs).
-    /// - back: W1 (窓テスト2) behind W2 (窓テスト, the one sent; copy on) → W1.
-    /// - small: W1 (窓テスト; copy off), W2 made small → W2 (its remembered tabs, if disconnected).
-    /// - three: W1 (窓テスト2) behind, W2 (窓テスト; copy on), W3 made last and made small → W1.
+    /// CI (`-FlowNoteCIWindowScenario <name>`, run by WindowScenarioUITests, which makes a window
+    /// small with ⌘M when the label says `step=minimize…`): windows made, then 「別ウィンドウで開く」
+    /// for the note 窓テスト, the windows before and after written to window-scenario-<name>.json
+    /// (each window: on screen or not, place, size, key or not, tabs).
+    /// - one: W1 (窓テスト), a window W2 made and closed before → a new window.
+    /// - small: W1 (窓テスト), W2 made small → a new window; W2 as it was.
+    /// - back: W1 (窓テスト2) behind W2 (窓テスト, the one sent) → W1.
+    /// - three: W1 (窓テスト2) behind, W2 (窓テスト), W3 made last and made small → W1.
+    /// - front-<way>: as three, W1 then brought to the front that way (`ciBringForward`).
+    /// Copy is on in all.
     func runWindowScenario(_ name: String) {
         guard !Self.scenarioStarted else { return }
         Self.scenarioStarted = true
+        if name.hasPrefix("front-") { Self.ciFrontWay = String(name.dropFirst(6)) }
         CIWindows.watch()
         CIWindows.step = "setup"
         let app = UIApplication.shared
@@ -58,6 +62,18 @@ extension RootViewController {
                 }
                 Self.ciResize(mine, "W1") {
                     switch name {
+                    case "one":
+                        self.openNote(at: sent, fades: false) {
+                            made(otherID, "窓テスト2", "W2") { w2 in
+                                // Closed as the window's close does it (iPadOS may keep its session).
+                                CIWindows.step = "close-W2"
+                                UIApplication.shared.requestSceneSessionDestruction(w2, options: nil)
+                                Self.ciWait(15, until: { w2.scene == nil }) { ok in
+                                    Self.ciSetup.append(ok ? "W2: closed" : "W2: still connected")
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { finish(mine, true, "new") }
+                                }
+                            }
+                        }
                     case "back":
                         self.openNote(at: other, fades: false) {
                             made(sentID, "窓テスト", "W2") { w2 in finish(w2, true, "W1") }
@@ -65,10 +81,10 @@ extension RootViewController {
                     case "small":
                         self.openNote(at: sent, fades: false) {
                             made(otherID, "窓テスト2", "W2") { w2 in
-                                Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, false, "W2") }
+                                Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, true, "new") }
                             }
                         }
-                    case "three":
+                    case "three", _ where name.hasPrefix("front-"):
                         self.openNote(at: other, fades: false) {
                             made(sentID, "窓テスト", "W2") { w2 in
                                 made(otherID, "窓テスト2", "W3") { w3 in
@@ -87,6 +103,33 @@ extension RootViewController {
 
     /// What making the windows smaller came to (in the report).
     private static var ciSetup: [String] = []
+    /// front-<way>: how the window a tab was handed to is brought forward, and what came of it.
+    static var ciFrontWay: String?
+    static var ciFrontResult = "-"
+
+    /// One way of bringing an existing window to the front (CI tries each; none is used by the
+    /// app until one leaves every other window as it was):
+    /// - plain: `requestSceneSessionActivation(session, nil, nil)`
+    /// - requesting: with options naming the window asking (`requestingScene`)
+    /// - standard: those options with `UIWindowSceneStandardPlacement`
+    static func ciBringForward(_ target: UIWindowScene, from mine: UIWindowScene?, way: String) {
+        var options: UIWindowScene.ActivationRequestOptions?
+        switch way {
+        case "plain": options = nil
+        case "requesting", "standard":
+            let made = UIWindowScene.ActivationRequestOptions()
+            made.requestingScene = mine
+            if way == "standard" { made.placement = UIWindowSceneStandardPlacement() }
+            options = made
+        default:
+            ciFrontResult = "no such way"
+            return
+        }
+        ciFrontResult = "asked"
+        UIApplication.shared.requestSceneSessionActivation(target.session, userActivity: nil, options: options) { error in
+            ciFrontResult = "error: \(error.localizedDescription)"
+        }
+    }
 
     private static func ciCoversScreen(_ session: UISceneSession) -> Bool {
         guard let scene = session.scene as? UIWindowScene else { return false }
@@ -127,11 +170,20 @@ extension RootViewController {
             }
             CIWindows.step = "before"
             let before = Self.ciWindows(names)
+            // What build 94 did here: any other session (connected or not) took the tab, the
+            // one on screen used last first, else the one used last of all.
+            let others = UIApplication.shared.openSessions.filter { $0 !== source }
+            let used = SceneDelegate.windowsUsed
+            func rank(_ s: UISceneSession) -> Int { used.firstIndex(of: s.persistentIdentifier) ?? .max }
+            let shown = others.filter { $0.scene?.activationState == .foregroundActive || $0.scene?.activationState == .foregroundInactive }
+            let old = (shown.isEmpty ? others : shown).min { rank($0) < rank($1) }
+            let build94 = old.map { names[$0.persistentIdentifier] ?? String($0.persistentIdentifier.prefix(8)) + ($0.scene == nil ? " (not connected)" : " (connected)") } ?? "new window"
             root.openInOtherWindow(note, copy: copy)
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 guard let self else { return }
                 let report: [String: Any] = ["scenario": name, "source": names[source.persistentIdentifier] ?? "?", "copy": copy,
-                                             "expected": expected, "minimized": minimized,
+                                             "expected": expected, "minimized": minimized, "build94": build94,
+                                             "front": Self.ciFrontWay ?? "-", "frontResult": Self.ciFrontResult,
                                              "before": before, "after": Self.ciWindows(names), "setup": Self.ciSetup]
                 CIWindows.result = (try? JSONSerialization.data(withJSONObject: report)).map { String(decoding: $0, as: UTF8.self) } ?? ""
                 if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]) {
@@ -207,6 +259,7 @@ extension RootViewController {
                 row["wholeScreen"] = f.insetBy(dx: -1, dy: -1).contains(screen)
                 row["tabs"] = tabs.titles
                 row["open"] = tabs.selected ?? -1
+                row["key"] = scene.windows.contains { $0.isKeyWindow }
             } else {
                 let tabs = ciRememberedTabs(session.persistentIdentifier)
                 row["connected"] = false

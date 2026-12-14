@@ -1211,64 +1211,48 @@ extension RootViewController {
         }
     }
 
-    /// 「別ウィンドウで開く」. With this window the only one: a new window with the note (iPadOS
-    /// asked for one, as before). With any other (in front, behind, or made small): nothing is
-    /// asked of iPadOS (asking to show a window that is there made it the only one on screen,
-    /// the others made small); the note is handed to that window here, in the app, as a tab
-    /// (its tab shown if it has one): the one used last of those on screen, else of those made
-    /// small. A window made small and no longer connected gets the tab in its remembered tabs
-    /// (shown when it comes back). No window moves, changes size or comes to the front.
+    /// 「別ウィンドウで開く」. With another window on screen (connected, in front or behind):
+    /// nothing is asked of iPadOS (asking to show a window that is there made it the only one
+    /// on screen, the others made small); the note is handed to the one used last here, in the
+    /// app, as a tab (its tab shown if it has one). With none on screen (no other window, only
+    /// ones made small, or only sessions iPadOS keeps of windows closed before): a new window
+    /// with the note, as iPadOS makes it; the others are left as they are.
     /// `copy`: the tab stays here too (both windows write in the same note and see each other's
     /// ink); else it is closed here once it is shown there (then the next tab here, else the one
     /// before, else the home screen).
     func openInOtherWindow(_ note: NoteDocument, copy: Bool) {
-        let mine = view.window?.windowScene?.session
-        let others = UIApplication.shared.openSessions.filter { $0 !== mine }
-        guard let target = Self.windowToAddTo(others) else {
-            if !copy { closeWhenShownElsewhere(note) }
+        let mine = view.window?.windowScene
+        if !copy { closeWhenShownElsewhere(note) }
+        guard let target = Self.windowToAddTo(except: mine),
+              let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first else {
             let activity = NSUserActivity(activityType: Self.openNoteActivity)
             activity.userInfo = ["noteID": note.id.uuidString]
-            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: view.window?.windowScene))
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: mine))
             return
         }
-        if !copy { closeWhenShownElsewhere(note) }
-        let window = target.persistentIdentifier
-        let said = { NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil, userInfo: ["noteID": note.id, "window": window]) }
-        if let root = (target.scene as? UIWindowScene)?.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
-            root.openNote(at: note.url, fades: false, opened: said)
-        } else {
-            Self.addTab(note.id, toRememberedWindow: window)
-            DispatchQueue.main.async(execute: said)
+        root.openNote(at: note.url, fades: false) { [weak root] in
+            guard let root else { return }
+            NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil, userInfo: ["noteID": note.id, "window": root.sessionID])
         }
+        Self.bringForward(target, from: mine)
     }
 
-    /// Of the other windows, the one a tab is handed to: of those on screen (connected, in front
-    /// or behind), the one used last; with none on screen, the one used last of the rest.
-    static func windowToAddTo(_ others: Set<UISceneSession>) -> UISceneSession? {
+    /// Of the other windows on screen (connected, in front or behind: not made small), the one
+    /// used last.
+    static func windowToAddTo(except mine: UIWindowScene?) -> UIWindowScene? {
         let used = SceneDelegate.windowsUsed
-        func rank(_ s: UISceneSession) -> Int { used.firstIndex(of: s.persistentIdentifier) ?? .max }
-        func onScreen(_ s: UISceneSession) -> Bool {
-            guard let state = s.scene?.activationState else { return false }
-            return state == .foregroundActive || state == .foregroundInactive
-        }
-        let shown = others.filter(onScreen)
-        return (shown.isEmpty ? others : shown).min { rank($0) < rank($1) }
+        func rank(_ s: UIWindowScene) -> Int { used.firstIndex(of: s.session.persistentIdentifier) ?? .max }
+        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter {
+            $0 !== mine && ($0.activationState == .foregroundActive || $0.activationState == .foregroundInactive)
+                && $0.windows.contains { $0.rootViewController is RootViewController }
+        }.min { rank($0) < rank($1) }
     }
 
-    /// A note added to a window's remembered tabs (a window not connected now, e.g. made small):
-    /// its tab of the note if it has one, else a new one at the end; that tab open when the
-    /// window comes back. The same record as the window keeps itself.
-    static func addTab(_ id: UUID, toRememberedWindow window: String) {
-        let store = TabSessionStore(defaults: .standard)
-        var session = store.load(window: window, firstWindow: false).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
-            ?? Session(tabs: [], selected: nil)
-        if let index = session.tabs.firstIndex(where: { $0.noteID == id }) {
-            session.selected = index
-        } else {
-            session.tabs.append(Tab(noteID: id, state: nil))
-            session.selected = session.tabs.count - 1
-        }
-        if let data = try? JSONEncoder().encode(session) { store.save(data, window: window) }
+    /// The window a tab was handed to, brought to the front: not done (no way known yet leaves
+    /// the other windows as they are). CI scenarios front-<way> try each (`ciBringForward`).
+    static func bringForward(_ target: UIWindowScene, from mine: UIWindowScene?) {
+        guard let way = ciFrontWay else { return }
+        ciBringForward(target, from: mine, way: way)
     }
 
     /// CI: a window's remembered tabs (titles) and the open one.
