@@ -1087,7 +1087,7 @@ jobs:
           # (three). FlowNote makes the windows and sends the tab; the UI test makes a window small
           # (⌘M) when asked; "reset" closes the windows made (one window for what runs next). Each window before and after: window-scenario-<name>.json.
           rm -f "$DATA"/Documents/window-scenario-*.json
-          WINDOW_SCENARIOS="one small back three front-plain front-requesting front-standard reset"
+          WINDOW_SCENARIOS="one small back three 93-one 93-small 93-back 93-three reset"
           TEST_RUNNER_FLOWNOTE_WINDOW_SCENARIOS="$WINDOW_SCENARIOS" xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
             -only-testing:FlowNoteUITests/WindowScenarioUITests -resultBundlePath build/window-scenarios.xcresult > /tmp/window-scenarios.log 2>&1 \
@@ -1150,9 +1150,25 @@ jobs:
                   others = [c for c in changed if c != w["expected"]]
                   print(f"WINDOW FRONT {w['front']}: {w['expected']} key {before[w['expected']].get('key')} -> {target and target.get('key')}, other windows changed: {others or 'none'} ({w['frontResult']})")
                   fronts.append((w["front"], bool(target and target.get("key")) and not others))
-              elif changed:
+              elif changed and not (n.startswith("93-") or n == "small" or (n == "one" and w["expected"] == "new")):
+                  # Build 93's way and its made-small case ask iPadOS to show a window: recorded, compared below.
                   print(f"::error::{n}: {', '.join(changed)} changed (on screen, state, place or size)")
-          print("WINDOW FRONT works:", [way for way, ok in fronts if ok] or "none")
+          # The made-small case now is build 93's: the same windows, states, places, sizes and tabs after.
+          def outcome(n):
+              f = f"shots/window-scenario-{n}.json"
+              if not os.path.exists(f): return None
+              w = json.load(open(f))
+              if "failed" in w: return None
+              after = w["after"]
+              named = sorted((x["name"], x["connected"], x["state"], x.get("frame"), tuple(x["tabs"]), x["open"]) for x in after if x["name"].startswith("W"))
+              new = sorted((x["connected"], x["state"], x.get("frame"), tuple(x["tabs"]), x["open"]) for x in after
+                           if not x["name"].startswith("W") and x["name"] not in {y["name"] for y in w["before"]})
+              return named, new
+          for n in ["one", "small", "back", "three"]:
+              now, old = outcome(n), outcome("93-" + n)
+              print(f"WINDOW AS 93 {n}: now {now}")
+              print(f"WINDOW AS 93 {n}: 93  {old}")
+              if n == "small" and now != old: print("::error::small: not the same as build 93")
           for mode in ["small", "large"]:
               f = f"shots/share-timing-{mode}.json"
               if not os.path.exists(f): continue

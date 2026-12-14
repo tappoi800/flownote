@@ -1214,27 +1214,49 @@ extension RootViewController {
     /// 「別ウィンドウで開く」. With another window on screen (connected, in front or behind):
     /// nothing is asked of iPadOS (asking to show a window that is there made it the only one
     /// on screen, the others made small); the note is handed to the one used last here, in the
-    /// app, as a tab (its tab shown if it has one). With none on screen (no other window, only
-    /// ones made small, or only sessions iPadOS keeps of windows closed before): a new window
-    /// with the note, as iPadOS makes it; the others are left as they are.
+    /// app, as a tab (its tab shown if it has one). With none on screen (no other window, or
+    /// only ones made small): as build 93 did it (`openInOtherWindowAsBuild93`).
     /// `copy`: the tab stays here too (both windows write in the same note and see each other's
     /// ink); else it is closed here once it is shown there (then the next tab here, else the one
     /// before, else the home screen).
     func openInOtherWindow(_ note: NoteDocument, copy: Bool) {
         let mine = view.window?.windowScene
-        if !copy { closeWhenShownElsewhere(note) }
-        guard let target = Self.windowToAddTo(except: mine),
+        guard !Self.ciBuild93, let target = Self.windowToAddTo(except: mine),
               let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first else {
-            let activity = NSUserActivity(activityType: Self.openNoteActivity)
-            activity.userInfo = ["noteID": note.id.uuidString]
-            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: Self.windowOptions(from: mine))
-            return
+            return openInOtherWindowAsBuild93(note, copy: copy)
         }
+        if !copy { closeWhenShownElsewhere(note) }
         root.openNote(at: note.url, fades: false) { [weak root] in
             guard let root else { return }
             NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil, userInfo: ["noteID": note.id, "window": root.sessionID])
         }
         Self.bringForward(target, from: mine)
+    }
+
+    /// Build 93's 「別ウィンドウで開く」, as it was: of the other windows connected (in front, behind,
+    /// or made small while still connected), the one used last gets the note in a tab and is
+    /// asked of iPadOS to be shown; with none, iPadOS is asked for a new window with the note.
+    private func openInOtherWindowAsBuild93(_ note: NoteDocument, copy: Bool) {
+        let mine = view.window?.windowScene
+        let others = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter {
+            $0 !== mine && $0.activationState != .unattached && $0.windows.contains { $0.rootViewController is RootViewController }
+        }
+        let used = SceneDelegate.windowsUsed
+        let target = others.min { (used.firstIndex(of: $0.session.persistentIdentifier) ?? .max) < (used.firstIndex(of: $1.session.persistentIdentifier) ?? .max) }
+        if !copy { closeWhenShownElsewhere(note) }
+        let options = Self.windowOptions(from: mine)
+        if let target, let root = target.windows.compactMap({ $0.rootViewController as? RootViewController }).first {
+            root.openNote(at: note.url) { [weak root] in
+                guard let root else { return }
+                NotificationCenter.default.post(name: Self.noteOpenedInWindow, object: nil,
+                                                userInfo: ["noteID": note.id, "window": root.sessionID])
+            }
+            UIApplication.shared.requestSceneSessionActivation(target.session, userActivity: nil, options: options)
+        } else {
+            let activity = NSUserActivity(activityType: Self.openNoteActivity)
+            activity.userInfo = ["noteID": note.id.uuidString]
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
+        }
     }
 
     /// Of the other windows on screen (connected, in front or behind: not made small), the one
