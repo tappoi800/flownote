@@ -30,52 +30,78 @@ extension RootViewController {
             let sent = library.entries.first { $0.title == "窓テスト" }?.url ?? (try? library.createBlank(title: "窓テスト", pages: 2, in: ""))
             let other = library.entries.first { $0.title == "窓テスト2" }?.url ?? (try? library.createBlank(title: "窓テスト2", pages: 1, in: ""))
             guard let self, let sent, let other, let sentID = library.id(of: sent), let otherID = library.id(of: other) else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            // Once the remembered tabs are back (closing and opening tabs meanwhile is undone by them).
+            Self.ciWait(60, until: { !self.ciRestoring }) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 self.ciCloseAllTabs()
+                Self.ciSetup = []
                 var names = [mine.persistentIdentifier: "W1"]
                 var minimized = "-"
                 let finish = { (source: UISceneSession, copy: Bool, expected: String) in
                     self.ciSendAndRecord(name, source: source, copy: copy, expected: expected, names: names, minimized: minimized)
                 }
-                switch name {
-                case "back":
-                    self.openNote(at: other, fades: false) {
-                        Self.ciNewWindow(opening: sentID, title: "窓テスト") { w2 in
-                            guard let w2 else { return self.ciFail(name, "W2 was not made") }
-                            names[w2.persistentIdentifier] = "W2"
-                            finish(w2, true, "W1")
-                        }
+                // Each window made smaller than the screen (by the UI test, as a person does) once it is there.
+                let made = { (id: UUID, title: String, window: String, then: @escaping (UISceneSession) -> Void) in
+                    Self.ciNewWindow(opening: id, title: title) { session in
+                        guard let session else { return self.ciFail(name, "\(window) was not made") }
+                        names[session.persistentIdentifier] = window
+                        Self.ciResize(session, window) { then(session) }
                     }
-                case "small":
-                    self.openNote(at: sent, fades: false) {
-                        Self.ciNewWindow(opening: otherID, title: "窓テスト2") { w2 in
-                            guard let w2 else { return self.ciFail(name, "W2 was not made") }
-                            names[w2.persistentIdentifier] = "W2"
-                            Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, false, "W2") }
+                }
+                Self.ciResize(mine, "W1") {
+                    switch name {
+                    case "back":
+                        self.openNote(at: other, fades: false) {
+                            made(sentID, "窓テスト", "W2") { w2 in finish(w2, true, "W1") }
                         }
-                    }
-                case "three":
-                    self.openNote(at: other, fades: false) {
-                        Self.ciNewWindow(opening: sentID, title: "窓テスト") { w2 in
-                            guard let w2 else { return self.ciFail(name, "W2 was not made") }
-                            names[w2.persistentIdentifier] = "W2"
-                            Self.ciNewWindow(opening: otherID, title: "窓テスト2") { w3 in
-                                guard let w3 else { return self.ciFail(name, "W3 was not made") }
-                                names[w3.persistentIdentifier] = "W3"
-                                Self.ciMinimize(w3, "W3") { minimized = $0; finish(w2, true, "W1") }
+                    case "small":
+                        self.openNote(at: sent, fades: false) {
+                            made(otherID, "窓テスト2", "W2") { w2 in
+                                Self.ciMinimize(w2, "W2") { minimized = $0; finish(mine, false, "W2") }
                             }
                         }
+                    case "three":
+                        self.openNote(at: other, fades: false) {
+                            made(sentID, "窓テスト", "W2") { w2 in
+                                made(otherID, "窓テスト2", "W3") { w3 in
+                                    Self.ciMinimize(w3, "W3") { minimized = $0; finish(w2, true, "W1") }
+                                }
+                            }
+                        }
+                    default:
+                        self.ciFail(name, "no such scenario")
                     }
-                default:
-                    self.ciFail(name, "no such scenario")
                 }
-            }
+            } }
+        }
+    }
+
+    /// What making the windows smaller came to (in the report).
+    private static var ciSetup: [String] = []
+
+    private static func ciCoversScreen(_ session: UISceneSession) -> Bool {
+        guard let scene = session.scene as? UIWindowScene else { return false }
+        let space = scene.coordinateSpace
+        return space.convert(space.bounds, to: scene.screen.coordinateSpace).insetBy(dx: -1, dy: -1).contains(scene.screen.bounds)
+    }
+
+    /// A window covering the screen: the UI test asked (`step=resize-W…`) to drag its corner in.
+    private static func ciResize(_ session: UISceneSession, _ name: String, then: @escaping () -> Void) {
+        guard ciCoversScreen(session) else {
+            ciSetup.append("\(name): smaller than the screen when made")
+            return then()
+        }
+        CIWindows.step = "resize-\(name)"
+        ciWait(25, until: { !ciCoversScreen(session) }) { ok in
+            ciSetup.append(ok ? "\(name): made smaller" : "\(name): still the whole screen")
+            CIWindows.step = "resized-\(name)"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: then)
         }
     }
 
     private func ciFail(_ name: String, _ why: String) {
         CIWindows.step = "done"
         let report: [String: Any] = ["scenario": name, "failed": why]
+        CIWindows.result = (try? JSONSerialization.data(withJSONObject: report)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]) {
             try? data.write(to: ciDocuments.appendingPathComponent("window-scenario-\(name).json"))
         }
@@ -96,7 +122,8 @@ extension RootViewController {
                 guard let self else { return }
                 let report: [String: Any] = ["scenario": name, "source": names[source.persistentIdentifier] ?? "?", "copy": copy,
                                              "expected": expected, "minimized": minimized,
-                                             "before": before, "after": Self.ciWindows(names)]
+                                             "before": before, "after": Self.ciWindows(names), "setup": Self.ciSetup]
+                CIWindows.result = (try? JSONSerialization.data(withJSONObject: report)).map { String(decoding: $0, as: UTF8.self) } ?? ""
                 if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]) {
                     try? data.write(to: self.ciDocuments.appendingPathComponent("window-scenario-\(name).json"))
                 }

@@ -38,14 +38,23 @@ final class WindowScenarioUITests: XCTestCase {
             var seen = ""
             var asked = Date.distantFuture
             var tried = 0
-            let end = Date().addingTimeInterval(150)
+            let end = Date().addingTimeInterval(240)
             while Date() < end {
                 let now = step()
                 if now != seen {
                     print("WINDOW SCENARIO \(name): step \(now)")
                     shot("\(name)-\(now)")
                     seen = now
-                    if now.hasPrefix("minimize") {
+                    if now.hasPrefix("resize-") {
+                        // The window in front covers the screen: its bottom-right corner dragged in.
+                        let size = XCUIScreen.main.screenshot().image.size
+                        let to: (CGFloat, CGFloat) = now.hasSuffix("W1") ? (0.8, 0.85) : now.hasSuffix("W2") ? (0.62, 0.68) : (0.5, 0.55)
+                        let origin = springboard.coordinate(withNormalizedOffset: .zero)
+                        let corner = origin.withOffset(CGVector(dx: size.width - 4, dy: size.height - 4))
+                        corner.press(forDuration: 0.4, thenDragTo: origin.withOffset(CGVector(dx: size.width * to.0, dy: size.height * to.1)))
+                        print("WINDOW SCENARIO \(name): dragged the corner of \(now.dropFirst(7)) in, screen \(size)")
+                    }
+                    if now.hasPrefix("minimize-") {
                         asked = Date()
                         app.typeKey("m", modifierFlags: .command)
                         print("WINDOW SCENARIO \(name): sent ⌘M")
@@ -53,7 +62,7 @@ final class WindowScenarioUITests: XCTestCase {
                 }
                 if now == "done" { break }
                 // ⌘M did nothing: the window's own Minimize button (shown once its controls are tapped).
-                if seen.hasPrefix("minimize"), Date().timeIntervalSince(asked) > 6, tried < 2 {
+                if seen.hasPrefix("minimize-"), Date().timeIntervalSince(asked) > 6, tried < 2 {
                     tried += 1
                     asked = Date()
                     if let button = minimizeButtons().first {
@@ -68,6 +77,8 @@ final class WindowScenarioUITests: XCTestCase {
                 usleep(500_000)
             }
             shot("\(name)-end")
+            let result = app.staticTexts["ci-window-result"].firstMatch
+            if result.exists { print("WINDOW RESULT \(name) \(result.label)") }
             print("WINDOW SCENARIO \(name): ended at step \(step())")
         }
         app.terminate()

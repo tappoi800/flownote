@@ -1094,8 +1094,13 @@ jobs:
           grep -E "WINDOW SCENARIO|error:|Test Case .*(passed|failed|skipped)" /tmp/window-scenarios.log | cut -c1-900
           mkdir -p shots/window-scenarios
           xcrun xcresulttool export attachments --path build/window-scenarios.xcresult --output-path shots/window-scenarios >/dev/null 2>&1 || true
+          # The app may have been installed again for the UI test: its files looked up again; else
+          # the report the UI test printed from the app's label.
+          DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
           for n in back small three; do
-            cp "$DATA/Documents/window-scenario-$n.json" "shots/window-scenario-$n.json" || echo "::error::no window scenario result ($n)"
+            cp "$DATA/Documents/window-scenario-$n.json" "shots/window-scenario-$n.json" 2>/dev/null \
+              || sed -n "s/.*WINDOW RESULT $n //p" /tmp/window-scenarios.log | head -1 | grep . > "shots/window-scenario-$n.json" \
+              || { rm -f "shots/window-scenario-$n.json"; echo "::error::no window scenario result ($n)"; }
           done
           set_window_mode "Full Screen Apps" fullscreen
           fi

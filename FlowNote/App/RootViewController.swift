@@ -1378,6 +1378,7 @@ extension RootViewController {
 
     /// CI: a tab shown.
     func ciSelect(_ index: Int) { select(index) }
+    var ciRestoring: Bool { restoringSession }
     func ciCloseAllTabs() {
         while !tabs.isEmpty { closeTab(tabs.count - 1) }
         select(nil)

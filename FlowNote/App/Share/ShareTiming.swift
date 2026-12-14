@@ -112,6 +112,8 @@ enum CIWindows {
     static var restoreState = "-"
     /// Where a CI window scenario is (`runWindowScenario`): the UI test acts on `minimize-…`.
     static var step = "-"
+    /// A CI window scenario's report (JSON), on a label of its own for the UI test to print.
+    static var result = ""
     private static var timer: Timer?
 
     static func watch() {
@@ -143,6 +145,18 @@ enum CIWindows {
                 }()
                 label.accessibilityLabel = line
                 window.bringSubviewToFront(label)
+                if !result.isEmpty {
+                    let report = (window.viewWithTag(Self.labelTag + 1) as? UILabel) ?? {
+                        let made = UILabel(frame: CGRect(x: 2, y: 0, width: 2, height: 2))
+                        made.tag = Self.labelTag + 1
+                        made.alpha = 0.05
+                        made.isAccessibilityElement = true
+                        made.accessibilityIdentifier = "ci-window-result"
+                        window.addSubview(made)
+                        return made
+                    }()
+                    report.accessibilityLabel = result
+                }
             }
         }
     }
