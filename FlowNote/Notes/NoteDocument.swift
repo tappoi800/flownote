@@ -126,7 +126,7 @@ final class NoteDocument: NSObject {
         var needsUpgrade = false
         if let data = try? NoteFileStore.read(url.appendingPathComponent(NoteFormat.tocFile), policy: policy),
            let header = try? JSONDecoder().decode(VersionHeader.self, from: data) {
-            needsUpgrade = header.formatVersion < NoteFormat.currentVersion
+            needsUpgrade = header.formatVersion < NoteFormat.plainVersion
         }
         let pdfs = openPDFs(toc.attachments, in: url)
         let syncBase = policy.shared ? SyncBase.read(toc.id) : nil
@@ -146,7 +146,7 @@ final class NoteDocument: NSObject {
         var needsUpgrade = false
         if let data = try? Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile)),
            let header = try? JSONDecoder().decode(VersionHeader.self, from: data) {
-            needsUpgrade = header.formatVersion < NoteFormat.currentVersion
+            needsUpgrade = header.formatVersion < NoteFormat.plainVersion
         }
         self.init(opening: Opening(url: url, toc: toc, needsUpgrade: needsUpgrade, pdfs: Self.openPDFs(toc.attachments, in: url)))
     }
@@ -201,9 +201,12 @@ final class NoteDocument: NSObject {
         }
         // Leftovers of an interrupted save; PDFs set aside more than 7 days ago go for good.
         let snapshot = toc
+        let hasUnsaved = opening.unsaved != nil
         if !policy.readOnly {
             Self.saveQueue.async {
-                NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot, policy: policy)
+                // Pictures: not while changes kept from an unfinished save come back in (they may
+                // use pictures written then); the next save looks again.
+                NoteFileStore.removeUnreferencedFiles(in: url, toc: snapshot, policy: policy, images: !hasUnsaved)
                 NoteFileStore.purgeUnused(in: url, olderThan: 7 * 86_400, policy: policy)
             }
         }
@@ -748,7 +751,8 @@ final class NoteDocument: NSObject {
             templates: templates,
             attachments: toc.attachments.filter { attachmentIDs.contains($0.id) }.map { entry in
                 PageClipboard.Source.Attachment(entry: entry, url: url.appendingPathComponent(entry.file), data: pendingAttachments[entry.id])
-            })
+            },
+            images: images)
     }
 
     /// The hashes of the PDFs the note has (a paste reads only the others).
@@ -759,6 +763,10 @@ final class NoteDocument: NSObject {
     /// note's unit. A page whose PDF is not there is left out. Returns how many went in.
     @discardableResult
     func paste(_ clip: PageClip, pdfs: [String: Data], at index: Int) -> Int {
+        // The pictures the pages use (kept once: the same name if the note has it already).
+        for (key, data) in pdfs where key.hasPrefix(NoteImages.directory + "/") {
+            _ = images.add(data)
+        }
         var attachmentMap: [UUID: UUID] = [:]
         for entry in clip.attachments {
             guard let hash = entry.sha256 else { continue }
@@ -809,6 +817,8 @@ final class NoteDocument: NSObject {
                 stroke.p = stroke.p.map { $0 * scale }
                 stroke.w *= scale
                 stroke.ph = stroke.ph.map { $0 * scale }
+                // Text boxes and pictures: lengths in ink units (text sizes are in points).
+                stroke.e = stroke.e?.scaled(by: CGFloat(scale), textBy: 1)
                 return stroke
             }
         }
@@ -1003,6 +1013,11 @@ final class NoteDocument: NSObject {
             if page.ink != old.ink {
                 page.history = Array(([old.inkMark] + (old.history ?? [])).prefix(30))
             }
+            // Its text boxes and pictures: how many, and the picture files it uses.
+            let count = strokes.filter { $0.e != nil }.count
+            let pictures = Set(strokes.compactMap(\.e?.image)).sorted()
+            page.elements = count == 0 ? nil : count
+            page.images = pictures.isEmpty ? nil : pictures
             written[page.id] = revision
         }
         for index in toc.pages.indices where dirty.contains(toc.pages[index].id) { write(&toc.pages[index]) }
@@ -1062,8 +1077,20 @@ final class NoteDocument: NSObject {
                 }
             }
         }
+        // With a text box or picture: the version older apps do not open (none: as before).
+        toc.formatVersion = toc.versionToWrite
         var snapshot = NoteFileStore.Snapshot(toc: toc, pages: pages, attachments: attachments, thumbnail: nil)
         snapshot.makeThumbnail = makeThumbnail
+        // Pictures undo / redo can bring back, held by a selection, or not written before.
+        var kept = Set(images.unsaved().map(\.file)).union(images.held)
+        for change in undoStack + redoStack {
+            for (_, ink) in change.pages { kept.formUnion((ink.before + ink.after).compactMap(\.e?.image)) }
+            for ink in (change.structure?.ink ?? [:]).values { kept.formUnion(ink.compactMap(\.e?.image)) }
+            for page in (change.structure.map { $0.before + $0.after + $0.trashBefore.map(\.page) + $0.trashAfter.map(\.page) } ?? []) {
+                kept.formUnion(page.images ?? [])
+            }
+        }
+        snapshot.keepImages = kept
         return (snapshot, written)
     }
 
@@ -1073,15 +1100,20 @@ final class NoteDocument: NSObject {
         if snapshot.makeThumbnail != nil || snapshot.thumbnail != nil { thumbnailOnDisk = true }
         savedTOC = snapshot.toc
         syncBase = snapshot.toc
+        toc.formatVersion = snapshot.toc.formatVersion
         for (id, revision) in written where revisions[id] == revision {
             dirty.remove(id)
             let saved = snapshot.toc.allPages.first(where: { $0.id == id })
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {
                 toc.pages[index].ink = saved?.ink
                 toc.pages[index].history = saved?.history
+                toc.pages[index].elements = saved?.elements
+                toc.pages[index].images = saved?.images
             } else if let index = toc.trash.firstIndex(where: { $0.page.id == id }) {
                 toc.trash[index].page.ink = saved?.ink
                 toc.trash[index].page.history = saved?.history
+                toc.trash[index].page.elements = saved?.elements
+                toc.trash[index].page.images = saved?.images
             }
         }
         images.saved(snapshot.attachments.map(\.file).filter { $0.hasPrefix(NoteImages.directory + "/") })

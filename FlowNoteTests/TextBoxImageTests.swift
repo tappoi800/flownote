@@ -26,10 +26,10 @@ final class TextBoxImageTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// A blank A4 page.
-    static func blankPDF() -> Data {
+    /// Blank A4 pages.
+    static func blankPDF(pages: Int = 1) -> Data {
         UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
-            ctx.beginPage()
+            for _ in 0..<pages { ctx.beginPage() }
         }
     }
 
@@ -316,7 +316,7 @@ final class TextBoxImageTests: XCTestCase {
         var strokes: [OldPageStroke]
     }
 
-    func testOlderAppsReadNewPagesAndNewAppsReadOldOnes() throws {
+    func testPageFilesWithElementsAreTheNewerVersionAndOldPagesReadAsBefore() throws {
         var element = PageElement.textBox(at: CGPoint(x: 10, y: 20), wrap: 300, style: .defaultStyle)
         element.text?[0].t = "新しい箱"
         let picture = PageElement.picture("images/abc.png", frame: CGRect(x: 50, y: 60, width: 200, height: 100))
@@ -324,10 +324,10 @@ final class TextBoxImageTests: XCTestCase {
         let file = PageInkFile(strokes: [stroke, .element(element), .element(picture)])
         let data = try JSONEncoder().encode(file)
 
-        // An older app: reads the strokes, the version it knows, and leaves the rest.
+        // As an older app decodes it: the version says it is newer than it reads (it stops there).
         let old = try JSONDecoder().decode(OldPageInkFile.self, from: data)
-        XCTAssertEqual(old.formatVersion, NoteFormat.currentVersion)
-        XCTAssertLessThanOrEqual(old.formatVersion, 2, "the format version is not raised (older apps open the note)")
+        XCTAssertEqual(old.formatVersion, NoteFormat.elementsVersion, "a page file with elements: the newer version")
+        XCTAssertGreaterThan(old.formatVersion, 2, "older apps (reading up to 2) refuse it")
         XCTAssertEqual(old.strokes.count, 1)
         XCTAssertEqual(old.strokes.first?.p, [0, 0, 10, 10])
 
@@ -343,5 +343,189 @@ final class TextBoxImageTests: XCTestCase {
         XCTAssertEqual(read.content.count, 1)
         XCTAssertNil(read.content.first?.m, "an old stroke is still darkened")
         print("FORMAT new page file: \(String(data: data, encoding: .utf8) ?? "")")
+    }
+
+    /// What an app before build 97 does on opening a note (`NoteTOC.decode` then: versions up to
+    /// 2), its message included.
+    private func openAsOlderApp(_ package: URL) -> String? {
+        struct Header: Decodable { var format: String?; var formatVersion: Int }
+        guard let data = try? Data(contentsOf: package.appendingPathComponent(NoteFormat.tocFile)),
+              let header = try? JSONDecoder().decode(Header.self, from: data) else { return "読めない" }
+        guard header.formatVersion <= 2 else {
+            return NoteFileError.unsupportedVersion(header.formatVersion).errorDescription
+        }
+        return nil  // opened
+    }
+
+    private func tocVersion(_ package: URL) throws -> Int {
+        struct Header: Decodable { var formatVersion: Int }
+        return try JSONDecoder().decode(Header.self, from: Data(contentsOf: package.appendingPathComponent(NoteFormat.tocFile))).formatVersion
+    }
+
+    /// A page's list with one picture (file added to the note) and one text box, in page units.
+    private func elements(_ note: NoteDocument) -> [PageStroke] {
+        let file = note.images.add(Self.picturePNG())
+        var text = PageElement.textBox(at: CGPoint(x: 100, y: 100), wrap: 400, style: .defaultStyle)
+        text.text?[0].t = "古いアプリ"
+        return [PageStroke(p: [0, 0, 50, 50], w: 2, c: [0, 0, 0]),
+                .element(.picture(file, frame: CGRect(x: 100, y: 300, width: 200, height: 100))),
+                .element(text)]
+    }
+
+    func testOnlyNotesWithTextBoxesOrPicturesAreANewerVersionForOlderApps() throws {
+        // No text box, no picture: the version older apps open.
+        let plainURL = try library.create(title: "線だけ", pdf: Self.blankPDF())
+        let plain = try library.open(plainURL)
+        plain.apply([0: [PageStroke(p: [0, 0, 50, 50], w: 2, c: [0, 0, 0], m: PageStroke.paintMode)]], origin: nil)
+        try plain.saveNow()
+        library.close(plain)
+        XCTAssertEqual(try tocVersion(plainURL), 2)
+        XCTAssertNil(openAsOlderApp(plainURL), "an older app opens a note with only lines")
+
+        // With them: older apps refuse it with their message (and never save it without them).
+        let url = try library.create(title: "箱あり", pdf: Self.blankPDF())
+        var note = try library.open(url)
+        note.apply([0: elements(note)], origin: nil)
+        try note.saveNow()
+        library.close(note)
+        XCTAssertEqual(try tocVersion(url), 3)
+        let message = openAsOlderApp(url)
+        XCTAssertEqual(message, "新しい形式のノートです（形式 3）。アプリを更新してください")
+        print("FORMAT older app on a note with text boxes: \(message ?? "opened")")
+        // This app opens it, everything there.
+        note = try library.open(url)
+        XCTAssertEqual(note.ink(0).compactMap(\.e).count, 2)
+
+        // All of them gone: the version older apps open again.
+        note.apply([0: note.ink(0).filter { $0.e == nil }], origin: nil)
+        try note.saveNow()
+        library.close(note)
+        XCTAssertEqual(try tocVersion(url), 2, "no text box or picture left: back to the version older apps open")
+        XCTAssertNil(openAsOlderApp(url))
+
+        // A page with them in the trash still counts (put back, an older app would lose them).
+        let trashURL = try library.create(title: "ゴミ箱", pdf: Self.blankPDF(pages: 2))
+        note = try library.open(trashURL)
+        defer { library.close(note) }
+        note.apply([0: elements(note)], origin: nil)
+        XCTAssertTrue(note.trashPages([0]))
+        try note.saveNow()
+        XCTAssertEqual(try tocVersion(trashURL), 3, "a page in the trash with a picture keeps the newer version")
+    }
+
+    func testUnusedPictureFilesGoAfterSavingAndOnOpeningButNotThoseOfPagesInTheTrash() throws {
+        let url = try library.create(title: "使わない画像", pdf: Self.blankPDF(pages: 2))
+        var note = try library.open(url)
+        let list = elements(note)
+        let file = try XCTUnwrap(list.compactMap(\.e?.image).first)
+        let path = url.appendingPathComponent(file).path
+        note.apply([0: list], origin: nil)
+        try note.saveNow()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), "saved with the page")
+
+        // Its page in the trash: the file stays (the page can come back).
+        XCTAssertTrue(note.trashPages([0]))
+        note.closeHistory()
+        try note.saveNow()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), "a page in the trash keeps its picture")
+        library.close(note)
+        NoteDocument.saveQueue.sync {}
+        note = try library.open(url)
+        NoteDocument.saveQueue.sync {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), "kept on opening too")
+
+        // The trash emptied: no page uses it any more, it goes with the save.
+        note.emptyTrash()
+        note.closeHistory()
+        try note.saveNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path), "an unused picture goes after saving")
+        library.close(note)
+
+        // A picture file nothing uses (left by an earlier save): gone on opening.
+        let stray = url.appendingPathComponent("\(NoteImages.directory)/\(String(repeating: "a", count: 64)).png")
+        try FileManager.default.createDirectory(at: stray.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.picturePNG().write(to: stray)
+        note = try library.open(url)
+        defer { library.close(note) }
+        NoteDocument.saveQueue.sync {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path), "an unused picture goes on opening")
+
+        // Deleted but undo can bring it back: kept until then.
+        let again = elements(note)
+        let kept = try XCTUnwrap(again.compactMap(\.e?.image).first)
+        note.apply([0: again], origin: nil)
+        try note.saveNow()
+        note.apply([0: []], origin: nil)
+        try note.saveNow()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.appendingPathComponent(kept).path), "undo can bring it back: kept")
+    }
+
+    func testTextBoxesAndPicturesPasteIntoAnotherNote() throws {
+        InkClipboard.shared.clear()
+        defer { InkClipboard.shared.clear() }
+        let fromURL = try library.create(title: "コピー元", pdf: Self.blankPDF())
+        let toURL = try library.create(title: "コピー先", pdf: Self.blankPDF())
+        let from = try library.open(fromURL)
+        let (editorA, windowA) = openEditor(from)
+        editorA.addPictureForTesting(Self.picturePNG())
+        let held = try XCTUnwrap(editorA.heldElementForTesting)
+        let file = try XCTUnwrap(held.image)
+        editorA.lassoActionForTesting(.copy)
+        windowA.isHidden = true
+        editorA.syncForTesting()
+        try from.saveNow()
+        library.close(from)
+
+        let to = try library.open(toURL)
+        let (editorB, windowB) = openEditor(to)
+        let there = canvas(editorB, to, CGPoint(x: 300, y: 300))
+        editorB.longPressForTesting(at: there)
+        XCTAssertTrue(editorB.pasteMenuShownForTesting, "the paste menu in the other note")
+        editorB.lassoActionForTesting(.paste)
+        let pasted = try XCTUnwrap(editorB.heldElementForTesting, "pasted into the other note")
+        XCTAssertEqual(pasted.image, file)
+        XCTAssertEqual(pasted.size.width, held.size.width, accuracy: 1, "the same size on the page")
+        editorB.placeSelectionForTesting()
+        editorB.syncForTesting()
+        try to.saveNow()
+        windowB.isHidden = true
+        library.close(to)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: toURL.appendingPathComponent(file).path), "the picture's file came with it")
+    }
+
+    func testCopiedPagesTakeTheirPicturesToAnotherNote() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "TextBoxImageTests-\(UUID().uuidString)"))
+        let clipboard = PageClipboard(folder: root.appendingPathComponent("Clip"), defaults: defaults)
+        let fromURL = try library.create(title: "ページ元", pdf: Self.blankPDF())
+        let from = try library.open(fromURL)
+        let list = elements(from)
+        let file = try XCTUnwrap(list.compactMap(\.e?.image).first)
+        from.apply([0: list], origin: nil)
+        try from.saveNow()
+        let copied = expectation(description: "copied")
+        clipboard.copy(from.clipSource([0])) { error in
+            XCTAssertNil(error)
+            copied.fulfill()
+        }
+        wait(for: [copied], timeout: 10)
+        library.close(from)
+
+        let toURL = try library.create(title: "ページ先", pdf: Self.blankPDF())
+        let to = try library.open(toURL)
+        defer { library.close(to) }
+        let read = expectation(description: "read")
+        var result: (clip: PageClip, pdfs: [String: Data])?
+        clipboard.read(known: to.attachmentHashes) { r in
+            result = try? r.get()
+            read.fulfill()
+        }
+        wait(for: [read], timeout: 10)
+        let (clip, pdfs) = try XCTUnwrap(result)
+        XCTAssertEqual(clip.images, [file])
+        XCTAssertEqual(to.paste(clip, pdfs: pdfs, at: 1), 1)
+        try to.saveNow()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: toURL.appendingPathComponent(file).path), "the picture's file went with the page")
+        XCTAssertEqual(to.ink(1).compactMap(\.e).count, 2, "its text box and picture too")
+        XCTAssertEqual(to.toc.pages[1].images, [file])
     }
 }

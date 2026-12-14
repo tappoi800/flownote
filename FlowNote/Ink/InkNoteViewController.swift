@@ -1076,13 +1076,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var selection: InkSelection? {
         didSet {
             inkView.selection = selection?.render
+            // Its pictures stay in the note while it is held (saves do not take their files away).
+            note.images.held = Set(selection?.strokes.compactMap(\.element?.image) ?? [])
             selectedElementOriginal = nil
             updateHistoryButtons()
             updateTextBar()
         }
     }
     private var lassoPoints: [CGPoint]?
-    private var clipboard: [InkStroke] = []
+    /// What was copied or cut, in this note or another (`InkClipboard`), at this editor's scale.
+    private var clipboard: [InkStroke] {
+        get { InkClipboard.shared.strokes(unitsPerPoint: canvasPerPoint(page: activePage), images: note.images) }
+        set { InkClipboard.shared.set(newValue, unitsPerPoint: canvasPerPoint(page: activePage), images: note.images) }
+    }
     private var pasteCanvasPoint: CGPoint?
     private var pencilManipulating = false
     private enum Manipulation {
@@ -2275,9 +2281,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         loadedPages = []
         syncedPages = [:]
         inkView.strokes = []
-        if abs(factor - 1) > 0.0001 {
-            for stroke in clipboard { stroke.scale(by: factor) }
-        }
 
         updateZoomOutLimit()
         scrollView.maximumZoomScale = Self.maxZoomFactor
@@ -3331,7 +3334,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             break  // making an element: not yet (the button is there, as Goodnotes)
         case .paste:
             overlay.hidePaste()
-            guard let point = pasteCanvasPoint, !clipboard.isEmpty else { return }
+            guard let point = pasteCanvasPoint, !InkClipboard.shared.isEmpty else { return }
             if selection != nil { commitSelection() }
             paste(at: point)
         }
@@ -3437,7 +3440,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
-        guard press.state == .began, !clipboard.isEmpty else { return }
+        guard press.state == .began, !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = press.location(in: contentView)
         overlay.showPaste(at: press.location(in: view))
     }
@@ -3852,7 +3855,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
 extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerViewControllerDelegate {
     /// Canvas units per PDF point on page `page` (text sizes are kept in points).
-    private func canvasPerPoint(page: Int) -> CGFloat {
+    func canvasPerPoint(page: Int) -> CGFloat {
         canvasPerInkUnit(page: page) * 1000 / CGFloat(note.toc.unitWidth)
     }
 
@@ -4161,7 +4164,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     var selectionBarItemsForTesting: [LassoBarView.Item] { selection.map { SelectionOverlay.barItems(for: $0) } ?? [] }
     /// The paste menu out at a canvas point (as a long press there).
     func longPressForTesting(at p: CGPoint) {
-        guard !clipboard.isEmpty else { return }
+        guard !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = p
         overlay.showPaste(at: screenPointForTesting(p))
     }

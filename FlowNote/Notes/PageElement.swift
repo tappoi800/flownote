@@ -393,6 +393,21 @@ final class NoteImages {
     private var pending: [String: Data] = [:]
     private var decoded: [String: (side: CGFloat, image: CGImage)] = [:]
     private var order: [String] = []
+    private var heldFiles: Set<String> = []
+
+    /// Pictures a selection holds (not on any page while it is held): kept by saves.
+    var held: Set<String> {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return heldFiles
+        }
+        set {
+            lock.lock()
+            heldFiles = newValue
+            lock.unlock()
+        }
+    }
 
     init(package: URL) {
         self.package = package

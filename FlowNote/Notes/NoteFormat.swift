@@ -31,9 +31,18 @@ enum NoteFormat {
     /// ignore the UTF-8 name flag) unpacks it. The note's name is its title in `document.json`
     /// and the `.flownotez` file name.
     static let archiveFolder = "note.flownote"
-    /// Bump when the format changes; `NoteTOC.decode` must keep reading every older version.
+    /// The newest version this app reads. Bump when the format changes; `NoteTOC.decode` must
+    /// keep reading every older version.
     /// 1: first version (build 24). 2: templates defined once in the table of contents.
-    static let currentVersion = 2
+    /// 3: pages with text boxes and pictures (build 97): `PageInkFile.elements`, `NotePage.images`.
+    static let currentVersion = 3
+    /// The version a note is written in when no page (in the trash neither) has a text box or a
+    /// picture: older apps open it as before.
+    static let plainVersion = 2
+    /// The version a note is written in when a page has a text box or a picture (and each such
+    /// page file): older apps then say it is a newer note and do not open it, so they never save
+    /// it without them.
+    static let elementsVersion = 3
     static let tocFile = "document.json"
     static let pagesDirectory = "pages"
     static let attachmentsDirectory = "attachments"
@@ -88,7 +97,7 @@ enum NoteFormat {
 /// `document.json`.
 struct NoteTOC: Codable, Equatable {
     var format: String = NoteFormat.formatName
-    var formatVersion: Int = NoteFormat.currentVersion
+    var formatVersion: Int = NoteFormat.plainVersion
     var id: UUID
     var title: String
     var created: Date
@@ -107,6 +116,12 @@ struct NoteTOC: Codable, Equatable {
 
     /// The pages and the pages in the trash: what the note's files must keep.
     var allPages: [NotePage] { pages + trash.map(\.page) }
+
+    /// The version to write: with a text box or picture on any page (the trash too: a page put
+    /// back must not lose them in an older app), the version older apps do not open.
+    var versionToWrite: Int {
+        allPages.contains { ($0.elements ?? 0) > 0 } ? NoteFormat.elementsVersion : NoteFormat.plainVersion
+    }
 
     func template(_ id: UUID?) -> NoteTemplate? {
         guard let id else { return nil }
@@ -150,7 +165,7 @@ struct NoteTOC: Codable, Equatable {
                 break
             }
         }
-        formatVersion = NoteFormat.currentVersion
+        formatVersion = NoteFormat.plainVersion
     }
 }
 
@@ -223,6 +238,11 @@ struct NotePage: Codable, Equatable {
     /// which of two versions written on different devices is the newer one (`NoteMerge`).
     /// Missing in notes written before it existed.
     var history: [String]? = nil
+    /// How many text boxes and pictures the page's ink file has (nil: none), and the picture
+    /// files they use (`images/...`; nil: none): the note keeps these files, and its version
+    /// follows (`NoteTOC.versionToWrite`). Version 3.
+    var elements: Int? = nil
+    var images: [String]? = nil
 
     /// What `history` records for the current ink.
     var inkMark: String { ink ?? "" }
@@ -301,14 +321,14 @@ struct PageStroke: Codable, Equatable {
 }
 
 /// `pages/<id>-<rev>.json`: the page's strokes, and its text boxes and pictures (`elements`, an
-/// optional key added in build 97, not part of the format version: files without it have none,
-/// and older app versions read the strokes and ignore it).
+/// optional key added in build 97: files without it have none). A file with elements is version
+/// 3 (older apps do not read it); without, version 2 as before.
 struct PageInkFile: Codable {
-    var formatVersion: Int = NoteFormat.currentVersion
+    var formatVersion: Int = NoteFormat.plainVersion
     var strokes: [PageStroke]
     var elements: [PageElement]?
 
-    init(formatVersion: Int = NoteFormat.currentVersion, strokes: [PageStroke], elements: [PageElement]?) {
+    init(formatVersion: Int = NoteFormat.plainVersion, strokes: [PageStroke], elements: [PageElement]?) {
         self.formatVersion = formatVersion
         self.strokes = strokes
         self.elements = elements
@@ -324,6 +344,7 @@ struct PageInkFile: Codable {
         strokes = list.filter { $0.e == nil }
         let kept = list.compactMap(\.e)
         elements = kept.isEmpty ? nil : kept
+        formatVersion = kept.isEmpty ? NoteFormat.plainVersion : NoteFormat.elementsVersion
     }
 
     /// The page's list as kept in memory: the strokes, then the elements (drawn under the ink).

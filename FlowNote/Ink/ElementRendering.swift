@@ -83,3 +83,42 @@ final class ElementTextures {
         return texture
     }
 }
+
+/// What the lasso and block selection copied or cut ("コピー", "カット"), shared by every note
+/// and window: pasted with the paste menu into this note or another one. Kept in memory while
+/// the app runs. Strokes are centred on (0, 0) in the canvas units of the editor that copied
+/// them (`unitsPerPoint` canvas units per PDF point then), and scaled to the editor pasting them;
+/// the pictures' files go with them, so another note gets its own copy.
+final class InkClipboard {
+    static let shared = InkClipboard()
+
+    private var strokes: [InkStroke] = []
+    private var unitsPerPoint: CGFloat = 1
+    private var pictures: [String: Data] = [:]
+
+    var isEmpty: Bool { strokes.isEmpty }
+
+    func set(_ strokes: [InkStroke], unitsPerPoint: CGFloat, images: NoteImages?) {
+        self.strokes = strokes
+        self.unitsPerPoint = max(unitsPerPoint, 0.0001)
+        var pictures: [String: Data] = [:]
+        for file in Set(strokes.compactMap(\.element?.image)) {
+            if let data = images?.data(file) { pictures[file] = data }
+        }
+        self.pictures = pictures
+    }
+
+    /// Copies for an editor at `unitsPerPoint`, the pictures added to its note.
+    func strokes(unitsPerPoint target: CGFloat, images: NoteImages?) -> [InkStroke] {
+        for data in pictures.values { _ = images?.add(data) }
+        let k = target / unitsPerPoint
+        let scale = CGAffineTransform(scaleX: k, y: k)
+        return strokes.map { $0.transformed(scale) }
+    }
+
+    /// Tests: nothing copied.
+    func clear() {
+        strokes = []
+        pictures = [:]
+    }
+}

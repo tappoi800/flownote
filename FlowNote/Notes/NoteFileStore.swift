@@ -47,6 +47,9 @@ enum NoteFileStore {
         /// Optional new cover image (PNG), or how to draw it (run with the save, off the main thread).
         var thumbnail: Data?
         var makeThumbnail: (() -> Data?)? = nil
+        /// Picture files no page uses but that must stay (undo / redo can bring them back, or a
+        /// selection holds them).
+        var keepImages: Set<String> = []
     }
 
     // MARK: - Reading
@@ -152,7 +155,7 @@ enum NoteFileStore {
             if let thumbnail = snapshot.thumbnail ?? snapshot.makeThumbnail?() {
                 try? atomicWrite(thumbnail, to: url.appendingPathComponent(NoteFormat.thumbnailFile))
             }
-            removeUnreferencedFiles(in: url, toc: snapshot.toc, base: base, policy: policy)
+            removeUnreferencedFiles(in: url, toc: snapshot.toc, base: base, policy: policy, keepImages: snapshot.keepImages)
         }
     }
 
@@ -274,19 +277,23 @@ enum NoteFileStore {
     /// files with no data here count as present), page files written by other devices are never
     /// removed, and this install's old page files only once they are a day old. `base` is the
     /// table of contents this device read last: what it refers to is kept too.
+    /// Pictures (`images/`) that no page uses (in the trash neither) and not in `keepImages` go
+    /// too; with `images` false they are left alone.
     static func removeUnreferencedFiles(in package: URL, toc: NoteTOC, base: NoteTOC? = nil,
-                                        policy: StoragePolicy = .local, now: Date = Date()) {
+                                        policy: StoragePolicy = .local, now: Date = Date(),
+                                        keepImages: Set<String> = [], images: Bool = true) {
         guard !policy.readOnly else { return }
         // First, what the table of contents uses again comes back from `unused/`.
         restoreReferenced(in: package, toc: toc, policy: policy)
         let fm = FileManager.default
         // Shared: what the version read last refers to may still be read by another device.
         let tocs = [toc] + (policy.shared ? base.map { [$0] } ?? [] : [])
-        let keep = Set(tocs.flatMap { $0.allPages.compactMap(\.ink) + $0.attachments.map(\.file) })
+        let keep = Set(tocs.flatMap { $0.allPages.compactMap(\.ink) + $0.attachments.map(\.file) + $0.allPages.flatMap { $0.images ?? [] } })
+            .union(keepImages)
         let hashes = Dictionary(tocs.flatMap(\.attachments).compactMap { entry in
             entry.sha256.map { ((entry.file as NSString).lastPathComponent, $0) }
         }, uniquingKeysWith: { a, _ in a })
-        for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
+        for directory in ["", NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] + (images ? [NoteImages.directory] : []) {
             let dir = directory.isEmpty ? package : package.appendingPathComponent(directory)
             for listed in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
                 let name = NoteFormat.realName(listed)
@@ -303,6 +310,10 @@ enum NoteFileStore {
                 guard directory != "", !keep.contains(relative), !standIn else { continue }
                 if directory == NoteFormat.attachmentsDirectory {
                     setAside(name, in: package, knownHash: hashes[name], policy: policy)
+                } else if directory == NoteImages.directory, policy.shared {
+                    // Shared: another device may use a picture its table of contents has not
+                    // brought here yet; it goes once it is a day old.
+                    if age(url, now) > sharedPageGrace { try? fm.removeItem(at: url) }
                 } else if !policy.shared {
                     try? fm.removeItem(at: url)
                 } else if let parsed = NoteFormat.parsePageFile(name), parsed.device == policy.device,
