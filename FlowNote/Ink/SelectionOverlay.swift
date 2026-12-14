@@ -115,6 +115,7 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     func showPaste(at point: CGPoint) {
         pasteMenuShown = true
         let configuration = UIEditMenuConfiguration(identifier: "paste", sourcePoint: point)
+        // The arrow points down at the point: the menu above it (below only without room).
         configuration.preferredArrowDirection = Self.pasteArrowForTesting ?? .down
         editMenu.presentEditMenu(with: configuration)
     }
