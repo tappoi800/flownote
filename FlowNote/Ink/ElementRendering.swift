@@ -59,7 +59,17 @@ final class ElementTextures {
     }
 
     private static func draw(_ element: RenderElement, scale wanted: CGFloat, device: MTLDevice) -> MTLTexture? {
-        let size = element.element.size
+        guard let (bytes, w, h) = bitmap(element.element, images: element.images, scale: wanted) else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: d) else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
+        return texture
+    }
+
+    /// The element drawn into BGRA premultiplied pixels (top row first) at `wanted` pixels per unit.
+    static func bitmap(_ element: PageElement, images: NoteImages?, scale wanted: CGFloat) -> (bytes: [UInt8], width: Int, height: Int)? {
+        let size = element.size
         guard size.width > 0, size.height > 0 else { return nil }
         let scale = min(wanted, 4096 / max(size.width, size.height))
         let w = max(Int((size.width * scale).rounded(.up)), 1), h = max(Int((size.height * scale).rounded(.up)), 1)
@@ -72,15 +82,16 @@ final class ElementTextures {
             // y down, in the element's units.
             cg.translateBy(x: 0, y: CGFloat(h))
             cg.scaleBy(x: CGFloat(w) / size.width, y: -CGFloat(h) / size.height)
-            ElementArt.drawLocal(element.element, images: element.images, pixelsPerUnit: scale, in: cg)
+            ElementArt.drawLocal(element, images: images, pixelsPerUnit: scale, in: cg)
             return true
         }
         guard drawn else { return nil }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-        d.usage = .shaderRead
-        guard let texture = device.makeTexture(descriptor: d) else { return nil }
-        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
-        return texture
+        if let log = RenderCore.elementLogForTesting {
+            var inked = 0
+            for i in stride(from: 3, to: bytes.count, by: 4) where bytes[i] > 0 { inked += 1 }
+            log("element texture made \(w)x\(h) size=\(size) pixels with ink=\(inked) text=\"\(element.string)\"")
+        }
+        return (bytes, w, h)
     }
 }
 

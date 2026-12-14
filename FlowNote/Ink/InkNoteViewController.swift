@@ -1949,10 +1949,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return low
     }
 
-    private static func same(_ a: [InkStroke], _ b: [InkStroke]) -> Bool {
+    /// The same as saved: every stroke's points, width, colour, line style (and where along its
+    /// pattern it starts), how it is drawn (painted or darkened), and a text box's or picture's
+    /// contents (they have no points, width or colour of their own).
+    static func same(_ a: [InkStroke], _ b: [InkStroke]) -> Bool {
         guard a.count == b.count else { return false }
         for (x, y) in zip(a, b) where x !== y {
-            if x.points != y.points || x.width != y.width || x.color != y.color { return false }
+            if x.points != y.points || x.width != y.width || x.color != y.color || x.style != y.style
+                || x.phase != y.phase || x.paints != y.paints || x.element != y.element { return false }
         }
         return true
     }
@@ -3442,7 +3446,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = press.location(in: contentView)
-        overlay.showPaste(at: press.location(in: view))
+        // In the overlay's own coordinates: it lies under the bars, not at the top of `view`.
+        overlay.showPaste(at: press.location(in: overlay.view))
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -4166,7 +4171,22 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     func longPressForTesting(at p: CGPoint) {
         guard !InkClipboard.shared.isEmpty else { return }
         pasteCanvasPoint = p
-        overlay.showPaste(at: screenPointForTesting(p))
+        overlay.showPaste(at: view.convert(screenPointForTesting(p), to: overlay.view))
     }
     var pasteMenuShownForTesting: Bool { overlay.pasteMenuShown }
+    func hidePasteForTesting() { overlay.hidePaste() }
+    /// The paste menu on screen, in this view's coordinates (nil: not found).
+    func pasteMenuFrameForTesting() -> CGRect? { overlay.editMenuFrameForTesting(in: view) }
+    /// Turns the held selection by `angle` with its rotate handle.
+    func rotateSelectionForTesting(by angle: CGFloat) {
+        guard let selection else { return }
+        let c = selection.frameCenter
+        let start = selection.rotationHandle(offset: handleOffset)
+        beginManipulation(.rotate, at: start)
+        let v = CGPoint(x: start.x - c.x, y: start.y - c.y)
+        let turned = CGPoint(x: c.x + v.x * cos(angle) - v.y * sin(angle), y: c.y + v.x * sin(angle) + v.y * cos(angle))
+        updateManipulation(to: turned)
+        manipulation = nil
+        updateOverlay()
+    }
 }

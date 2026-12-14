@@ -532,4 +532,38 @@ final class TextBoxImageTests: XCTestCase {
         XCTAssertEqual(to.ink(1).compactMap(\.e).count, 2, "its text box and picture too")
         XCTAssertEqual(to.toc.pages[1].images, [file])
     }
+
+    /// A page counts as changed (and is saved) when a text box's or picture's contents change, or
+    /// a line's style or way of drawing, not only when the number of entries or a line's points,
+    /// width or colour change.
+    func testAChangedTextBoxPictureOrLineStyleCountsAsAChange() {
+        var e = PageElement.textBox(at: CGPoint(x: 10, y: 10), wrap: 200, style: .defaultStyle)
+        e.text?[0].t = "前"
+        let a = InkStroke(element: e)
+        func check(_ change: (inout PageElement) -> Void, _ what: String) {
+            var f = e
+            change(&f)
+            XCTAssertFalse(InkNoteViewController.same([a], [InkStroke(element: f)]), what)
+        }
+        XCTAssertTrue(InkNoteViewController.same([a], [InkStroke(element: e)]), "the same contents: no change")
+        check({ $0.text?[0].t = "後" }, "text written again")
+        check({ $0.x += 5 }, "moved")
+        check({ $0.w = 120 }, "made wider")
+        check({ $0.r = 0.5 }, "turned")
+        check({ $0.text?[0].b = true }, "made bold")
+        let p = PageElement.picture("images/x.png", frame: CGRect(x: 0, y: 0, width: 100, height: 50))
+        var bigger = p
+        bigger.w = 200
+        XCTAssertFalse(InkNoteViewController.same([InkStroke(element: p)], [InkStroke(element: bigger)]), "a picture made bigger")
+
+        let line = InkStroke(width: 2, color: SIMD3(0, 0, 0))
+        line.points = [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)]
+        let dashed = line.transformed(.identity)
+        dashed.style = .dashed
+        XCTAssertFalse(InkNoteViewController.same([line], [dashed]), "a line's style")
+        let painted = line.transformed(.identity)
+        painted.paints = true
+        XCTAssertFalse(InkNoteViewController.same([line], [painted]), "a line's way of drawing")
+        XCTAssertTrue(InkNoteViewController.same([line], [line.transformed(.identity)]), "an equal copy")
+    }
 }

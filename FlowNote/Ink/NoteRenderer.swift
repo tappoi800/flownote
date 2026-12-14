@@ -946,6 +946,8 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     /// Tests: each frame is drawn into a texture they can read (instead of the drawable, which
     /// cannot be read), handed over once the GPU has finished it (on a Metal thread).
     static var captureForTesting: ((MTLTexture) -> Void)?
+    /// Tests: what each frame did with the text boxes and pictures (render thread).
+    static var elementLogForTesting: ((String) -> Void)?
 
     /// Encodes and presents one frame; returns the number of tiles drawn.
     private func encode(drawable: CAMetalDrawable, transform: CanvasTransform) -> Int {
@@ -1058,20 +1060,30 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         }
 
         // Text boxes and pictures, over the page and under the ink: pictures first.
+        Self.elementLogForTesting?("frame elements=\(state.elements.count) generation=\(state.generation)")
         if !state.elements.isEmpty {
             elementTextures.beginFrame()
             encoder.setRenderPipelineState(resources.element)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             encoder.setFragmentSamplerState(resources.sampler, index: 0)
             let ordered = state.elements.filter { $0.element.isImage } + state.elements.filter { $0.element.isText }
+            let log = Self.elementLogForTesting
             for item in ordered {
                 let corners = item.corners
                 var box = CGRect.null
                 for c in corners { box = box.union(CGRect(origin: c, size: .zero)) }
-                guard box.intersects(visible) else { continue }
+                guard box.intersects(visible) else {
+                    log?("element off screen box=\(box) visible=\(visible)")
+                    continue
+                }
                 let t = item.transform
                 let k = sqrt(abs(t.a * t.d - t.b * t.c))
-                guard let texture = elementTextures.texture(for: item, pixelsPerUnit: pixelsPerUnit * k) else { continue }
+                guard let texture = elementTextures.texture(for: item, pixelsPerUnit: pixelsPerUnit * k) else {
+                    log?("element no texture size=\(item.element.size) text=\(item.element.string.count)")
+                    continue
+                }
+                log?("element drawn box=\(box) texture=\(texture.width)x\(texture.height) text=\(item.element.string.count) "
+                     + "selected=\(t != .identity)")
                 func px(_ p: CGPoint) -> SIMD2<Float> {
                     SIMD2(Float(p.x * pixelsPerUnit + transform.origin.x * drawableScale),
                           Float(p.y * pixelsPerUnit + transform.origin.y * drawableScale))
