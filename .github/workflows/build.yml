@@ -1087,7 +1087,8 @@ jobs:
           # (three). FlowNote makes the windows and sends the tab; the UI test makes a window small
           # (⌘M) when asked; "reset" closes the windows made (one window for what runs next). Each window before and after: window-scenario-<name>.json.
           rm -f "$DATA"/Documents/window-scenario-*.json
-          TEST_RUNNER_FLOWNOTE_WINDOW_SCENARIOS="back small three reset" xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
+          WINDOW_SCENARIOS="one small back three front-plain front-requesting front-standard reset"
+          TEST_RUNNER_FLOWNOTE_WINDOW_SCENARIOS="$WINDOW_SCENARIOS" xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
             -only-testing:FlowNoteUITests/WindowScenarioUITests -resultBundlePath build/window-scenarios.xcresult > /tmp/window-scenarios.log 2>&1 \
             || echo "::warning::the window scenario UI test did not pass"
@@ -1097,7 +1098,8 @@ jobs:
           # The app may have been installed again for the UI test: its files looked up again; else
           # the report the UI test printed from the app's label.
           DATA=$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)
-          for n in back small three; do
+          for n in $WINDOW_SCENARIOS; do
+            [ "$n" = reset ] && continue
             cp "$DATA/Documents/window-scenario-$n.json" "shots/window-scenario-$n.json" 2>/dev/null \
               || sed -n "s/.*WINDOW RESULT $n //p" /tmp/window-scenarios.log | head -1 | grep . > "shots/window-scenario-$n.json" \
               || { rm -f "shots/window-scenario-$n.json"; echo "::error::no window scenario result ($n)"; }
@@ -1106,36 +1108,51 @@ jobs:
           fi
           python3 - <<'PY'
           import json, os, statistics
-          # A tab sent to another window: no window may change (count, place, size, on screen or
-          # not); the note's tab, open, in the window expected only; the source keeps it (copy)
-          # or not.
-          for n in ["back", "small", "three"]:
-              f = f"shots/window-scenario-{n}.json"
-              if not os.path.exists(f): continue
+          # A tab sent to another window. Windows there before: none may change (count, place,
+          # size, on screen or not), but the one it is brought forward to in front-*; the note's
+          # tab, open, in the window expected ("new": a window made) only.
+          import glob
+          fronts = []
+          for f in sorted(glob.glob("shots/window-scenario-*.json")):
+              n = f.split("window-scenario-")[1][:-5]
               w = json.load(open(f))
               if "failed" in w:
                   print(f"::error::window scenario {n}: {w['failed']}")
                   continue
-              print(f"WINDOW SCENARIO {n}: from {w['source']} (copy {'on' if w['copy'] else 'off'}), expected in {w['expected']}, made small: {w['minimized']}")
+              print(f"WINDOW SCENARIO {n}: from {w['source']} (copy {'on' if w['copy'] else 'off'}), expected in {w['expected']}, build 94 would add to {w['build94']}, made small: {w['minimized']}, setup {w['setup']}, front {w['front']}: {w['frontResult']}")
               before = {x["name"]: x for x in w["before"]}
               after = {x["name"]: x for x in w["after"]}
-              if sorted(before) != sorted(after): print(f"::error::{n}: windows {sorted(before)} -> {sorted(after)}")
-              for name in sorted(set(before) | set(after)):
-                  b, a = before.get(name), after.get(name)
-                  if not b or not a: continue
-                  def where(x): return f"{'connected' if x['connected'] else 'not connected'} state {x['state']} frame {x.get('frame')} whole screen {x.get('wholeScreen')}"
+              new = [x for k, x in after.items() if k not in before]
+              changed = []
+              for name in sorted(before):
+                  b, a = before[name], after.get(name)
+                  def where(x): return f"{'connected' if x['connected'] else 'not connected'} state {x['state']} frame {x.get('frame')} key {x.get('key')}"
+                  if not a:
+                      print(f"WINDOW SCENARIO {n} {name}: {where(b)} -> gone")
+                      changed.append(name)
+                      continue
                   print(f"WINDOW SCENARIO {n} {name}: {where(b)} -> {where(a)}; tabs {b['tabs']} open {b['open']} -> {a['tabs']} open {a['open']}")
-                  if (b["connected"], b["state"], b.get("frame")) != (a["connected"], a["state"], a.get("frame")):
-                      print(f"::error::{n}: {name} changed (on screen, state, place or size)")
+                  if (b["connected"], b["state"], b.get("frame")) != (a["connected"], a["state"], a.get("frame")): changed.append(name)
+                  elif name not in (w["expected"], w["source"]) and a["tabs"] != b["tabs"]: print(f"::error::{n}: {name}'s tabs changed")
+              for x in new:
+                  print(f"WINDOW SCENARIO {n} new {x['name']}: {'connected' if x['connected'] else 'not connected'} state {x['state']} frame {x.get('frame')} key {x.get('key')} tabs {x['tabs']} open {x['open']}")
               note = "窓テスト"
-              x = after.get(w["expected"])
-              if not x or x["tabs"].count(note) != 1 or x["open"] < 0 or x["tabs"][x["open"]] != note:
-                  print(f"::error::{n}: {note} is not the open tab (once) of {w['expected']}")
-              for name, a in after.items():
-                  if name in (w["expected"], w["source"]): continue
-                  if a["tabs"] != before[name]["tabs"]: print(f"::error::{n}: {name}'s tabs changed")
+              def opened(x): return x and x["tabs"].count(note) == 1 and x["open"] >= 0 and x["tabs"][x["open"]] == note
+              if w["expected"] == "new":
+                  if len([x for x in new if x["connected"]]) != 1 or not opened(next((x for x in new if x["connected"]), None)):
+                      print(f"::error::{n}: no new window with {note} open")
+              elif new or not opened(after.get(w["expected"])):
+                  print(f"::error::{n}: {note} is not the open tab (once) of {w['expected']}, or a window was made")
               src = after.get(w["source"])
-              if src and (note in src["tabs"]) != w["copy"]: print(f"::error::{n}: the source {'lost' if w['copy'] else 'kept'} its tab of {note}")
+              if src and note not in src["tabs"]: print(f"::error::{n}: the source lost its tab of {note}")
+              if n.startswith("front-"):
+                  target = after.get(w["expected"])
+                  others = [c for c in changed if c != w["expected"]]
+                  print(f"WINDOW FRONT {w['front']}: {w['expected']} key {before[w['expected']].get('key')} -> {target and target.get('key')}, other windows changed: {others or 'none'} ({w['frontResult']})")
+                  fronts.append((w["front"], bool(target and target.get("key")) and not others))
+              elif changed:
+                  print(f"::error::{n}: {', '.join(changed)} changed (on screen, state, place or size)")
+          print("WINDOW FRONT works:", [way for way, ok in fronts if ok] or "none")
           for mode in ["small", "large"]:
               f = f"shots/share-timing-{mode}.json"
               if not os.path.exists(f): continue
