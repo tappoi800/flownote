@@ -26,10 +26,19 @@ extension RootViewController {
             return finishCIRun()
         }
         let library = NoteLibrary.shared
+        CIWindows.step = "setup-notes"
         library.refreshList { [weak self] _ in
-            let sent = library.entries.first { $0.title == "窓テスト" }?.url ?? (try? library.createBlank(title: "窓テスト", pages: 2, in: ""))
-            let other = library.entries.first { $0.title == "窓テスト2" }?.url ?? (try? library.createBlank(title: "窓テスト2", pages: 1, in: ""))
-            guard let self, let sent, let other, let sentID = library.id(of: sent), let otherID = library.id(of: other) else { return }
+            // Made on the first run; their ids are known once the list is read again.
+            if !library.entries.contains(where: { $0.title == "窓テスト" }) { _ = try? library.createBlank(title: "窓テスト", pages: 2, in: "") }
+            if !library.entries.contains(where: { $0.title == "窓テスト2" }) { _ = try? library.createBlank(title: "窓テスト2", pages: 1, in: "") }
+            library.refreshList { [weak self] _ in
+            guard let self else { return }
+            guard let sent = library.entries.first(where: { $0.title == "窓テスト" })?.url,
+                  let other = library.entries.first(where: { $0.title == "窓テスト2" })?.url,
+                  let sentID = library.id(of: sent), let otherID = library.id(of: other) else {
+                return self.ciFail(name, "the notes 窓テスト / 窓テスト2 could not be made")
+            }
+            CIWindows.step = "setup-restore"
             // Once the remembered tabs are back (closing and opening tabs meanwhile is undone by them).
             Self.ciWait(60, until: { !self.ciRestoring }) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 self.ciCloseAllTabs()
@@ -72,6 +81,7 @@ extension RootViewController {
                     }
                 }
             } }
+            }
         }
     }
 

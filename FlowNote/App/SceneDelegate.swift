@@ -47,7 +47,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             Self.ciWindowsSized += 1
             windowScene.sizeRestrictions?.maximumSize = CGSize(width: 640 + 60 * n, height: 760 + 60 * n)
         }
-        if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.openSessions.count < 2 {
+        if UserDefaults.standard.bool(forKey: "FlowNoteCISecondWindow"), UIApplication.shared.connectedScenes.count < 2 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
             }
