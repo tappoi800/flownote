@@ -119,6 +119,25 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
         editMenu.presentEditMenu(with: configuration)
     }
 
+    /// Tests: the edit menu's frame on screen in `target`'s coordinates (the system draws it in
+    /// views of its own; found by their class names). Logs what it looked at when not found.
+    func editMenuFrameForTesting(in target: UIView) -> CGRect? {
+        var found = CGRect.null
+        var names: [String] = []
+        func look(_ v: UIView, depth: Int) {
+            let name = String(describing: type(of: v))
+            if depth < 4 { names.append(name) }
+            if !v.isHidden, v.alpha > 0.01, name.contains("EditMenu") || name.contains("Callout") || name.contains("ContextMenu") {
+                found = found.union(v.convert(v.bounds, to: target))
+                return
+            }
+            for s in v.subviews { look(s, depth: depth + 1) }
+        }
+        for w in view.window?.windowScene?.windows ?? [] where !w.isHidden { look(w, depth: 0) }
+        if found.isNull { print("PASTE MENU not found among: \(Set(names).sorted())") }
+        return found.isNull ? nil : found
+    }
+
     func hidePaste() {
         guard pasteMenuShown else { return }
         pasteMenuShown = false

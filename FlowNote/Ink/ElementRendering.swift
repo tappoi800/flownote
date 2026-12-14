@@ -76,6 +76,11 @@ final class ElementTextures {
             return true
         }
         guard drawn else { return nil }
+        if let log = RenderCore.elementLogForTesting {
+            var inked = 0
+            for i in stride(from: 3, to: bytes.count, by: 4) where bytes[i] > 0 { inked += 1 }
+            log("element texture made \(w)x\(h) size=\(size) pixels with ink=\(inked) text=\"\(element.element.string)\"")
+        }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
         d.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: d) else { return nil }
