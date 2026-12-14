@@ -75,6 +75,8 @@ final class InkColorTests: XCTestCase {
         window.isHidden = false
         editor.view.layoutIfNeeded()
         editor.settleForTesting()
+        // The pen (the editor opens with the tool used last, which another test may have left).
+        editor.setToolForTesting(.pen)
         return (editor, window)
     }
 
