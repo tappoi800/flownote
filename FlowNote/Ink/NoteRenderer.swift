@@ -132,6 +132,8 @@ struct RenderState {
     /// A live stroke that ended without being kept (see `InkScene.retire`).
     var retiredLive: ObjectIdentifier?
     var selection: RenderSelection?
+    /// Text boxes and pictures (committed and selected), drawn under the ink.
+    var elements: [RenderElement] = []
     var samples: [TransformSample] = []
     var viewSize = CGSize.zero
     var screenScale: CGFloat = 2
@@ -194,6 +196,7 @@ final class NoteRenderer {
     private let thread: RenderThread
 
     private var out = RenderState()
+    private var committedElements: [InkStroke] = []
     private var newCommands: [RenderCommand] = []
     private var newSamples: [TransformSample] = []
     private var newEdited = Set<ObjectIdentifier>()
@@ -349,7 +352,23 @@ final class NoteRenderer {
             if scene.version != out.strokesVersion {
                 out.strokesVersion = scene.version
                 out.strokes = scene.strokes.map(RenderStroke.init)
+                committedElements = scene.strokes.filter(\.isElement)
             }
+            // Text boxes and pictures: committed ones (but the one being written in), then the
+            // selected ones where the selection has them now.
+            let hidden = scene.hiddenElement
+            var elements = committedElements.compactMap { stroke -> RenderElement? in
+                guard let e = stroke.element, ObjectIdentifier(stroke) != hidden else { return nil }
+                return RenderElement(id: ObjectIdentifier(stroke), element: e, transform: .identity, images: scene.images)
+            }
+            if let selection = scene.selection {
+                for stroke in selection.strokes {
+                    guard let e = stroke.element, ObjectIdentifier(stroke) != hidden else { continue }
+                    elements.append(RenderElement(id: ObjectIdentifier(stroke), element: e, transform: selection.transform,
+                                                  images: scene.images))
+                }
+            }
+            out.elements = elements
             out.live = scene.live.map { RenderStroke(live: $0, prediction: scene.prediction) }
             out.retiredLive = scene.retiredLive
             if let selection = scene.selection {
@@ -381,6 +400,7 @@ final class NoteRenderer {
         shared.state.retiredLive = out.retiredLive
         Self.publishedForTesting?(shared.state)
         shared.state.selection = out.selection
+        shared.state.elements = out.elements
         shared.state.viewSize = out.viewSize
         shared.state.shadow = out.shadow
         shared.state.screenScale = out.screenScale
@@ -633,6 +653,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private var resources: RendererResources?
     private let store: InkGPUStore
     private let tiles: PDFTileCache
+    private let elementTextures: ElementTextures
 
     private var link: CAMetalDisplayLink?
     private var running = false
@@ -666,6 +687,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         self.mailbox = mailbox
         store = InkGPUStore(device: device)
         tiles = PDFTileCache(device: device)
+        elementTextures = ElementTextures(device: device)
         super.init()
     }
 
@@ -1035,6 +1057,36 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
+        // Text boxes and pictures, over the page and under the ink: pictures first.
+        if !state.elements.isEmpty {
+            elementTextures.beginFrame()
+            encoder.setRenderPipelineState(resources.element)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+            encoder.setFragmentSamplerState(resources.sampler, index: 0)
+            let ordered = state.elements.filter { $0.element.isImage } + state.elements.filter { $0.element.isText }
+            for item in ordered {
+                let corners = item.corners
+                var box = CGRect.null
+                for c in corners { box = box.union(CGRect(origin: c, size: .zero)) }
+                guard box.intersects(visible) else { continue }
+                let t = item.transform
+                let k = sqrt(abs(t.a * t.d - t.b * t.c))
+                guard let texture = elementTextures.texture(for: item, pixelsPerUnit: pixelsPerUnit * k) else { continue }
+                func px(_ p: CGPoint) -> SIMD2<Float> {
+                    SIMD2(Float(p.x * pixelsPerUnit + transform.origin.x * drawableScale),
+                          Float(p.y * pixelsPerUnit + transform.origin.y * drawableScale))
+                }
+                // Triangle strip: top-left, bottom-left, top-right, bottom-right.
+                var vertices = [QuadVertex(positionPx: px(corners[0]), uv: SIMD2(0, 0)),
+                                QuadVertex(positionPx: px(corners[3]), uv: SIMD2(0, 1)),
+                                QuadVertex(positionPx: px(corners[1]), uv: SIMD2(1, 0)),
+                                QuadVertex(positionPx: px(corners[2]), uv: SIMD2(1, 1))]
+                encoder.setVertexBytes(&vertices, length: MemoryLayout<QuadVertex>.stride * 4, index: 0)
+                encoder.setFragmentTexture(texture, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+
         // Ink: committed strokes from the GPU buffer, then the selection, then the stroke being written.
         // One stroke: darkened in one draw, or painted in two (see InkShaders.metal).
         var inkPipeline: MTLRenderPipelineState?
@@ -1188,6 +1240,8 @@ final class RendererResources {
     let inkCover: MTLRenderPipelineState
     let inkPaint: MTLRenderPipelineState
     let tile: MTLRenderPipelineState
+    /// Text boxes and pictures: their texture over the page (premultiplied), alpha kept at 1.
+    let element: MTLRenderPipelineState
     let solid: MTLRenderPipelineState
     let shadow: MTLRenderPipelineState
     /// The blurred square every page's shadow is cut from (made once; see `PageShadow`).
@@ -1248,6 +1302,15 @@ final class RendererResources {
                   c.destinationAlphaBlendFactor = .zero
               }),
               let tile = pipeline("quad_vertex", "tile_fragment", configure: { _ in }),
+              let element = pipeline("quad_vertex", "element_fragment", configure: { c in
+                  c.isBlendingEnabled = true
+                  c.rgbBlendOperation = .add
+                  c.sourceRGBBlendFactor = .one
+                  c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                  c.alphaBlendOperation = .add
+                  c.sourceAlphaBlendFactor = .zero
+                  c.destinationAlphaBlendFactor = .one
+              }),
               let solid = pipeline("quad_vertex", "solid_fragment", configure: { _ in }),
               let shadow = pipeline("quad_vertex", "shadow_fragment", configure: { c in
                   c.isBlendingEnabled = true
@@ -1270,6 +1333,7 @@ final class RendererResources {
         self.inkCover = inkCover
         self.inkPaint = inkPaint
         self.tile = tile
+        self.element = element
         self.solid = solid
         self.shadow = shadow
         self.shadowTexture = shadowTexture

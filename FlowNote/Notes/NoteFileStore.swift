@@ -75,7 +75,7 @@ enum NoteFileStore {
         guard ink.formatVersion <= NoteFormat.currentVersion else {
             throw NoteFileError.unsupportedVersion(ink.formatVersion)
         }
-        return ink.strokes
+        return ink.content
     }
 
     /// Reads a file. In a shared folder the read is coordinated: if the file is only in the cloud,
@@ -134,7 +134,8 @@ enum NoteFileStore {
                 throw NoteFileError.changedOnStorage
             }
             if policy.shared, stopEverySharedSaveForTesting { throw NoteFileError.changedOnStorage }
-            for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory] {
+            for directory in [NoteFormat.pagesDirectory, NoteFormat.attachmentsDirectory]
+                + (snapshot.attachments.contains { $0.file.hasPrefix(NoteImages.directory + "/") } ? [NoteImages.directory] : []) {
                 try FileManager.default.createDirectory(at: url.appendingPathComponent(directory), withIntermediateDirectories: true)
             }
             for attachment in snapshot.attachments {

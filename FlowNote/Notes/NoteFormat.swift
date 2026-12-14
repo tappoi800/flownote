@@ -283,17 +283,40 @@ struct PageStroke: Codable, Equatable {
     /// lines were turned into their colour on white paper for this) and the Goodnotes import.
     /// Older app versions ignore the key and draw every stroke darkened, as they always did.
     var m: Int? = nil
+    /// In memory only (never in a page file's `strokes`): a text box or picture on the page,
+    /// carried in the page's list like a stroke so that undo, saving, merging and copying pages
+    /// treat it as they treat ink. Such an entry has no points (nothing draws it as a line); the
+    /// page file keeps it apart, in `PageInkFile.elements`.
+    var e: PageElement? = nil
 
     static let paintMode = 1
+
+    /// The list entry carrying a text box or picture.
+    static func element(_ element: PageElement) -> PageStroke {
+        PageStroke(p: [], w: 0, c: [0, 0, 0], e: element)
+    }
 
     var style: LineStyle { s.flatMap(LineStyle.init(rawValue:)) ?? .solid }
     var paints: Bool { m == Self.paintMode }
 }
 
-/// `pages/<id>-<rev>.json`.
+/// `pages/<id>-<rev>.json`: the page's strokes, and its text boxes and pictures (`elements`, an
+/// optional key added in build 97, not part of the format version: files without it have none,
+/// and older app versions read the strokes and ignore it).
 struct PageInkFile: Codable {
     var formatVersion: Int = NoteFormat.currentVersion
     var strokes: [PageStroke]
+    var elements: [PageElement]?
+
+    /// From a page's list as kept in memory: strokes and elements apart.
+    init(strokes list: [PageStroke]) {
+        strokes = list.filter { $0.e == nil }
+        let kept = list.compactMap(\.e)
+        elements = kept.isEmpty ? nil : kept
+    }
+
+    /// The page's list as kept in memory: the strokes, then the elements (drawn under the ink).
+    var content: [PageStroke] { strokes + (elements ?? []).map(PageStroke.element) }
 }
 
 enum NoteFileError: Error, LocalizedError {

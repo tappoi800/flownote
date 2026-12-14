@@ -162,7 +162,7 @@ extension NoteExport {
             cg.fill(CGRect(origin: .zero, size: pixels))
             cg.scaleBy(x: scale, y: scale)
             PageArt.draw(paper: page.paper, pdf: page.pdf, fitPDF: page.fitPDF, size: size, overlay: page.overlay, in: cg)
-            InkDrawing.draw(ink, unit: unit, in: cg)
+            InkDrawing.draw(ink, unit: unit, images: NoteImages(package: source.package), in: cg)
         }
     }
 }

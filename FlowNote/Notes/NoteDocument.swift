@@ -51,6 +51,8 @@ final class NoteDocument: NSObject {
 
     let id: UUID
     private(set) var url: URL
+    /// The note's pictures (text boxes and pictures on its pages, `PageElement`).
+    let images: NoteImages
     private(set) var toc: NoteTOC
 
     private var cache: [UUID: [PageStroke]] = [:]
@@ -152,6 +154,7 @@ final class NoteDocument: NSObject {
     /// Sets the note up from what `prepare` read. Reads no files.
     init(opening: Opening) {
         url = opening.url
+        images = NoteImages(package: opening.url)
         toc = opening.toc
         id = opening.toc.id
         pdfs = opening.pdfs
@@ -946,6 +949,7 @@ final class NoteDocument: NSObject {
     /// from there in the background (the ones open now are used until then).
     func moved(to newURL: URL) {
         url = newURL
+        images.moved(to: newURL)
         let attachments = toc.attachments
         Self.saveQueue.async {
             let pdfs = Self.openPDFs(attachments, in: newURL)
@@ -1013,7 +1017,9 @@ final class NoteDocument: NSObject {
             .union(toc.templates.compactMap(\.attachment))
             .union(self.toc.templates.filter { historyTemplates.contains($0.id) }.compactMap(\.attachment))
         toc.attachments = toc.attachments.filter { usedAttachments.contains($0.id) }
+        // New pictures go with the attachments (written before the table of contents).
         let attachments = toc.attachments.compactMap { entry in pendingAttachments[entry.id].map { (entry.file, $0) } }
+            + images.unsaved()
         // The cover is drawn again only when the first page (or its ink) changed, and off the
         // main thread: with the save, from its own copy of the PDF.
         var makeThumbnail: (() -> Data?)?
@@ -1025,7 +1031,7 @@ final class NoteDocument: NSObject {
             if !exists {
                 thumbnailKey = key
                 // The first page's ink: from memory, or read with the save (not on the main thread).
-                let cachedInk = cache[first.id], inkFile = first.ink, base = url
+                let cachedInk = cache[first.id], inkFile = first.ink, base = url, images = self.images
                 let paper = self.paper(0), fit = fitsPDF(0), unitWidth = toc.unitWidth
                 let pdfSource = pdfSource(0)
                 let overlaySource: (url: URL, data: Data?, page: Int)? = first.overlay.flatMap { overlay in
@@ -1052,7 +1058,7 @@ final class NoteDocument: NSObject {
                         return document?.page(at: source.page + 1)
                     }
                     return NoteThumbnail.render(page: first, paper: paper, pdf: pdf, fitPDF: fit, overlay: overlay, ink: ink,
-                                                unitWidth: unitWidth)
+                                                unitWidth: unitWidth, images: images)
                 }
             }
         }
@@ -1078,6 +1084,7 @@ final class NoteDocument: NSObject {
                 toc.trash[index].page.history = saved?.history
             }
         }
+        images.saved(snapshot.attachments.map(\.file).filter { $0.hasPrefix(NoteImages.directory + "/") })
         for (file, _) in snapshot.attachments {
             if let entry = toc.attachments.first(where: { $0.file == file }) {
                 _ = pdf(entry.id)  // kept open from memory: never read again on the main thread
@@ -1558,17 +1565,18 @@ enum NoteThumbnail {
         let overlay = first.overlay.flatMap { pdfPage($0.attachment, $0.page) }
         let ink = first.ink.flatMap { try? NoteFileStore.readInk(at: package, file: $0) } ?? []
         guard let data = render(page: first, paper: paper, pdf: pdf, fitPDF: background.kind == .template, overlay: overlay,
-                                ink: ink, unitWidth: toc.unitWidth) else { return false }
+                                ink: ink, unitWidth: toc.unitWidth, images: NoteImages(package: package)) else { return false }
         return (try? data.write(to: file, options: .atomic)) != nil
     }
 
     static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
-                       ink: [PageStroke], unitWidth: Double, width: CGFloat = NoteThumbnail.width) -> Data? {
-        image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, overlay: overlay, ink: ink, unitWidth: unitWidth, width: width)?.pngData()
+                       ink: [PageStroke], unitWidth: Double, images: NoteImages? = nil, width: CGFloat = NoteThumbnail.width) -> Data? {
+        image(page: page, paper: paper, pdf: pdf, fitPDF: fitPDF, overlay: overlay, ink: ink, unitWidth: unitWidth, images: images,
+              width: width)?.pngData()
     }
 
     static func image(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
-                      ink: [PageStroke], unitWidth: Double, width: CGFloat) -> UIImage? {
+                      ink: [PageStroke], unitWidth: Double, images: NoteImages? = nil, width: CGFloat) -> UIImage? {
         guard page.width > 0, page.height > 0 else { return nil }
         let scale = width / CGFloat(page.width)
         let size = CGSize(width: width, height: (CGFloat(page.height) * scale).rounded())
@@ -1582,7 +1590,7 @@ enum NoteThumbnail {
             cg.scaleBy(x: scale, y: scale)
             let pageSize = CGSize(width: page.width, height: page.height)
             PageArt.draw(paper: paper, pdf: pdf, fitPDF: fitPDF, size: pageSize, overlay: overlay, in: cg)
-            InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, in: cg)
+            InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, images: images, in: cg)
             cg.restoreGState()
         }
     }
@@ -1595,7 +1603,10 @@ enum InkDrawing {
     /// path per stroke, so where it crosses itself it is no darker); older strokes and lines
     /// from Goodnotes keep the darker of themselves and what is under it (a highlighter's light
     /// colour never hides the page's text). See `PageStroke.m`.
-    static func draw(_ strokes: [PageStroke], unit: CGFloat, in cg: CGContext) {
+    /// The page's text boxes and pictures (carried in the list, `PageStroke.e`) are drawn first,
+    /// under the ink (`images`: the note's pictures).
+    static func draw(_ strokes: [PageStroke], unit: CGFloat, images: NoteImages? = nil, in cg: CGContext) {
+        ElementArt.draw(strokes.compactMap(\.e), unit: unit, images: images, in: cg)
         cg.saveGState()
         cg.setLineCap(.round)
         cg.setLineJoin(.round)

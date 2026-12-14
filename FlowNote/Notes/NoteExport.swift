@@ -82,6 +82,7 @@ enum NoteExport {
               let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox,
                                   [kCGPDFContextCreator as String: "FlowNote"] as CFDictionary) else { return Data() }
         let unit = CGFloat(source.unitWidth) / 1000  // page points per ink unit
+        let images = NoteImages(package: source.package)
         // Each exported page: from its original PDF page's space to the exported page's.
         var placed: [Placed?] = []
         for page in source.pages {
@@ -98,7 +99,7 @@ enum NoteExport {
                          overlay: withInk ? page.overlay : nil, in: ctx)
             if withInk {
                 let ink = page.ink ?? page.inkFile.flatMap { try? NoteFileStore.readInk(at: source.package, file: $0) } ?? []
-                InkDrawing.draw(ink, unit: unit, in: ctx)
+                InkDrawing.draw(ink, unit: unit, images: images, in: ctx)
             }
             ctx.restoreGState()
             ctx.endPDFPage()

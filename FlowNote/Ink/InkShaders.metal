@@ -143,6 +143,13 @@ fragment float4 tile_fragment(QuadOut in [[stage_in]],
     return float4(tile.sample(smp, in.uv).rgb, 1.0);
 }
 
+// A text box or picture (premultiplied BGRA), blended over the page; alpha is left at 1.
+fragment float4 element_fragment(QuadOut in [[stage_in]],
+                                 texture2d<float> picture [[texture(0)]],
+                                 sampler smp [[sampler(0)]]) {
+    return picture.sample(smp, in.uv);
+}
+
 fragment float4 solid_fragment(QuadOut in [[stage_in]],
                                constant float4 &color [[buffer(0)]]) {
     return color;

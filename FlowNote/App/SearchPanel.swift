@@ -159,7 +159,7 @@ enum SearchPicture {
         let size = CGSize(width: page.width, height: page.height)
         let region = region(around: mark, page: size, side: side)
         let paper = note.paper(of: page), pdf = note.pdfPage(of: page), overlay = note.overlayPage(of: page)
-        let fit = page.background.kind == .template, unit = note.toc.unitWidth
+        let fit = page.background.kind == .template, unit = note.toc.unitWidth, images = note.images
         let render: ([PageStroke]) -> Void = { ink in
             queue.async {
                 let format = UIGraphicsImageRendererFormat()
@@ -174,7 +174,7 @@ enum SearchPicture {
                     PageArt.draw(paper: paper, pdf: pdf, fitPDF: fit, size: size, overlay: overlay, in: cg)
                     SearchStyle.markOver.setFill()
                     for m in marks { cg.fill(m.insetBy(dx: -1.5, dy: -1)) }
-                    InkDrawing.draw(ink, unit: CGFloat(unit) / 1000, in: cg)
+                    InkDrawing.draw(ink, unit: CGFloat(unit) / 1000, images: images, in: cg)
                 }
                 DispatchQueue.main.async { done(image) }
             }
