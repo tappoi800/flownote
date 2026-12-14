@@ -121,6 +121,10 @@ final class TextBoxImageTests: XCTestCase {
         editor.tapForTesting(at: written.center, pencil: true)
         editor.tapForTesting(at: written.center, pencil: true)
         XCTAssertTrue(editor.isWritingTextForTesting, "a second tap on the held box writes in it")
+        // The caret went where it was tapped (the middle of the text): to the end, then typed.
+        let view = try XCTUnwrap(editor.textViewForTesting)
+        XCTAssertLessThan(view.selectedRange.location, view.attributedText.length, "the caret where the text was tapped")
+        view.selectedRange = NSRange(location: view.attributedText.length, length: 0)
         editor.typeForTesting("！")
         editor.endTextEditingForTesting()
         XCTAssertEqual(try box(editor).string, "はじめての テキスト！")

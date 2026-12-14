@@ -69,7 +69,8 @@ final class InkColorTests: XCTestCase {
         let editor = InkNoteViewController(note: note)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        // Narrow enough for the whole page to be on the screen at fit width.
+        window.frame = CGRect(x: 0, y: 0, width: 760, height: 1376)
         window.rootViewController = editor
         window.isHidden = false
         editor.view.layoutIfNeeded()
@@ -90,6 +91,8 @@ final class InkColorTests: XCTestCase {
             editor.handle(.move, [.init(location: p, time: 1 + Double(i) / 240)])
         }
         editor.handle(.up, [.init(location: points.last!, time: 1 + Double(points.count) / 240)])
+        // The stroke goes in once the scratch-out test (off the main thread) is done.
+        editor.finishLiftsForTesting()
     }
 
     /// A straight line from a to b (canvas units) in many samples.
@@ -214,10 +217,19 @@ final class InkColorTests: XCTestCase {
         }
         editor.syncForTesting()
 
-        // On the screen: the middle of each line is the pen's colour.
+        XCTAssertEqual(note.ink(0).count, checks.count + overlaps.count, "every line written is in the note")
+        XCTAssertTrue(note.ink(0).allSatisfy(\.paints), "written now: painted")
+
+        // On the screen: the middle of each line is the pen's colour. Waited for until the page's
+        // pictures (drawn in the background, in pieces) are all there, or 10 s.
         let probe = canvas(editor, note, CGPoint(x: 590, y: 110))  // navy, no ink
+        let photo = canvas(editor, note, CGPoint(x: 590, y: 430))  // the photo, no ink
         let shown = try frame(editor) { f in
             self.near(f.rgb(editor.framePixelForTesting(probe, frameWidth: f.width)), Self.navy, 6 / 255)
+                && !self.near(f.rgb(editor.framePixelForTesting(photo, frameWidth: f.width)), SIMD3(1, 1, 1), 6 / 255)
+                && checks.allSatisfy { check in
+                    self.near(f.rgb(editor.framePixelForTesting(self.canvas(editor, note, check.middle), frameWidth: f.width)), check.color)
+                }
         }
         var failures: [String] = []
         for check in checks {
@@ -286,8 +298,11 @@ final class InkColorTests: XCTestCase {
         let onWhite = canvas(editor, note, CGPoint(x: 350, y: CGFloat(textY)))
         let onNavy = canvas(editor, note, CGPoint(x: 160, y: 110))
         let expectedOnNavy = pointwiseMin(red, Self.navy)
+        // Waited for until the page's pictures (drawn in the background, in pieces) are there.
         let shown = try frame(editor) { f in
             self.near(f.rgb(editor.framePixelForTesting(onWhite, frameWidth: f.width)), highlighter, 6 / 255)
+                && self.near(f.rgb(editor.framePixelForTesting(onNavy, frameWidth: f.width)), expectedOnNavy, 6 / 255)
+                && max(f.rgb(editor.framePixelForTesting(onText, frameWidth: f.width)).max(), 0) <= 8 / 255
         }
         var failures: [String] = []
         let text = shown.rgb(editor.framePixelForTesting(onText, frameWidth: shown.width))
