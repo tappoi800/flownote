@@ -308,6 +308,17 @@ struct PageInkFile: Codable {
     var strokes: [PageStroke]
     var elements: [PageElement]?
 
+    init(formatVersion: Int = NoteFormat.currentVersion, strokes: [PageStroke], elements: [PageElement]?) {
+        self.formatVersion = formatVersion
+        self.strokes = strokes
+        self.elements = elements
+    }
+
+    /// The strokes alone, as a page file says it (tests: a file of another version).
+    init(formatVersion: Int, strokes: [PageStroke]) {
+        self.init(formatVersion: formatVersion, strokes: strokes, elements: nil)
+    }
+
     /// From a page's list as kept in memory: strokes and elements apart.
     init(strokes list: [PageStroke]) {
         strokes = list.filter { $0.e == nil }
