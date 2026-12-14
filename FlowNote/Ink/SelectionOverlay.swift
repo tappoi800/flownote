@@ -131,7 +131,6 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
             self?.pasteMenuShown = false
             self?.onAction?(.paste)
         }
-        paste.accessibilityIdentifier = "paste"
         return UIMenu(children: [paste])
     }
 

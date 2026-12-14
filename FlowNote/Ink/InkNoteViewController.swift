@@ -3964,7 +3964,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     private func startEditing(_ editor: TextBoxEditor) {
         if selection != nil { commitSelection() }
         textEditor = editor
-        inkView.hiddenElement = editor.stroke.map(ObjectIdentifier.init)
+        inkView.hiddenElement = editor.stroke.map { ObjectIdentifier($0) }
         view.insertSubview(editor.textView, belowSubview: overlay.view)
         editor.onChange = { [weak self] in
             self?.updateOverlay()
@@ -4158,7 +4158,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         manipulation = nil
         updateOverlay()
     }
-    var selectionBarItemsForTesting: [LassoBarView.Item] { selection.map(SelectionOverlay.barItems(for:)) ?? [] }
+    var selectionBarItemsForTesting: [LassoBarView.Item] { selection.map { SelectionOverlay.barItems(for: $0) } ?? [] }
     /// The paste menu out at a canvas point (as a long press there).
     func longPressForTesting(at p: CGPoint) {
         guard !clipboard.isEmpty else { return }
