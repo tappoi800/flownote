@@ -4173,6 +4173,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         overlay.showPaste(at: screenPointForTesting(p))
     }
     var pasteMenuShownForTesting: Bool { overlay.pasteMenuShown }
+    func hidePasteForTesting() { overlay.hidePaste() }
     /// The paste menu on screen, in this view's coordinates (nil: not found).
     func pasteMenuFrameForTesting() -> CGRect? { overlay.editMenuFrameForTesting(in: view) }
     /// Turns the held selection by `angle` with its rotate handle.
