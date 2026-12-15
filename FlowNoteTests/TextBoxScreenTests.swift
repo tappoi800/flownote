@@ -216,11 +216,10 @@ final class TextBoxScreenTests: XCTestCase {
         var note = try library.open(url)
         var (editor, window) = openEditor(note)
 
-        // Written, then a tap on empty space.
+        // Written, then a tap on empty space: only ends it.
         write(editor, at: canvas(editor, note, CGPoint(x: 80, y: 120)), "Hello テキスト")
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 400, y: 600)), pencil: true)
-        XCTAssertTrue(editor.isWritingTextForTesting, "a new box where tapped")
-        editor.endTextEditingForTesting()
+        XCTAssertFalse(editor.isWritingTextForTesting, "a tap while writing only ends it")
         var box = try only(editor)
         checkShown(editor, box, "01-written-tap-outside")
         XCTAssertEqual(try saved(editor, note).first?.string, "Hello テキスト", "saved")
@@ -476,7 +475,8 @@ extension TextBoxScreenTests {
     /// the dark pixels there; the caret's place and whether it is inside what the view shows.
     @discardableResult
     private func lines(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String) -> (lines: [Int], caretShown: Bool, caret: CGRect) {
-        spin(0.3)
+        // (Long enough for the note to finish scrolling the line above the keyboard.)
+        spin(0.8)
         guard let tv = editor.textViewForTesting else {
             XCTFail("\(name): not writing")
             return ([], false, .zero)
@@ -573,7 +573,10 @@ extension TextBoxScreenTests {
         let four = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("First") })
         checkShown(editor, four, "48-four-lines-ended")
 
-        // Written in again: a return in the middle.
+        // Written in again: a return in the middle. (Writing under the keyboard scrolled the note
+        // up and it stays there: back to the top first, where that box is on the screen.)
+        editor.contentOffsetForTesting = CGPoint(x: editor.contentOffsetForTesting.x, y: 0)
+        spin(0.3)
         box = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Line one") })
         editor.tapForTesting(at: box.center, pencil: true)
         editor.tapForTesting(at: box.center, pencil: true)
@@ -629,7 +632,7 @@ extension TextBoxScreenTests {
         }
     }
 
-    func testATapWithTheTextToolAlwaysMakesANewBoxThere() throws {
+    func testATapWhileWritingOnlyEndsItAndOtherwiseMakesANewBox() throws {
         let url = try library.create(title: "新しい箱", pdf: TextBoxImageTests.blankPDF())
         let note = try library.open(url)
         defer { library.close(note) }
@@ -638,47 +641,54 @@ extension TextBoxScreenTests {
 
         for pencil in [true, false] {
             let name = pencil ? "Pencil" : "finger"
-            // Writing: a tap on empty space ends the box and starts a new one there.
+            func texts() -> [String] { editor.elementsForTesting.filter(\.isText).map(\.string) }
+            // Nothing held: a tap on empty space makes a box there, written in.
             let a = canvas(editor, note, CGPoint(x: 80, y: pencil ? 120 : 520))
             editor.tapForTesting(at: a, pencil: pencil)
             XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap makes a box")
+            XCTAssertTrue(editor.textViewForTesting?.isFirstResponder ?? false, "\(name): the keyboard is up")
             editor.typeForTesting("First \(name)")
+            // Writing: a tap on empty space only ends it.
             let b = canvas(editor, note, CGPoint(x: 300, y: pencil ? 260 : 660))
+            let before = texts().count
             editor.tapForTesting(at: b, pencil: pencil)
-            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap while writing makes a new box there")
-            XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "First \(name)" }, "\(name): the first box is kept")
+            XCTAssertFalse(editor.isWritingTextForTesting, "\(name): a tap while writing ends it, and no new box")
+            XCTAssertEqual(texts().count, before + 1, "\(name): only the box written is added")
+            XCTAssertTrue(texts().contains("First \(name)"), "\(name): the box written is kept")
+            XCTAssertNil(editor.heldElementForTesting)
+            // Not writing: the same tap now makes a new box there.
+            editor.tapForTesting(at: b, pencil: pencil)
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap, not writing, makes a new box")
             let new = try XCTUnwrap(editor.textEditingElementForTesting)
-            XCTAssertEqual(CGFloat(new.x) + PageText.insets(new).left, b.x, accuracy: 1, "\(name): the new box's text starts at the tap")
-            XCTAssertEqual(new.string, "", "\(name): the new box is empty and written in")
-            XCTAssertTrue(editor.textViewForTesting?.isFirstResponder ?? false, "\(name): the keyboard is up for the new box")
-            // The new box left empty: a tap on empty space removes it and makes another.
-            let c = canvas(editor, note, CGPoint(x: 300, y: pencil ? 360 : 760))
-            editor.tapForTesting(at: c, pencil: pencil)
-            XCTAssertTrue(editor.isWritingTextForTesting)
+            XCTAssertEqual(CGFloat(new.x) + PageText.insets(new).left, b.x, accuracy: 1, "\(name): its text starts at the tap")
+            XCTAssertEqual(new.string, "")
+            // Left empty: a tap elsewhere removes it, and makes no other.
+            editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: pencil ? 360 : 760)), pencil: pencil)
+            XCTAssertFalse(editor.isWritingTextForTesting, "\(name): ended")
             XCTAssertFalse(editor.elementsForTesting.contains { $0.isText && $0.string.isEmpty }, "\(name): the empty box went")
-            editor.typeForTesting("Second \(name)")
-            editor.endTextEditingForTesting()
 
-            // A box held: a tap on empty space puts it down and makes a new box there.
+            // Writing: a tap on another box only ends this one; the next tap holds that box.
+            editor.tapForTesting(at: b, pencil: pencil)
+            editor.typeForTesting("Second \(name)")
             let first = try XCTUnwrap(editor.elementsForTesting.first { $0.string == "First \(name)" })
             editor.tapForTesting(at: first.center, pencil: pencil)
-            XCTAssertNotNil(editor.heldElementForTesting, "\(name): a tap on a box holds it")
-            XCTAssertFalse(editor.isWritingTextForTesting)
+            XCTAssertFalse(editor.isWritingTextForTesting, "\(name): writing ended")
+            XCTAssertNil(editor.heldElementForTesting, "\(name): the box tapped is not held yet")
+            XCTAssertTrue(texts().contains("Second \(name)"), "\(name): the box written is kept")
+            editor.tapForTesting(at: first.center, pencil: pencil)
+            XCTAssertEqual(editor.heldElementForTesting?.string, "First \(name)", "\(name): the next tap holds it")
+            // Held: a tap on empty space puts it down and makes a new box there.
             let d = canvas(editor, note, CGPoint(x: 120, y: pencil ? 440 : 840))
             editor.tapForTesting(at: d, pencil: pencil)
             XCTAssertNil(editor.heldElementForTesting, "\(name): the box held is put down")
             XCTAssertTrue(editor.isWritingTextForTesting, "\(name): and a new box is written in there")
-            XCTAssertEqual(CGFloat(try XCTUnwrap(editor.textEditingElementForTesting).x) + PageText.insets(first).left, d.x, accuracy: 1)
-
-            // Writing: a tap on another box ends this one and holds that one.
+            let third = try XCTUnwrap(editor.textEditingElementForTesting)
+            XCTAssertEqual(CGFloat(third.x) + PageText.insets(third).left, d.x, accuracy: 1)
             editor.typeForTesting("Third \(name)")
-            let second = try XCTUnwrap(editor.elementsForTesting.first { $0.string == "Second \(name)" })
-            editor.tapForTesting(at: second.center, pencil: pencil)
-            XCTAssertFalse(editor.isWritingTextForTesting, "\(name): writing ended")
-            XCTAssertEqual(editor.heldElementForTesting?.string, "Second \(name)", "\(name): the box tapped is held")
-            XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "Third \(name)" }, "\(name): the box written is kept")
-            // A second tap on it: written in.
-            editor.tapForTesting(at: second.center, pencil: pencil)
+            editor.endTextEditingForTesting()
+            // Held, a second tap on it: written in.
+            editor.tapForTesting(at: first.center, pencil: pencil)
+            editor.tapForTesting(at: first.center, pencil: pencil)
             XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a second tap writes in it")
             editor.endTextEditingForTesting()
         }
@@ -776,5 +786,321 @@ extension TextBoxScreenTests {
         XCTAssertTrue(editor.pressEscapeForTesting(), "Escape is a key command while writing")
         XCTAssertFalse(editor.isWritingTextForTesting, "Escape ends writing")
         XCTAssertEqual(Set(try saved(editor, note).map(\.string)), ["Keyboard closed", "Escape"], "both saved")
+    }
+}
+
+// MARK: - The frame while writing, the keyboard, turning
+
+extension TextBoxScreenTests {
+    /// The window as shown (with a grey block where the keyboard is, if given), saved as `name`.
+    @discardableResult
+    private func shoot(_ window: UIWindow, _ name: String, keyboard: CGRect? = nil) -> Shot {
+        spin(0.2)
+        var cover: UIView?
+        if let keyboard {
+            let v = UIView(frame: keyboard)
+            v.backgroundColor = UIColor(white: 0.82, alpha: 1)
+            window.addSubview(v)
+            cover = v
+        }
+        let shot = Shot(window)
+        cover?.removeFromSuperview()
+        if let dir = ProcessInfo.processInfo.environment["FLOWNOTE_SCREEN_DIR"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? shot.image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+        return shot
+    }
+
+    /// Pixels in `rect` (window points) that are not white or near it (a line drawn there).
+    private func marked(_ shot: Shot, in rect: CGRect) -> Int {
+        let r = CGRect(x: rect.minX * shot.scale, y: rect.minY * shot.scale, width: rect.width * shot.scale, height: rect.height * shot.scale)
+            .intersection(CGRect(x: 0, y: 0, width: shot.width, height: shot.height))
+        guard !r.isNull, r.width >= 1, r.height >= 1 else { return 0 }
+        var n = 0
+        for y in Int(r.minY)..<Int(r.maxY) {
+            for x in Int(r.minX)..<Int(r.maxX) {
+                let i = (y * shot.width + x) * 4
+                if min(shot.bytes[i], min(shot.bytes[i + 1], shot.bytes[i + 2])) < 200 { n += 1 }
+            }
+        }
+        return n
+    }
+
+    /// The outline drawn while writing: there, around the box as laid out (margins included),
+    /// and on the screen along its left edge (the margin there has no text).
+    private func checkOutline(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String,
+                              file: StaticString = #filePath, line: UInt = #line) throws -> CGRect {
+        spin(0.2)
+        let outline = try XCTUnwrap(editor.textEditingOutlineForTesting, "\(name): an outline while writing", file: file, line: line)
+        let corners = try XCTUnwrap(editor.textEditingCornersForTesting, file: file, line: line)
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        let view = try XCTUnwrap(editor.textViewForTesting, file: file, line: line)
+        let text = view.convert(view.bounds, to: editor.view)
+        for (a, b, what) in [(outline, box, "the box"), (outline, text, "the text view")] {
+            XCTAssertEqual(a.minX, b.minX, accuracy: 1, "\(name): left as \(what)", file: file, line: line)
+            XCTAssertEqual(a.minY, b.minY, accuracy: 1, "\(name): top as \(what)", file: file, line: line)
+            XCTAssertEqual(a.maxX, b.maxX, accuracy: 1, "\(name): right as \(what)", file: file, line: line)
+            XCTAssertEqual(a.maxY, b.maxY, accuracy: 1, "\(name): bottom as \(what)", file: file, line: line)
+        }
+        // On the screen: along the right part of its bottom edge (no text there; turned, still
+        // below the bars), a line every few points.
+        let shot = shoot(window, name)
+        let (left, right) = (corners[3], corners[2])
+        func along(_ f: CGFloat) -> CGPoint { CGPoint(x: left.x + (right.x - left.x) * f, y: left.y + (right.y - left.y) * f) }
+        // (Zoomed in, the box goes past the screen's edge: only the part on the screen.)
+        let onScreen = window.bounds.insetBy(dx: 6, dy: 6)
+        let end = stride(from: CGFloat(0.95), to: 0.05, by: -0.01).first { onScreen.contains(along($0)) } ?? 0.95
+        let samples = (0..<9).map { i -> Int in
+            let p = along(end * (0.55 + CGFloat(i) * 0.05))
+            return marked(shot, in: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3))
+        }
+        print("TEXTBOX OUTLINE \(name): outline \(outline.integral) box \(box.integral) text view \(text.integral) bottom edge \(samples)")
+        XCTAssertGreaterThanOrEqual(samples.filter { $0 > 0 }.count, 8, "\(name): the outline is drawn on the screen", file: file, line: line)
+        return outline
+    }
+
+    func testTheBoxBeingWrittenInShowsItsOutline() throws {
+        let url = try library.create(title: "枠", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 200)), pencil: true)
+        let empty = try checkOutline(editor, window, "71-outline-empty")
+        editor.typeForTesting("Outline")
+        let one = try checkOutline(editor, window, "72-outline-one-line")
+        XCTAssertEqual(one.height, empty.height, accuracy: 1)
+        editor.typeForTesting("\nSecond line")
+        let two = try checkOutline(editor, window, "73-outline-two-lines")
+        XCTAssertGreaterThan(two.height, one.height + 10, "a new line: the outline is taller")
+        editor.endTextEditingForTesting()
+        XCTAssertNil(editor.textEditingOutlineForTesting, "no outline once written")
+
+        // Zoomed in and out, and turned: the outline still on the text.
+        for (name, zoom) in [("74-outline-zoom-in", CGFloat(2)), ("75-outline-zoom-out", CGFloat(0.7))] {
+            editor.zoomForTesting(zoom)
+            editor.settleForTesting()
+            spin(0.5)
+            editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: 700)), pencil: true)
+            XCTAssertTrue(editor.isWritingTextForTesting)
+            editor.typeForTesting("Zoom\nzoomed")
+            _ = try checkOutline(editor, window, name)
+            editor.endTextEditingForTesting()
+        }
+        editor.zoomForTesting(1)
+        editor.settleForTesting()
+        spin(0.5)
+        var box = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Outline") })
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.rotateSelectionForTesting(by: .pi / 6)
+        editor.placeSelectionForTesting()
+        box = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Outline") })
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.tapForTesting(at: box.center, pencil: true)
+        XCTAssertTrue(editor.isWritingTextForTesting)
+        let turned = try checkOutline(editor, window, "76-outline-turned")
+        editor.typeForTesting("\nThird")
+        let taller = try checkOutline(editor, window, "77-outline-turned-taller")
+        XCTAssertGreaterThan(taller.height, turned.height + 5, "turned, a new line: the outline grows too")
+        editor.endTextEditingForTesting()
+    }
+
+    /// The keyboard's top in the editor view as the editor reads it.
+    private func keyboard(_ editor: InkNoteViewController, height: CGFloat) -> CGRect {
+        let b = editor.view.bounds
+        let frame = CGRect(x: 0, y: b.maxY - height, width: b.width, height: height)
+        let screen = editor.view.convert(frame, to: editor.view.window!.screen.coordinateSpace)
+        editor.keyboardForTesting(screen)
+        spin(0.8)
+        return frame
+    }
+
+    private func checkAboveKeyboard(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String, _ kb: CGRect,
+                                    exactly: Bool = true, file: StaticString = #filePath, line: UInt = #line) throws {
+        spin(0.8)
+        // The keyboard as the editor last heard of it: the one told here, or the simulator's own
+        // keyboard telling of itself after it.
+        let told = kb
+        let top = try XCTUnwrap(editor.keyboardTopForTesting, "\(name): a keyboard", file: file, line: line)
+        let kb = CGRect(x: told.minX, y: top, width: told.width, height: editor.view.bounds.maxY - top)
+        let caret = try XCTUnwrap(editor.textCaretRectForTesting, "\(name): a caret", file: file, line: line)
+        print("TEXTBOX KEYBOARD \(name): caret \(caret) keyboard told \(told.minY) top \(kb.minY) gap \(kb.minY - caret.maxY) " +
+              "offset \(editor.contentOffsetForTesting.y) max \(editor.maxContentOffsetForTesting) room \(editor.keyboardInsetForTesting)")
+        XCTAssertLessThanOrEqual(caret.maxY, kb.minY - InkNoteViewController.keyboardGap + 1,
+                                 "\(name): the caret's line is above the keyboard", file: file, line: line)
+        if exactly {
+            // 16 points above the keyboard it was lifted for: the one told here, or the
+            // simulator's own if that came after (a lower one does not move it back down).
+            let gap = kb.minY - caret.maxY, gapAbove = InkNoteViewController.keyboardGap
+            XCTAssertGreaterThanOrEqual(gap, gapAbove - 1.5, "\(name): 16 points above it", file: file, line: line)
+            XCTAssertLessThanOrEqual(gap, gapAbove + max(0, kb.minY - told.minY) + 1.5,
+                                     "\(name): no higher than 16 points above the keyboard it was lifted for", file: file, line: line)
+        }
+        let shot = shoot(window, name, keyboard: kb)
+        XCTAssertGreaterThan(shot.dark(in: CGRect(x: caret.minX - 60, y: caret.minY, width: 62, height: caret.height)), 0,
+                             "\(name): text by the caret", file: file, line: line)
+    }
+
+    func testWritingUnderTheKeyboardBringsTheLineAboveIt() throws {
+        let url = try library.create(title: "キーボードの上", pdf: TextBoxImageTests.blankPDF(pages: 2))
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        // Above the keyboard already: nothing moves.
+        editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: 300)), pencil: true)
+        editor.typeForTesting("Above")
+        let top = editor.contentOffsetForTesting
+        var kb = keyboard(editor, height: 420)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, top.y, accuracy: 0.5, "above the keyboard: not scrolled")
+        editor.endTextEditingForTesting()
+
+        // Started under it: the note goes up until the line is 16 points above it.
+        let start = editor.contentOffsetForTesting
+        editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: kb.minY + 150)), pencil: true)
+        editor.typeForTesting("Under the keyboard")
+        kb = keyboard(editor, height: 420)
+        try checkAboveKeyboard(editor, window, "81-keyboard-started-under", kb)
+        XCTAssertGreaterThan(editor.contentOffsetForTesting.y, start.y + 100, "scrolled up")
+        // New lines, typed and wrapped: kept above it.
+        editor.typeForTesting("\nTwo")
+        try checkAboveKeyboard(editor, window, "82-keyboard-new-line", kb)
+        editor.typeForTesting("\nThree\nFour")
+        try checkAboveKeyboard(editor, window, "83-keyboard-more-lines", kb)
+        editor.typeForTesting(" " + String(repeating: "wrapping onto the next line ", count: 6))
+        try checkAboveKeyboard(editor, window, "84-keyboard-wrapped", kb)
+        // A taller keyboard (the predictions bar, a turn): the same rule.
+        kb = keyboard(editor, height: 520)
+        try checkAboveKeyboard(editor, window, "85-keyboard-taller", kb)
+        // A smaller one (a hardware keyboard's bar): nothing to do, nothing moves back.
+        let offset = editor.contentOffsetForTesting
+        kb = keyboard(editor, height: 70)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, offset.y, accuracy: 0.5, "a smaller keyboard: not scrolled back")
+        try checkAboveKeyboard(editor, window, "86-keyboard-hardware", kb, exactly: false)
+        // Done: the note stays where it is.
+        editor.endTextEditingForTesting()
+        spin(0.3)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, offset.y, accuracy: 0.5, "ended: not scrolled back")
+        XCTAssertEqual(try saved(editor, note).count, 2)
+    }
+
+    func testWritingAtTheEndOfTheNoteAddsRoomUnderItForTheKeyboard() throws {
+        let url = try library.create(title: "いちばん下", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        editor.contentOffsetForTesting = CGPoint(x: editor.contentOffsetForTesting.x, y: editor.maxContentOffsetForTesting)
+        spin(0.3)
+        let page = editor.pageFramesForTesting[0]
+        let bottom = editor.screenPointForTesting(CGPoint(x: page.minX, y: page.maxY)).y
+        editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: bottom - 40)), pencil: true)
+        editor.typeForTesting("At the bottom of the page")
+        let kb = keyboard(editor, height: 420)
+        try checkAboveKeyboard(editor, window, "87-keyboard-page-bottom", kb)
+        XCTAssertGreaterThan(editor.keyboardInsetForTesting, 0, "room added under the page")
+        XCTAssertGreaterThan(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, "scrolled into it")
+        editor.typeForTesting("\nAnd one more line")
+        try checkAboveKeyboard(editor, window, "88-keyboard-page-bottom-new-line", kb)
+
+        // Done: no jump; the room goes as the note is scrolled back.
+        let offset = editor.contentOffsetForTesting
+        editor.keyboardForTesting(nil)
+        editor.endTextEditingForTesting()
+        spin(0.3)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, offset.y, accuracy: 0.5, "ended: the note does not jump")
+        XCTAssertEqual(editor.keyboardInsetForTesting, offset.y - editor.maxContentOffsetForTesting, accuracy: 1,
+                       "only the room on screen is left")
+        shoot(window, "89-keyboard-ended")
+        editor.contentOffsetForTesting = CGPoint(x: offset.x, y: editor.maxContentOffsetForTesting - 10)
+        spin(0.1)
+        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "scrolled back: the room is gone")
+        XCTAssertEqual(try saved(editor, note).first?.string, "At the bottom of the page\nAnd one more line")
+    }
+
+    // MARK: Turning snaps level and upright
+
+    private func degrees(_ d: CGFloat) -> CGFloat { d * .pi / 180 }
+
+    /// `a` and `b` the same turn (degrees, any number of whole turns apart).
+    private func sameTurn(_ a: CGFloat, _ b: CGFloat, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        var d = (a - b).truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 }
+        if d < -180 { d += 360 }
+        XCTAssertEqual(d, 0, accuracy: 0.01, "\(message): \(a)° for \(b)°", file: file, line: line)
+    }
+
+    /// One drag of the rotate handle through `hand` (degrees from where it was taken): the turn
+    /// to the page after each is `want`; `taps` light taps meanwhile.
+    private func checkTurning(_ editor: InkNoteViewController, _ name: String, hand: [CGFloat], want: [CGFloat], taps: Int,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let before = editor.rotationSnapFeedbacksForTesting
+        let got = editor.dragRotationForTesting(through: hand.map(degrees))
+        print("TEXTBOX TURN \(name): hand \(hand) -> page \(got.map { ($0 * 100).rounded() / 100 }) taps \(editor.rotationSnapFeedbacksForTesting - before)")
+        XCTAssertEqual(got.count, want.count, file: file, line: line)
+        for (i, (g, w)) in zip(got, want).enumerated() { sameTurn(g, w, "\(name) step \(i + 1) (hand \(hand[i])°)", file: file, line: line) }
+        XCTAssertEqual(editor.rotationSnapFeedbacksForTesting - before, taps, "\(name): light taps", file: file, line: line)
+    }
+
+    func testTurningSnapsLevelAndUprightToThePage() throws {
+        let url = try library.create(title: "回転", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let k = Float(1000 / note.toc.unitWidth)
+        note.apply([0: [PageStroke(p: [100 * k, 600 * k, 300 * k, 640 * k], w: 2, c: [0, 0, 0])]], origin: nil)
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+        spin(0.3)
+        // 0° (held at it from the start, no tap), free past 5°, held at 90°, 180°, 270° and 360°.
+        let hand: [CGFloat] = [3, 4.9, 5.5, 10, 30, 85.5, 92, 95.5, 177, 184, 266, 274.5, 358]
+        let want: [CGFloat] = [0, 0, 5.5, 10, 30, 90, 90, 95.5, 180, 180, 270, 270, 0]
+
+        // The lasso, turned with the transform button.
+        editor.setToolForTesting(.lasso)
+        editor.lassoForTesting(editor.pageFramesForTesting[0].insetBy(dx: 2, dy: 2))
+        editor.lassoActionForTesting(.transform)
+        XCTAssertNotNil(editor.selectionForTesting)
+        checkTurning(editor, "lasso", hand: hand, want: want, taps: 4)
+        _ = editor.dragRotationForTesting(through: [degrees(88)])
+        shoot(window, "91-turn-lasso-snapped")
+        editor.placeSelectionForTesting()
+        let line = try XCTUnwrap(editor.canvasStrokesForTesting.first?.points)
+        let xs = line.map(\.x), ys = line.map(\.y)
+        print("TEXTBOX TURN lasso placed: width \(xs.max()! - xs.min()!) height \(ys.max()! - ys.min()!)")
+
+        editor.setToolForTesting(.text)
+        // A text box turned 10° already: held at 0° and 90° to the page, not to where it was.
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 200)), pencil: true)
+        editor.typeForTesting("Turned text")
+        editor.endTextEditingForTesting()
+        var box = try XCTUnwrap(editor.elementsForTesting.first { $0.isText })
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.rotateSelectionForTesting(by: degrees(10))
+        editor.placeSelectionForTesting()
+        box = try XCTUnwrap(editor.elementsForTesting.first { $0.isText })
+        XCTAssertEqual(box.rotation, degrees(10), accuracy: 0.001)
+        editor.tapForTesting(at: box.center, pencil: true)
+        checkTurning(editor, "text box from 10°", hand: [-3, -6, -12, -16, 78, 84, 86], want: [7, 0, 0, -6, 90, 90, 96], taps: 2)
+        _ = editor.dragRotationForTesting(through: [degrees(-97)])
+        editor.placeSelectionForTesting()
+        box = try XCTUnwrap(editor.elementsForTesting.first { $0.isText })
+        XCTAssertEqual(box.rotation, 0, accuracy: 0.0001, "put down level")
+        checkShown(editor, box, "93-turn-text-level")
+        XCTAssertEqual(CGFloat(try XCTUnwrap(try saved(editor, note).first { $0.isText }).r ?? 0), 0, accuracy: 0.0001, "saved level")
+
+        // A picture.
+        editor.addPictureForTesting(TextBoxImageTests.picturePNG())
+        XCTAssertNotNil(editor.heldElementForTesting)
+        checkTurning(editor, "picture", hand: hand, want: want, taps: 4)
+        _ = editor.dragRotationForTesting(through: [degrees(-93)])
+        editor.placeSelectionForTesting()
+        let picture = try only(editor, picture: true)
+        sameTurn(picture.rotation * 180 / .pi, -90, "the picture put down upright")
+        shoot(window, "92-turn-picture-snapped")
     }
 }
