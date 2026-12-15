@@ -500,7 +500,7 @@ extension TextBoxScreenTests {
         for r in rects where r.width > 1 { darks.append(shot.dark(in: toWindow(r))) }
         var caret = CGRect.null
         if let end = tv.selectedTextRange?.end { caret = tv.caretRect(for: end) }
-        let caretShown = !caret.isNull && tv.bounds.insetBy(dx: -1, dy: -1).contains(CGPoint(x: caret.midX, y: caret.midY))
+        let caretShown = !caret.isNull && caret.height > 10 && tv.bounds.insetBy(dx: -1, dy: -1).contains(CGPoint(x: caret.midX, y: caret.midY))
         let cursorViews = Self.views(in: tv) { String(describing: type(of: $0)).lowercased().contains("cursor") }
             .map { "\(type(of: $0)) \($0.convert($0.bounds, to: tv).integral) alpha \($0.alpha) hidden \($0.isHidden)" }
         print("""
@@ -510,6 +510,8 @@ extension TextBoxScreenTests {
         transform \(tv.transform) inset \(inset)
         TEXTBOX LINES \(name): line rects \(rects.map { $0.integral }) extra \(extra.integral) dark per line \(darks)
         TEXTBOX LINES \(name): caret \(caret.integral) shown \(caretShown) cursor views \(cursorViews)
+        TEXTBOX LINES \(name): container \(tv.textContainer.size) heightTracks \(tv.textContainer.heightTracksTextView) \
+        widthTracks \(tv.textContainer.widthTracksTextView)
         """)
         return (darks, caretShown, caret)
     }

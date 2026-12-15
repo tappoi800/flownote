@@ -76,3 +76,31 @@ final class TextArtProbeTests: XCTestCase {
         XCTAssertGreaterThan(background, 100, "drawn on another thread too")
     }
 }
+
+/// A text view set up as the text box's (TextKit 1, no scrolling, laid out in a fixed width): how
+/// tall its text container is once the view has a size, and how many lines it lays out.
+final class TextViewContainerProbeTests: XCTestCase {
+    func testHowManyLinesATextViewWithoutScrollingLaysOut() {
+        let tv = UITextView(usingTextLayoutManager: false)
+        tv.isScrollEnabled = false
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainer.widthTracksTextView = false
+        tv.textContainer.size = CGSize(width: 300, height: .greatestFiniteMagnitude)
+        print("TEXTVIEW PROBE set up: container \(tv.textContainer.size) heightTracks \(tv.textContainer.heightTracksTextView)")
+        tv.bounds = CGRect(x: 0, y: 0, width: 300, height: 40)
+        tv.text = "Line one\nLine two\nLine three"
+        let manager = tv.layoutManager
+        manager.ensureLayout(for: tv.textContainer)
+        var n = 0
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: tv.textContainer)) { _, _, _, _, _ in n += 1 }
+        print("TEXTVIEW PROBE sized 40 high: container \(tv.textContainer.size) heightTracks \(tv.textContainer.heightTracksTextView) lines \(n) used \(manager.usedRect(for: tv.textContainer))")
+        tv.textContainer.heightTracksTextView = false
+        tv.textContainer.size = CGSize(width: 300, height: .greatestFiniteMagnitude)
+        tv.bounds = CGRect(x: 0, y: 0, width: 300, height: 41)
+        manager.ensureLayout(for: tv.textContainer)
+        n = 0
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: tv.textContainer)) { _, _, _, _, _ in n += 1 }
+        print("TEXTVIEW PROBE not tracking: container \(tv.textContainer.size) lines \(n) used \(manager.usedRect(for: tv.textContainer))")
+        XCTAssertEqual(n, 3, "laid out in full once the container does not follow the view's height")
+    }
+}
