@@ -475,7 +475,8 @@ extension TextBoxScreenTests {
     /// the dark pixels there; the caret's place and whether it is inside what the view shows.
     @discardableResult
     private func lines(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String) -> (lines: [Int], caretShown: Bool, caret: CGRect) {
-        spin(0.3)
+        // (Long enough for the note to finish scrolling the line above the keyboard.)
+        spin(0.8)
         guard let tv = editor.textViewForTesting else {
             XCTFail("\(name): not writing")
             return ([], false, .zero)
@@ -840,15 +841,16 @@ extension TextBoxScreenTests {
             XCTAssertEqual(a.maxX, b.maxX, accuracy: 1, "\(name): right as \(what)", file: file, line: line)
             XCTAssertEqual(a.maxY, b.maxY, accuracy: 1, "\(name): bottom as \(what)", file: file, line: line)
         }
-        // On the screen: along its left edge (the margin there has no text), a line every few points.
+        // On the screen: along the right part of its bottom edge (no text there; turned, still
+        // below the bars), a line every few points.
         let shot = shoot(window, name)
-        let (top, bottom) = (corners[0], corners[3])
-        let samples = (1...9).map { i -> Int in
-            let f = CGFloat(i) / 10
-            let p = CGPoint(x: top.x + (bottom.x - top.x) * f, y: top.y + (bottom.y - top.y) * f)
+        let (left, right) = (corners[3], corners[2])
+        let samples = (0..<9).map { i -> Int in
+            let f = 0.55 + CGFloat(i) * 0.05
+            let p = CGPoint(x: left.x + (right.x - left.x) * f, y: left.y + (right.y - left.y) * f)
             return marked(shot, in: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3))
         }
-        print("TEXTBOX OUTLINE \(name): outline \(outline.integral) box \(box.integral) text view \(text.integral) left edge \(samples)")
+        print("TEXTBOX OUTLINE \(name): outline \(outline.integral) box \(box.integral) text view \(text.integral) bottom edge \(samples)")
         XCTAssertGreaterThanOrEqual(samples.filter { $0 > 0 }.count, 8, "\(name): the outline is drawn on the screen", file: file, line: line)
         return outline
     }
@@ -913,9 +915,13 @@ extension TextBoxScreenTests {
     private func checkAboveKeyboard(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String, _ kb: CGRect,
                                     exactly: Bool = true, file: StaticString = #filePath, line: UInt = #line) throws {
         spin(0.8)
-        XCTAssertEqual(editor.keyboardTopForTesting ?? -1, kb.minY, accuracy: 0.5, "\(name): the keyboard as told", file: file, line: line)
+        // The keyboard as the editor last heard of it: the one told here, or the simulator's own
+        // keyboard telling of itself after it.
+        let told = kb
+        let top = try XCTUnwrap(editor.keyboardTopForTesting, "\(name): a keyboard", file: file, line: line)
+        let kb = CGRect(x: told.minX, y: top, width: told.width, height: editor.view.bounds.maxY - top)
         let caret = try XCTUnwrap(editor.textCaretRectForTesting, "\(name): a caret", file: file, line: line)
-        print("TEXTBOX KEYBOARD \(name): caret \(caret) keyboard top \(kb.minY) gap \(kb.minY - caret.maxY) " +
+        print("TEXTBOX KEYBOARD \(name): caret \(caret) keyboard told \(told.minY) top \(kb.minY) gap \(kb.minY - caret.maxY) " +
               "offset \(editor.contentOffsetForTesting.y) max \(editor.maxContentOffsetForTesting) room \(editor.keyboardInsetForTesting)")
         XCTAssertLessThanOrEqual(caret.maxY, kb.minY - InkNoteViewController.keyboardGap + 1,
                                  "\(name): the caret's line is above the keyboard", file: file, line: line)
