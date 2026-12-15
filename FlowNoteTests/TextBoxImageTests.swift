@@ -96,18 +96,20 @@ final class TextBoxImageTests: XCTestCase {
         editor.typeForTesting("はじめての テキスト")
         spin()
 
-        // A tap elsewhere while writing: the box is done, and a new one is written in there.
+        // A tap elsewhere while writing: the box is done, and nothing more.
         let elsewhere = canvas(editor, note, CGPoint(x: 300, y: 500))
         editor.tapForTesting(at: elsewhere, pencil: true)
-        XCTAssertTrue(editor.isWritingTextForTesting, "a tap while writing makes a new box there")
+        XCTAssertFalse(editor.isWritingTextForTesting, "a tap while writing only ends it")
         XCTAssertEqual(try box(editor).string, "はじめての テキスト")
+        // Not writing: a tap there makes a new box, its text starting at the tap.
+        editor.tapForTesting(at: elsewhere, pencil: true)
+        XCTAssertTrue(editor.isWritingTextForTesting, "a tap, not writing, makes a new box there")
         XCTAssertEqual(try XCTUnwrap(editor.textEditingElementForTesting).x, Float(elsewhere.x) - Float(PageText.insets(try box(editor)).left),
                        accuracy: 1, "the new box's text starts at the tap")
 
-        // A finger tap on empty space: the empty box goes, and a new one is written in.
+        // A finger tap on empty space while the new box is empty: it goes, and no other is made.
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: 700)), pencil: false)
-        XCTAssertTrue(editor.isWritingTextForTesting, "a finger tap on empty space makes a box too")
-        editor.endTextEditingForTesting()
+        XCTAssertFalse(editor.isWritingTextForTesting, "a finger tap while writing only ends it")
         XCTAssertEqual(editor.elementsForTesting.count, 1, "an empty box is not kept")
 
         // A tap on the box: held as a block (no keyboard); a tap on its text again: written in.
