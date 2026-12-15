@@ -573,7 +573,10 @@ extension TextBoxScreenTests {
         let four = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("First") })
         checkShown(editor, four, "48-four-lines-ended")
 
-        // Written in again: a return in the middle.
+        // Written in again: a return in the middle. (Writing under the keyboard scrolled the note
+        // up and it stays there: back to the top first, where that box is on the screen.)
+        editor.contentOffsetForTesting = CGPoint(x: editor.contentOffsetForTesting.x, y: 0)
+        spin(0.3)
         box = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Line one") })
         editor.tapForTesting(at: box.center, pencil: true)
         editor.tapForTesting(at: box.center, pencil: true)
@@ -845,9 +848,12 @@ extension TextBoxScreenTests {
         // below the bars), a line every few points.
         let shot = shoot(window, name)
         let (left, right) = (corners[3], corners[2])
+        func along(_ f: CGFloat) -> CGPoint { CGPoint(x: left.x + (right.x - left.x) * f, y: left.y + (right.y - left.y) * f) }
+        // (Zoomed in, the box goes past the screen's edge: only the part on the screen.)
+        let onScreen = window.bounds.insetBy(dx: 6, dy: 6)
+        let end = stride(from: CGFloat(0.95), to: 0.05, by: -0.01).first { onScreen.contains(along($0)) } ?? 0.95
         let samples = (0..<9).map { i -> Int in
-            let f = 0.55 + CGFloat(i) * 0.05
-            let p = CGPoint(x: left.x + (right.x - left.x) * f, y: left.y + (right.y - left.y) * f)
+            let p = along(end * (0.55 + CGFloat(i) * 0.05))
             return marked(shot, in: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3))
         }
         print("TEXTBOX OUTLINE \(name): outline \(outline.integral) box \(box.integral) text view \(text.integral) bottom edge \(samples)")
@@ -926,8 +932,12 @@ extension TextBoxScreenTests {
         XCTAssertLessThanOrEqual(caret.maxY, kb.minY - InkNoteViewController.keyboardGap + 1,
                                  "\(name): the caret's line is above the keyboard", file: file, line: line)
         if exactly {
-            XCTAssertEqual(caret.maxY, kb.minY - InkNoteViewController.keyboardGap, accuracy: 1.5,
-                           "\(name): 16 points above it", file: file, line: line)
+            // 16 points above the keyboard it was lifted for: the one told here, or the
+            // simulator's own if that came after (a lower one does not move it back down).
+            let gap = kb.minY - caret.maxY, gapAbove = InkNoteViewController.keyboardGap
+            XCTAssertGreaterThanOrEqual(gap, gapAbove - 1.5, "\(name): 16 points above it", file: file, line: line)
+            XCTAssertLessThanOrEqual(gap, gapAbove + max(0, kb.minY - told.minY) + 1.5,
+                                     "\(name): no higher than 16 points above the keyboard it was lifted for", file: file, line: line)
         }
         let shot = shoot(window, name, keyboard: kb)
         XCTAssertGreaterThan(shot.dark(in: CGRect(x: caret.minX - 60, y: caret.minY, width: 62, height: caret.height)), 0,
