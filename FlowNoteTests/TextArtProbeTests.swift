@@ -85,7 +85,7 @@ final class TextViewContainerProbeTests: XCTestCase {
         tv.isScrollEnabled = false
         tv.textContainer.lineFragmentPadding = 0
         tv.textContainer.widthTracksTextView = false
-        tv.textContainer.size = CGSize(width: 300, height: .greatestFiniteMagnitude)
+        tv.textContainer.size = CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
         print("TEXTVIEW PROBE set up: container \(tv.textContainer.size) heightTracks \(tv.textContainer.heightTracksTextView)")
         tv.bounds = CGRect(x: 0, y: 0, width: 300, height: 40)
         tv.text = "Line one\nLine two\nLine three"
@@ -95,7 +95,7 @@ final class TextViewContainerProbeTests: XCTestCase {
         manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: tv.textContainer)) { _, _, _, _, _ in n += 1 }
         print("TEXTVIEW PROBE sized 40 high: container \(tv.textContainer.size) heightTracks \(tv.textContainer.heightTracksTextView) lines \(n) used \(manager.usedRect(for: tv.textContainer))")
         tv.textContainer.heightTracksTextView = false
-        tv.textContainer.size = CGSize(width: 300, height: .greatestFiniteMagnitude)
+        tv.textContainer.size = CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
         tv.bounds = CGRect(x: 0, y: 0, width: 300, height: 41)
         manager.ensureLayout(for: tv.textContainer)
         n = 0
