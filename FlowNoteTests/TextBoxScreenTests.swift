@@ -442,15 +442,16 @@ extension TextBoxScreenTests {
             }
             self.image = image
             let cg = image.cgImage!
-            width = cg.width
-            height = cg.height
+            let w = cg.width, h = cg.height
+            width = w
+            height = h
             scale = 2
-            var data = [UInt8](repeating: 0, count: width * height * 4)
+            var data = [UInt8](repeating: 0, count: w * h * 4)
             data.withUnsafeMutableBytes { raw in
-                let ctx = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             }
             bytes = data
         }
