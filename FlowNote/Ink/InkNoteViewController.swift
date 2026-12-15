@@ -2435,7 +2435,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
     /// Draws a frame now and hands over its texture (`RenderCore.captureForTesting`).
     func redrawForTesting() { renderer.setNeedsRender() }
-    var contentOffsetForTesting: CGPoint { scrollView.contentOffset }
+    var contentOffsetForTesting: CGPoint {
+        get { scrollView.contentOffset }
+        set { scrollView.contentOffset = newValue }
+    }
     var pagesFrameForTesting: CGRect { scrollView.frame }
     // The lasso, for tests: circle a rectangle (canvas units), press a button, put it down.
     var lassoBarForTesting: LassoBarView { overlay.bar }
@@ -4308,10 +4311,6 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     }
     var keyboardTopForTesting: CGFloat? { keyboardTop }
     var keyboardInsetForTesting: CGFloat { keyboardInset }
-    var contentOffsetForTesting: CGPoint {
-        get { scrollView.contentOffset }
-        set { scrollView.contentOffset = newValue }
-    }
     /// The furthest the note scrolls down without the room added for the keyboard.
     var maxContentOffsetForTesting: CGFloat { max(scrollView.contentSize.height - scrollView.bounds.height, 0) }
     var textEditingElementForTesting: PageElement? { textEditor?.current }
