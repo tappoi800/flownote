@@ -1099,8 +1099,22 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case side(edge: Int, start: PageElement)
     }
     private var manipulation: Manipulation?
+    /// Turning: the quarter turn (0-3: 0°, 90°, 180°, 270° to the page) the selection is held at.
+    private var rotationSnap: Int?
+    /// Within this of level or upright, a turn is held there.
+    static let rotationSnapAngle: CGFloat = 5 * .pi / 180
+    private var rotationSnapFeedbacks = 0
     /// Writing in a text box (the text tool).
     private var textEditor: TextBoxEditor?
+    /// The keyboard's frame on the screen (nil: none out).
+    private var keyboardScreenFrame: CGRect?
+    /// Room added under the last page while writing near it (points), so the line written on can
+    /// come above the keyboard.
+    private var keyboardInset: CGFloat = 0
+    /// Where the note is scrolling to, to bring the caret's line above the keyboard.
+    private var caretScrollTarget: CGFloat?
+    /// The caret's line is kept this far above the keyboard (points).
+    static let keyboardGap: CGFloat = 16
     /// The Pencil touched down with the text tool here (a tap there makes or picks a text box).
     private var textPencilStart: CGPoint?
     /// This touch only ended writing or put a selection down: it makes no new text box.
@@ -1421,7 +1435,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         overlay.update(lasso: lassoPoints, selection: selection,
                        toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
                        handleOffset: 30 / max(t.scale, 0.01),
-                       barHidden: manipulation != nil || pencilManipulating)
+                       barHidden: manipulation != nil || pencilManipulating,
+                       editing: textEditor?.frameCorners)
     }
 
     /// Where canvas (0, 0) is in the Metal view and the points per canvas unit, as currently shown
@@ -1450,6 +1465,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         updateZoomOutLimit()
         applyDebugOptionsIfNeeded()
+        // Turned, or the window resized: the line written on kept above the keyboard.
+        if textEditor != nil { DispatchQueue.main.async { self.keepCaretAboveKeyboard() } }
     }
 
     // MARK: - Controls (prototype)
@@ -1584,6 +1601,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // The eraser's size: kept with the pen's settings (the same in every window).
         shownEraserSize = PenSettings.shared.eraserSize
         NotificationCenter.default.addObserver(self, selector: #selector(penSettingsChanged), name: PenSettings.changed, object: nil)
+        // Writing in a text box: its line kept above the keyboard.
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanged(_:)), name: name, object: nil)
+        }
         // Search hits: highlight layer and the ◀︎ n / m ▶︎ ✕ bar.
         // iPad: the matches coloured as Goodnotes does (see `SearchStyle.markOver`); the iPhone's
         // single hit keeps its outline.
@@ -2330,7 +2351,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// (the pages and the ink then shake). The render thread reads where the view is, so the
     /// pages, their PDF, the shadows and the ink all follow the same place.
     private func centerContent() {
-        if scrollView.contentInset != .zero { scrollView.contentInset = .zero }
+        let insets = UIEdgeInsets(top: 0, left: 0, bottom: keyboardInset, right: 0)
+        if scrollView.contentInset != insets { scrollView.contentInset = insets }
         let x = max(scrollView.bounds.width, scrollView.contentSize.width) / 2
         if abs(contentView.center.x - x) > 0.0001 { contentView.center.x = x }
     }
@@ -2506,8 +2528,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let x = min(max(scrollView.contentOffset.x, minX), maxX)
             if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
         }
+        if textEditor == nil, caretScrollTarget == nil { shrinkKeyboardInset() }
         guard scrollView.isDragging, !viewingOnly, !readingMode else { return }
-        let beyond = scrollView.contentOffset.y + scrollView.bounds.height - max(scrollView.contentSize.height, scrollView.bounds.height)
+        let beyond = scrollView.contentOffset.y + scrollView.bounds.height - keyboardInset
+            - max(scrollView.contentSize.height, scrollView.bounds.height)
         setPullArmed(beyond > CGFloat(pullSlider.value))
     }
 
@@ -2552,6 +2576,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         FrameLog.shared.mark("スクロールのアニメーション終了")
+        caretScrollTarget = nil
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -2578,7 +2603,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func snapped(_ offset: CGPoint) -> CGPoint {
         let minX: CGFloat = 0
         let maxX = max(scrollView.contentSize.width - scrollView.bounds.width, minX)
-        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height + keyboardInset, 0)
         let p = pixel
         return CGPoint(
             x: (min(max(offset.x, minX), maxX) / p).rounded() * p,
@@ -2720,11 +2745,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
             overlay.hidePaste()
             textTapConsumed = false
-            // Writing in a text box: a touch elsewhere ends it; with the text tool the tap goes on
-            // (a new box there, or the box there held).
+            // Writing in a text box: a touch elsewhere only ends it (no new box, nothing held).
             if textEditor != nil {
                 endTextEditing()
-                textTapConsumed = tool != .text
+                textTapConsumed = true
             }
             if let selection, let handle = selection.hit(first.location, tolerance: touchTolerance, handleOffset: handleOffset) {
                 beginManipulation(handle, at: first.location)
@@ -3227,6 +3251,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         case .rotate:
             let c = selection.frameCenter
             manipulation = .rotate(center: c, startAngle: atan2(point.y - c.y, point.x - c.x), startTransform: t)
+            rotationSnap = Self.quarterTurn(of: t).snap
+            impactFeedback.prepare()
         case .side(let edge):
             guard let element = selection.strokes.first?.element else { return }
             manipulation = .side(edge: edge, start: element)
@@ -3246,7 +3272,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let s = max(hypot(point.x - anchor.x, point.y - anchor.y) / d0, 0.05)
             selection.transform = t0.concatenating(about(anchor, CGAffineTransform(scaleX: s, y: s)))
         case let .rotate(c, a0, t0):
-            let angle = atan2(point.y - c.y, point.x - c.x) - a0
+            var angle = atan2(point.y - c.y, point.x - c.x) - a0
+            // Level or upright to the page (0°, 90°, 180°, 270°) within 5°: held there, with a
+            // light tap as it takes hold; turned further, free again.
+            let turn = Self.quarterTurn(of: t0.concatenating(about(c, CGAffineTransform(rotationAngle: angle))))
+            if turn.snap != nil { angle -= turn.off }
+            if turn.snap != rotationSnap {
+                if turn.snap != nil {
+                    impactFeedback.impactOccurred()
+                    rotationSnapFeedbacks += 1
+                }
+                rotationSnap = turn.snap
+            }
             selection.transform = t0.concatenating(about(c, CGAffineTransform(rotationAngle: angle)))
         case let .side(edge, start):
             // The box's own width: the edge follows the touch (in the box's upright space); the
@@ -3268,6 +3305,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         inkView.selection = selection.render
         updateOverlay()
+    }
+
+    /// How a transform is turned to the page: the nearest quarter turn (0-3) if within
+    /// `rotationSnapAngle` of it, and how far off it it is (radians).
+    static func quarterTurn(of t: CGAffineTransform) -> (snap: Int?, off: CGFloat) {
+        let angle = atan2(t.b, t.a)
+        let quarter = (angle / (.pi / 2)).rounded()
+        let off = angle - quarter * .pi / 2
+        guard abs(off) <= rotationSnapAngle + 1e-9 else { return (nil, off) }
+        return ((Int(quarter) % 4 + 4) % 4, off)
     }
 
     /// Put the selection down where it is: its transform is baked into points and widths. Taking
@@ -3460,6 +3507,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        caretScrollTarget = nil
         dropPicture("scroll")
         overlay.hidePaste()
         FrameLog.shared.begin("スクロール")
@@ -3901,14 +3949,14 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         }
     }
 
-    /// A finger tap on the page: ends writing in a text box or puts a selection down; with the
-    /// text tool, a tap on the text box held starts writing in it. Then (with the text tool, or
-    /// nothing was ended or put down) a picture tapped is held as a block (whatever the tool);
-    /// else, with the text tool, as a Pencil tap (a new box, or the box there held).
+    /// A finger tap on the page: only ends writing in a text box; or puts a selection down (with
+    /// the text tool, a tap on the text box held starts writing in it). Then (with the text tool,
+    /// or nothing was put down) a picture tapped is held as a block (whatever the tool); else,
+    /// with the text tool, as a Pencil tap (a new box, or the box there held).
     private func fingerTap(at p: CGPoint) {
         if textEditor != nil {
             endTextEditing()
-            if tool != .text { return }
+            return
         }
         if let selection {
             if let hit = selection.hit(p, tolerance: touchTolerance, handleOffset: handleOffset) {
@@ -3989,6 +4037,8 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         editor.onChange = { [weak self] in
             self?.updateOverlay()
             self?.updateTextBar()
+            // A new line, or text wrapping onto one: kept above the keyboard (once laid out).
+            DispatchQueue.main.async { self?.keepCaretAboveKeyboard() }
         }
         // The keyboard closed (its own button): done writing, as a tap elsewhere. Not while a
         // picker of the sub bar (fonts, colours) is up over the editor.
@@ -3999,6 +4049,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         updateOverlay()
         editor.textView.becomeFirstResponder()
         updateTextBar()
+        DispatchQueue.main.async { self.keepCaretAboveKeyboard() }
     }
 
     /// Escape on a keyboard ends writing (as closing the on-screen keyboard).
@@ -4027,6 +4078,13 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         editor.textView.resignFirstResponder()
         editor.textView.removeFromSuperview()
         inkView.hiddenElement = nil
+        // The note stays where it was scrolled to; the room added under the last page goes, as
+        // far as it is off screen (the rest as the note is scrolled back up).
+        if caretScrollTarget != nil {
+            caretScrollTarget = nil
+            scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        }
+        shrinkKeyboardInset()
         let empty = element.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let stroke = editor.stroke, let index = inkView.strokes.firstIndex(where: { $0 === stroke }) {
             if empty {
@@ -4043,6 +4101,59 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         updateHistoryButtons()
         updateTextBar()
         updateOverlay()
+    }
+
+    // MARK: Keeping the line written on above the keyboard
+
+    @objc private func keyboardFrameChanged(_ note: Notification) {
+        let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        keyboardScreenFrame = note.name == UIResponder.keyboardWillHideNotification ? nil : frame
+        if textEditor != nil { DispatchQueue.main.async { self.keepCaretAboveKeyboard() } }
+    }
+
+    /// The top of the keyboard in this view (nil: none, or one floating over the page).
+    private var keyboardTop: CGFloat? {
+        guard let frame = keyboardScreenFrame, let window = view.window, frame.height > 0 else { return nil }
+        let local = view.convert(frame, from: window.screen.coordinateSpace)
+        let over = local.intersection(view.bounds)
+        guard !over.isNull, over.height > 0, local.maxY >= view.bounds.maxY - 1 else { return nil }
+        return over.minY
+    }
+
+    /// Writing: when the line the caret is on is under the keyboard (or less than `keyboardGap`
+    /// above it), the note is scrolled up smoothly, just enough to bring it `keyboardGap` above
+    /// the keyboard (as iOS's own apps lift a field over the keyboard). Near the end of the note,
+    /// room is added under the last page for it. Never scrolled the other way.
+    private func keepCaretAboveKeyboard() {
+        guard let editor = textEditor, let top = keyboardTop else { return }
+        updateOverlay()
+        guard let caret = editor.caretRect(in: view) else { return }
+        // A scroll for it already on its way: where the caret will be when it is done.
+        let pending = (caretScrollTarget ?? scrollView.contentOffset.y) - scrollView.contentOffset.y
+        let under = caret.maxY - pending - (top - Self.keyboardGap)
+        guard under > 0.5 else { return }
+        let target = scrollView.contentOffset.y + pending + under
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
+        let room = max(0, ceil(target - maxY))
+        if room > keyboardInset { setKeyboardInset(room) }
+        let offset = snapped(CGPoint(x: scrollView.contentOffset.x, y: target))
+        guard abs(offset.y - scrollView.contentOffset.y) > 0.1 else { return }
+        caretScrollTarget = offset.y
+        scrollView.setContentOffset(offset, animated: true)
+    }
+
+    private func setKeyboardInset(_ inset: CGFloat) {
+        keyboardInset = inset
+        centerContent()
+    }
+
+    /// Not writing: the room under the last page goes as far as it is not on screen (so the note
+    /// does not jump).
+    private func shrinkKeyboardInset() {
+        guard keyboardInset > 0, textEditor == nil else { return }
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
+        let keep = max(0, ceil(scrollView.contentOffset.y - maxY))
+        if keep < keyboardInset { setKeyboardInset(keep) }
     }
 
     // MARK: The text sub bar
@@ -4183,6 +4294,26 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     func typeForTesting(_ text: String) { textEditor?.textView.insertText(text) }
     /// The text box being written in: its size as laid out (canvas units) and where it is.
     var textEditingSizeForTesting: CGSize? { textEditor?.editingSize }
+    /// The outline drawn around the box being written in, and the box's own outline, in this view.
+    var textEditingOutlineForTesting: CGRect? { overlay.editingOutlineForTesting.map { overlay.view.convert($0, to: view) } }
+    /// The box's corners (top-left, top-right, bottom-right, bottom-left) in this view.
+    var textEditingCornersForTesting: [CGPoint]? { textEditor?.frameCorners.map { screenPointForTesting($0) } }
+    /// The caret's line in this view (nil: not writing).
+    var textCaretRectForTesting: CGRect? { textEditor?.caretRect(in: view) }
+    /// The keyboard as iOS tells of it (a frame on the screen; nil: it goes).
+    func keyboardForTesting(_ screenFrame: CGRect?) {
+        let name = screenFrame == nil ? UIResponder.keyboardWillHideNotification : UIResponder.keyboardWillChangeFrameNotification
+        NotificationCenter.default.post(name: name, object: nil,
+                                        userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: screenFrame ?? .zero)])
+    }
+    var keyboardTopForTesting: CGFloat? { keyboardTop }
+    var keyboardInsetForTesting: CGFloat { keyboardInset }
+    var contentOffsetForTesting: CGPoint {
+        get { scrollView.contentOffset }
+        set { scrollView.contentOffset = newValue }
+    }
+    /// The furthest the note scrolls down without the room added for the keyboard.
+    var maxContentOffsetForTesting: CGFloat { max(scrollView.contentSize.height - scrollView.bounds.height, 0) }
     var textEditingElementForTesting: PageElement? { textEditor?.current }
     func endTextEditingForTesting() { endTextEditing() }
     /// Escape pressed on a keyboard (the key command's action).
@@ -4230,6 +4361,27 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     func hidePasteForTesting() { overlay.hidePaste() }
     /// The paste menu on screen, in this view's coordinates (nil: not found).
     func pasteMenuFrameForTesting() -> CGRect? { overlay.editMenuFrameForTesting(in: view) }
+    /// The held selection's turn to the page, in degrees.
+    var selectionAngleForTesting: CGFloat? { selection.map { atan2($0.transform.b, $0.transform.a) * 180 / .pi } }
+    var rotationSnapFeedbacksForTesting: Int { rotationSnapFeedbacks }
+    /// Turns the held selection with its rotate handle in one drag, through `angles` (radians from
+    /// where the handle was): its turn to the page after each, in degrees.
+    func dragRotationForTesting(through angles: [CGFloat]) -> [CGFloat] {
+        guard let selection else { return [] }
+        let c = selection.frameCenter
+        let start = selection.rotationHandle(offset: handleOffset)
+        beginManipulation(.rotate, at: start)
+        let v = CGPoint(x: start.x - c.x, y: start.y - c.y)
+        var result: [CGFloat] = []
+        for angle in angles {
+            let turned = CGPoint(x: c.x + v.x * cos(angle) - v.y * sin(angle), y: c.y + v.x * sin(angle) + v.y * cos(angle))
+            updateManipulation(to: turned)
+            result.append(selectionAngleForTesting ?? .nan)
+        }
+        manipulation = nil
+        updateOverlay()
+        return result
+    }
     /// Turns the held selection by `angle` with its rotate handle.
     func rotateSelectionForTesting(by angle: CGFloat) {
         guard let selection else { return }

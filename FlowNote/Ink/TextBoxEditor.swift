@@ -160,6 +160,25 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         if abs(textView.contentScaleFactor - factor) > 0.01 { Self.setScale(factor, textView) }
     }
 
+    /// The box's outline as it is being written (its margins included), in canvas units: top-left,
+    /// top-right, bottom-right, bottom-left, turned about its middle as the page draws it.
+    var frameCorners: [CGPoint] {
+        let size = editingSize
+        let c = CGPoint(x: CGFloat(element.x) + size.width / 2, y: CGFloat(element.y) + size.height / 2)
+        let turn = CGAffineTransform(rotationAngle: element.rotation)
+        return [CGPoint(x: -size.width / 2, y: -size.height / 2), CGPoint(x: size.width / 2, y: -size.height / 2),
+                CGPoint(x: size.width / 2, y: size.height / 2), CGPoint(x: -size.width / 2, y: size.height / 2)]
+            .map { $0.applying(turn) }.map { CGPoint(x: c.x + $0.x, y: c.y + $0.y) }
+    }
+
+    /// The line the caret is on (the end of the selection), in `target`'s coordinates (nil: no caret).
+    func caretRect(in target: UIView) -> CGRect? {
+        guard let range = textView.selectedTextRange else { return nil }
+        let caret = textView.caretRect(for: range.end)
+        guard caret.height > 0, caret.minX.isFinite, caret.minY.isFinite else { return nil }
+        return textView.convert(caret, to: target)
+    }
+
     private static func setScale(_ factor: CGFloat, _ view: UIView) {
         view.contentScaleFactor = factor
         view.layer.contentsScale = factor

@@ -42,6 +42,8 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     private let lassoLayer = CAShapeLayer()
     private let outlineLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
+    /// The text box being written in: its outline (as a block's frame, no handles).
+    private let editingLayer = CAShapeLayer()
     private let rotateIcon = UIImageView(image: UIImage(systemName: "arrow.clockwise.circle.fill"))
     let bar = LassoBarView()
     /// The paste menu: the system's edit menu, out where the page was pressed.
@@ -55,7 +57,7 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
 
     override init() {
         super.init()
-        for layer in [lassoLayer, outlineLayer] {
+        for layer in [lassoLayer, outlineLayer, editingLayer] {
             layer.fillColor = nil
             layer.strokeColor = LassoStyle.line.cgColor
             layer.lineWidth = LassoStyle.lineWidth
@@ -65,6 +67,7 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
             view.layer.addSublayer(layer)
         }
         lassoLayer.lineDashPattern = LassoStyle.dash
+        editingLayer.lineWidth = 1.5
         handlesLayer.fillColor = UIColor.white.cgColor
         handlesLayer.strokeColor = LassoStyle.line.cgColor
         handlesLayer.lineWidth = 1.5
@@ -123,6 +126,9 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     /// Tests: the direction asked for (nil: the app's own).
     static var pasteArrowForTesting: UIEditMenuArrowDirection?
 
+    /// Tests: the outline drawn around the text box being written in (nil: none), in this view.
+    var editingOutlineForTesting: CGRect? { editingLayer.isHidden ? nil : editingLayer.path?.boundingBoxOfPath }
+
     /// Tests: the edit menu's frame on screen in `target`'s coordinates (the system draws it in
     /// views of its own; found by their class names). Logs what it looked at when not found.
     func editMenuFrameForTesting(in target: UIView) -> CGRect? {
@@ -174,8 +180,9 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
     ///   - toScreen: canvas units -> view points.
     ///   - handleOffset: rotation handle distance in canvas units.
     ///   - barHidden: the selection is being moved or changed (the bar comes back when it is let go).
+    ///   - editing: the outline of the text box being written in (canvas units), if any.
     func update(lasso: [CGPoint]?, selection: InkSelection?, toScreen: (CGPoint) -> CGPoint, handleOffset: CGFloat,
-                barHidden: Bool = false) {
+                barHidden: Bool = false, editing: [CGPoint]? = nil) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // The bar's way in and out runs after the frame's changes (none animate inside them).
@@ -193,6 +200,17 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
             lassoLayer.isHidden = false
         } else {
             lassoLayer.isHidden = true
+        }
+
+        if let editing, editing.count == 4 {
+            let path = UIBezierPath()
+            path.move(to: toScreen(editing[0]))
+            editing.dropFirst().forEach { path.addLine(to: toScreen($0)) }
+            path.close()
+            editingLayer.path = path.cgPath
+            editingLayer.isHidden = false
+        } else {
+            editingLayer.isHidden = true
         }
 
         guard let selection else {
