@@ -47,8 +47,8 @@ jobs:
           mkdir -p "$PWD/screens"
           TEST_RUNNER_FLOWNOTE_SCREEN_DIR="$PWD/screens" xcodebuild test -project FlowNote.xcodeproj -scheme FlowNote \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
-            -only-testing:FlowNoteTests/TextBoxScreenTests -only-testing:FlowNoteTests/TextBoxImageTests 2>&1 \
-            | tee probe.log | grep -E "TEXTBOX|PASTE MENU|error:|Test Case|Executed" || true
+            -only-testing:FlowNoteTests/TextBoxScreenTests -only-testing:FlowNoteTests/TextBoxImageTests -only-testing:FlowNoteTests/TextViewContainerProbeTests 2>&1 \
+            | tee probe.log | grep -E "TEXTVIEW PROBE|TEXTBOX|PASTE MENU|error:|Test Case|Executed" || true
           ls -la screens
       - uses: actions/upload-artifact@v7
         if: always()
