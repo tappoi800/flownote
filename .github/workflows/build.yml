@@ -67,6 +67,7 @@ jobs:
       #   tuning      the tuning panels;  export: export screens and .flownotez unpacking
       #   notesearch  search inside a note;  open: opening speed;  sync;  goodnotes;  fade
       #   windows     files shared to FlowNote with one / two windows;  iphone;  all
+      #   textbox     text boxes and pictures on screen: the frames of their screen tests (shots/textbox)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
       - name: Which checks
@@ -806,6 +807,17 @@ jobs:
       - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
+
+      - name: "Text boxes: their screen tests' frames"
+        if: contains(format(' {0} ', steps.scope.outputs.checks), ' textbox ') || contains(format(' {0} ', steps.scope.outputs.checks), ' all ')
+        run: |
+          mkdir -p shots/textbox
+          TEST_RUNNER_FLOWNOTE_SCREEN_DIR="$PWD/shots/textbox" xcodebuild test-without-building -project FlowNote.xcodeproj \
+            -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+            -only-testing:FlowNoteTests/TextBoxScreenTests -only-testing:FlowNoteTests/TextViewContainerProbeTests \
+            -resultBundlePath build/textbox.xcresult > /tmp/textbox.log 2>&1 || { grep -E "error:|failed" /tmp/textbox.log | cut -c1-400; echo "::error::text box screen tests failed"; exit 1; }
+          grep -E "TEXTBOX SCREEN [0-9]+-[a-z-]+: |TEXTBOX LINES .*(caret|bounds)|TEXTVIEW PROBE|PASTE MENU pressed|Executed" /tmp/textbox.log | cut -c1-300
+          ls shots/textbox | wc -l
 
       - name: Check the stroke shows on screen
         env:

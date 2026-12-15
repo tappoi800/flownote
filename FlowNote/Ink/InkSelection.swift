@@ -175,8 +175,12 @@ final class InkSelection {
             let r = rotationHandle(offset: handleOffset)
             if hypot(p.x - r.x, p.y - r.y) <= tolerance * 1.4 { return .rotate }
             if isTextBox {
+                // Grabbed only outside the text (in the margin or beyond): a touch on the text
+                // itself is for the caret.
+                let local = p.applying(transform.inverted())
+                let text = localFrame.inset(by: strokes[0].element.map(PageText.insets) ?? .zero)
                 for (i, s) in sideHandles.enumerated() where hypot(p.x - s.x, p.y - s.y) <= tolerance * 1.2 {
-                    return .side(i)
+                    if i == 0 ? local.x < text.minX : local.x > text.maxX { return .side(i) }
                 }
             } else {
                 for (i, c) in frameCorners.enumerated() where hypot(p.x - c.x, p.y - c.y) <= tolerance {

@@ -78,6 +78,8 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// Canvas units per point (for the sub bar's sizes, in points).
     let unitsPerPoint: CGFloat
     var onChange: (() -> Void)?
+    /// The text view stopped being written in (the keyboard closed with its own button).
+    var onEndEditing: (() -> Void)?
     private var element: PageElement
     private let base: TextRun
 
@@ -94,8 +96,12 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         textView.isScrollEnabled = false
         textView.textContainer.lineFragmentPadding = 0
         textView.textContainerInset = PageText.insets(element)
-        // Laid out in the width it wraps at, whatever the view's size is at the moment.
+        // Laid out in the width it wraps at and with no limit on its height, whatever the view's
+        // size is at the moment. (Without scrolling, a text view's container follows the view's
+        // height: only the lines that fit in the box as it was would be laid out, and a new
+        // line would never make the box taller.)
         textView.textContainer.widthTracksTextView = false
+        textView.textContainer.heightTracksTextView = false
         textView.textContainer.size = CGSize(width: PageText.layoutWidth(element), height: .greatestFiniteMagnitude)
         textView.layoutManager.usesFontLeading = true
         textView.autocorrectionType = .default
@@ -127,9 +133,11 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     /// The box's size as it is being written: as wide as where it wraps (or its own width).
-    private var editingSize: CGSize {
+    var editingSize: CGSize {
         let insets = PageText.insets(element)
         let width = PageText.layoutWidth(element) + insets.left + insets.right
+        let container = CGSize(width: PageText.layoutWidth(element), height: .greatestFiniteMagnitude)
+        if textView.textContainer.size != container { textView.textContainer.size = container }
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         var height = textView.layoutManager.usedRect(for: textView.textContainer).height
         let font = (textView.typingAttributes[.font] as? UIFont) ?? PageText.font(base)
@@ -212,5 +220,9 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         onChange?()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onEndEditing?()
     }
 }

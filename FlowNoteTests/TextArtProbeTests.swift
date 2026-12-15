@@ -76,3 +76,34 @@ final class TextArtProbeTests: XCTestCase {
         XCTAssertGreaterThan(background, 100, "drawn on another thread too")
     }
 }
+
+/// A text view set up as the text box's (TextKit 1, no scrolling, laid out in a fixed width):
+/// sizing the view sets its text container's height to the view's (less its insets), so only
+/// the lines that fit in the view as it is are laid out. The text box sets the container's
+/// height back to unlimited each time before it measures its text (`TextBoxEditor.editingSize`).
+final class TextViewContainerProbeTests: XCTestCase {
+    private func lines(_ tv: UITextView) -> Int {
+        let manager = tv.layoutManager
+        manager.ensureLayout(for: tv.textContainer)
+        var n = 0
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: tv.textContainer)) { _, _, _, _, _ in n += 1 }
+        return n
+    }
+
+    func testSizingATextViewWithoutScrollingLimitsItsLinesUntilTheContainerIsSetAgain() {
+        let tv = UITextView(usingTextLayoutManager: false)
+        tv.isScrollEnabled = false
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainer.widthTracksTextView = false
+        tv.textContainer.heightTracksTextView = false
+        tv.textContainer.size = CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+        tv.text = "Line one\nLine two\nLine three"
+        tv.bounds = CGRect(x: 0, y: 0, width: 300, height: 40)
+        let limited = lines(tv)
+        print("TEXTVIEW PROBE sized 40 high: container \(tv.textContainer.size) lines \(limited)")
+        XCTAssertLessThan(tv.textContainer.size.height, 100, "the view's size sets the container's height")
+        XCTAssertLessThan(limited, 3, "only the lines that fit are laid out")
+        tv.textContainer.size = CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+        XCTAssertEqual(lines(tv), 3, "set back to unlimited: every line")
+    }
+}

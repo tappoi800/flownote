@@ -1893,8 +1893,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private static func canvasStroke(_ stroke: PageStroke, origin: CGPoint, k: CGFloat, pointsPerInkUnit: CGFloat) -> InkStroke {
         if let element = stroke.e {
-            // Lengths: ink units -> canvas units; text sizes: points -> canvas units.
-            return InkStroke(element: element.scaled(by: k, textBy: k / max(pointsPerInkUnit, 0.0001)).offset(origin.x, origin.y))
+            // Lengths: ink units -> canvas units; text sizes: points -> canvas units. A text box
+            // without margins gets them around its text (`padded`).
+            return InkStroke(element: element.scaled(by: k, textBy: k / max(pointsPerInkUnit, 0.0001)).offset(origin.x, origin.y).padded())
         }
         let color = stroke.c.count == 3 ? SIMD3<Float>(stroke.c[0], stroke.c[1], stroke.c[2]) : SIMD3<Float>(0, 0, 0)
         let result = InkStroke(width: CGFloat(stroke.w) * k, color: color)
@@ -2424,6 +2425,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var selectionForTesting: InkSelection? { selection }
     var undoEnabledForTesting: Bool { undoButton.isEnabled }
     /// Canvas units -> the editor view's points.
+    /// A point in this view -> canvas units.
+    func canvasForScreenPointForTesting(_ p: CGPoint) -> CGPoint {
+        let t = canvasTransform()
+        let q = view.convert(p, to: overlay.view)
+        return CGPoint(x: (q.x - t.origin.x) / t.scale, y: (q.y - t.origin.y) / t.scale)
+    }
     func screenPointForTesting(_ p: CGPoint) -> CGPoint {
         let t = canvasTransform()
         return overlay.view.convert(CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y), to: view)
@@ -2713,10 +2720,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if phase == .down, let first = samples.first, inkView.live == nil, eraserSnapshot == nil, lassoPoints == nil {
             overlay.hidePaste()
             textTapConsumed = false
-            // Writing in a text box: a touch elsewhere only ends it.
+            // Writing in a text box: a touch elsewhere ends it; with the text tool the tap goes on
+            // (a new box there, or the box there held).
             if textEditor != nil {
                 endTextEditing()
-                textTapConsumed = true
+                textTapConsumed = tool != .text
             }
             if let selection, let handle = selection.hit(first.location, tolerance: touchTolerance, handleOffset: handleOffset) {
                 beginManipulation(handle, at: first.location)
@@ -2726,7 +2734,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             }
             if selection != nil {
                 commitSelection()
-                textTapConsumed = true
+                textTapConsumed = tool != .text
             }
         }
         if pencilManipulating {
@@ -3244,7 +3252,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // The box's own width: the edge follows the touch (in the box's upright space); the
             // other edge stays. Its height follows the text.
             let local = point.applying(selection.transform.inverted())
-            let minimum = 12 * canvasUnitsPerPageUnit
+            let margins = PageText.insets(start)
+            let minimum = 12 * canvasUnitsPerPageUnit + margins.left + margins.right
             var e = start
             let left = CGFloat(start.x), right = left + start.size.width
             if edge == 1 {
@@ -3893,21 +3902,21 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     }
 
     /// A finger tap on the page: ends writing in a text box or puts a selection down; with the
-    /// text tool, a tap on the text box held starts writing in it; else a picture tapped is
-    /// held as a block (whatever the tool); else, with the text tool, as a Pencil tap.
+    /// text tool, a tap on the text box held starts writing in it. Then (with the text tool, or
+    /// nothing was ended or put down) a picture tapped is held as a block (whatever the tool);
+    /// else, with the text tool, as a Pencil tap (a new box, or the box there held).
     private func fingerTap(at p: CGPoint) {
         if textEditor != nil {
             endTextEditing()
-            return
+            if tool != .text { return }
         }
         if let selection {
-            let hit = selection.hit(p, tolerance: touchTolerance, handleOffset: handleOffset)
-            if hit == nil {
-                commitSelection()
-            } else if tool == .text, selection.isTextBox, hit == .move {
-                beginEditingSelectedTextBox(at: p)
+            if let hit = selection.hit(p, tolerance: touchTolerance, handleOffset: handleOffset) {
+                if tool == .text, selection.isTextBox, hit == .move { beginEditingSelectedTextBox(at: p) }
+                return
             }
-            return
+            commitSelection()
+            if tool != .text { return }
         }
         if let picture = topElement(at: p, text: false) {
             selectElement(picture)
@@ -3928,8 +3937,9 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         var style = TextSettings.shared.style
         style.size = Float(CGFloat(style.size) * unitsPerPoint)
         let line = PageText.font(style).lineHeight
+        // The text starts at the tap (the box's margins around it); it wraps at the page's edge.
         let origin = CGPoint(x: p.x, y: p.y - line / 2)
-        let element = PageElement.textBox(at: origin, wrap: max(frame.maxX - p.x, 24 * unitsPerPoint), style: style)
+        let element = PageElement.textBox(at: origin, wrap: max(frame.maxX - p.x, 24 * unitsPerPoint), style: style).padded()
         startEditing(TextBoxEditor(stroke: nil, element: element, snapshot: inkView.strokes, unitsPerPoint: unitsPerPoint, base: style))
     }
 
@@ -3961,7 +3971,9 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         let page = pageIndex(of: stroke)
         let unitsPerPoint = canvasPerPoint(page: page)
         if element.w == nil, let frame = layout?.pages[page].frame {
-            element.wrap = Float(max(frame.maxX - CGFloat(element.x), 24 * unitsPerPoint))
+            // The text wraps at the page's edge (the right margin beyond it).
+            let insets = PageText.insets(element)
+            element.wrap = Float(max(frame.maxX + insets.right - CGFloat(element.x), 24 * unitsPerPoint + insets.left + insets.right))
         }
         let base = element.text?.last ?? TextSettings.shared.style
         let editor = TextBoxEditor(stroke: stroke, element: element, snapshot: inkView.strokes, unitsPerPoint: unitsPerPoint, base: base)
@@ -3978,9 +3990,30 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
             self?.updateOverlay()
             self?.updateTextBar()
         }
+        // The keyboard closed (its own button): done writing, as a tap elsewhere. Not while a
+        // picker of the sub bar (fonts, colours) is up over the editor.
+        editor.onEndEditing = { [weak self, weak editor] in
+            guard let self, let editor, self.textEditor === editor, self.presentedViewController == nil else { return }
+            self.endTextEditing()
+        }
         updateOverlay()
         editor.textView.becomeFirstResponder()
         updateTextBar()
+    }
+
+    /// Escape on a keyboard ends writing (as closing the on-screen keyboard).
+    override var keyCommands: [UIKeyCommand]? {
+        var commands = super.keyCommands ?? []
+        if textEditor != nil {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapePressed))
+            escape.wantsPriorityOverSystemBehavior = true
+            commands.append(escape)
+        }
+        return commands
+    }
+
+    @objc private func escapePressed() {
+        if textEditor != nil { endTextEditing() }
     }
 
     /// Done writing: the text goes on the page (one undo step); an empty box goes.
@@ -3989,6 +4022,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         textEditor = nil
         let element = editor.current
         editor.onChange = nil
+        editor.onEndEditing = nil
         editor.textView.delegate = nil
         editor.textView.resignFirstResponder()
         editor.textView.removeFromSuperview()
@@ -4147,7 +4181,26 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     var isWritingTextForTesting: Bool { textEditor != nil }
     var textViewForTesting: UITextView? { textEditor?.textView }
     func typeForTesting(_ text: String) { textEditor?.textView.insertText(text) }
+    /// The text box being written in: its size as laid out (canvas units) and where it is.
+    var textEditingSizeForTesting: CGSize? { textEditor?.editingSize }
+    var textEditingElementForTesting: PageElement? { textEditor?.current }
     func endTextEditingForTesting() { endTextEditing() }
+    /// Escape pressed on a keyboard (the key command's action).
+    func pressEscapeForTesting() -> Bool {
+        guard let command = keyCommands?.first(where: { $0.input == UIKeyCommand.inputEscape }), let action = command.action else { return false }
+        perform(action, with: command)
+        return true
+    }
+    /// The side handles of the held text box (canvas units) and its text's frame.
+    var heldTextFrameForTesting: CGRect? {
+        guard let selection, selection.isTextBox, let e = selection.strokes.first?.element else { return nil }
+        return selection.localFrame.inset(by: PageText.insets(e)).applying(selection.transform)
+    }
+    var heldSideHandlesForTesting: [CGPoint] { selection?.sideHandles ?? [] }
+    /// What a touch at the canvas point would grab on the selection.
+    func selectionHitForTesting(_ p: CGPoint) -> String? {
+        selection?.hit(p, tolerance: touchTolerance, handleOffset: handleOffset).map { "\($0)" }
+    }
     func applyTextStyleForTesting(_ change: TextStyleChange) { applyTextStyle(change) }
     func addPictureForTesting(_ data: Data) { addPicture(data) }
     /// The text boxes and pictures on the canvas now (canvas units), and the one held.
