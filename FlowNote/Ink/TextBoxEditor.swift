@@ -127,7 +127,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     /// The box's size as it is being written: as wide as where it wraps (or its own width).
-    private var editingSize: CGSize {
+    var editingSize: CGSize {
         let insets = PageText.insets(element)
         let width = PageText.layoutWidth(element) + insets.left + insets.right
         textView.layoutManager.ensureLayout(for: textView.textContainer)

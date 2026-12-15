@@ -2424,6 +2424,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var selectionForTesting: InkSelection? { selection }
     var undoEnabledForTesting: Bool { undoButton.isEnabled }
     /// Canvas units -> the editor view's points.
+    /// A point in this view -> canvas units.
+    func canvasForScreenPointForTesting(_ p: CGPoint) -> CGPoint {
+        let t = canvasTransform()
+        let q = view.convert(p, to: overlay.view)
+        return CGPoint(x: (q.x - t.origin.x) / t.scale, y: (q.y - t.origin.y) / t.scale)
+    }
     func screenPointForTesting(_ p: CGPoint) -> CGPoint {
         let t = canvasTransform()
         return overlay.view.convert(CGPoint(x: p.x * t.scale + t.origin.x, y: p.y * t.scale + t.origin.y), to: view)
@@ -4147,6 +4153,9 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     var isWritingTextForTesting: Bool { textEditor != nil }
     var textViewForTesting: UITextView? { textEditor?.textView }
     func typeForTesting(_ text: String) { textEditor?.textView.insertText(text) }
+    /// The text box being written in: its size as laid out (canvas units) and where it is.
+    var textEditingSizeForTesting: CGSize? { textEditor?.editingSize }
+    var textEditingElementForTesting: PageElement? { textEditor?.current }
     func endTextEditingForTesting() { endTextEditing() }
     func applyTextStyleForTesting(_ change: TextStyleChange) { applyTextStyle(change) }
     func addPictureForTesting(_ data: Data) { addPicture(data) }

@@ -145,7 +145,7 @@ final class TextBoxScreenTests: XCTestCase {
 
     /// The frame shows `e`'s text (or, a picture, its red and blue); the frame is saved as `name`.
     @discardableResult
-    private func checkShown(_ editor: InkNoteViewController, _ e: PageElement, _ name: String,
+    private func checkShown(_ editor: InkNoteViewController, _ e: PageElement, _ name: String, rows: Int = 1,
                             file: StaticString = #filePath, line: UInt = #line) -> Bool {
         logLock.lock()
         log.removeAll()
@@ -159,7 +159,12 @@ final class TextBoxScreenTests: XCTestCase {
                 return (red > area / 5 && blue > area / 5, "red \(red) blue \(blue) of \(area)")
             }
             let dark = f.count(in: box, isDark)
-            return (dark > 40, "dark pixels \(dark) in \(box.integral)")
+            // Each line (an upright box split in `rows`) has its text.
+            let bands = (0..<rows).map { i in
+                f.count(in: CGRect(x: box.minX, y: box.minY + box.height * CGFloat(i) / CGFloat(rows),
+                                   width: box.width, height: box.height / CGFloat(rows)), isDark)
+            }
+            return (dark > 40 && bands.allSatisfy { $0 > 20 }, "dark pixels \(dark) in \(box.integral), by line \(bands)")
         }
         let f = frame(editor) { shown($0).0 }
         guard let f else {
@@ -414,5 +419,194 @@ final class TextBoxScreenTests: XCTestCase {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             try? image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("31-paste-menu.png"))
         }
+    }
+}
+
+// MARK: - Writing several lines
+
+extension TextBoxScreenTests {
+    /// What the window shows (UIKit's own drawing: the text view while writing), as RGBA rows.
+    private struct Shot {
+        let width: Int, height: Int, scale: CGFloat
+        let bytes: [UInt8]
+        let image: UIImage
+
+        init(_ window: UIWindow) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                UIColor.white.setFill()
+                UIRectFill(window.bounds)
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            self.image = image
+            let cg = image.cgImage!
+            width = cg.width
+            height = cg.height
+            scale = 2
+            var data = [UInt8](repeating: 0, count: width * height * 4)
+            data.withUnsafeMutableBytes { raw in
+                let ctx = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            bytes = data
+        }
+
+        /// Dark pixels in `rect` (window points).
+        func dark(in rect: CGRect) -> Int {
+            let r = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+                .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard !r.isNull, r.width >= 1, r.height >= 1 else { return 0 }
+            var n = 0
+            for y in Int(r.minY)..<Int(r.maxY) {
+                for x in Int(r.minX)..<Int(r.maxX) {
+                    let i = (y * width + x) * 4
+                    if max(bytes[i], max(bytes[i + 1], bytes[i + 2])) < 90 { n += 1 }
+                }
+            }
+            return n
+        }
+    }
+
+    /// The text view's numbers, and where each line of text is on screen (window points) with
+    /// the dark pixels there; the caret's place and whether it is inside what the view shows.
+    @discardableResult
+    private func lines(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String) -> (lines: [Int], caretShown: Bool, caret: CGRect) {
+        spin(0.3)
+        guard let tv = editor.textViewForTesting else {
+            XCTFail("\(name): not writing")
+            return ([], false, .zero)
+        }
+        let shot = Shot(window)
+        if let dir = ProcessInfo.processInfo.environment["FLOWNOTE_SCREEN_DIR"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? shot.image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+        let manager = tv.layoutManager
+        manager.ensureLayout(for: tv.textContainer)
+        var rects: [CGRect] = []
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: tv.textContainer)) { _, used, _, glyphs, _ in
+            rects.append(used)
+        }
+        let extra = manager.extraLineFragmentRect
+        let inset = tv.textContainerInset
+        // Text container -> text view content -> window.
+        func toWindow(_ r: CGRect) -> CGRect { tv.convert(r.offsetBy(dx: inset.left, dy: inset.top), to: window) }
+        var darks: [Int] = []
+        for r in rects where r.width > 1 { darks.append(shot.dark(in: toWindow(r))) }
+        var caret = CGRect.null
+        if let end = tv.selectedTextRange?.end { caret = tv.caretRect(for: end) }
+        let caretShown = !caret.isNull && tv.bounds.insetBy(dx: -1, dy: -1).contains(CGPoint(x: caret.midX, y: caret.midY))
+        let cursorViews = Self.views(in: tv) { String(describing: type(of: $0)).lowercased().contains("cursor") }
+            .map { "\(type(of: $0)) \($0.convert($0.bounds, to: tv).integral) alpha \($0.alpha) hidden \($0.isHidden)" }
+        print("""
+        TEXTBOX LINES \(name): text \(String(reflecting: tv.text ?? "")) \
+        bounds \(tv.bounds) contentOffset \(tv.contentOffset) contentSize \(tv.contentSize) \
+        editingSize \(editor.textEditingSizeForTesting.map { "\($0)" } ?? "-") frame \(tv.frame.integral) \
+        transform \(tv.transform) inset \(inset)
+        TEXTBOX LINES \(name): line rects \(rects.map { $0.integral }) extra \(extra.integral) dark per line \(darks)
+        TEXTBOX LINES \(name): caret \(caret.integral) shown \(caretShown) cursor views \(cursorViews)
+        """)
+        return (darks, caretShown, caret)
+    }
+
+    private static func views(in view: UIView, _ match: (UIView) -> Bool) -> [UIView] {
+        var out: [UIView] = []
+        for s in view.subviews {
+            if match(s) { out.append(s) }
+            out += views(in: s, match)
+        }
+        return out
+    }
+
+    private func checkLines(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String, lines want: Int,
+                            caretOnLine: Int? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        let (darks, caretShown, caret) = lines(editor, window, name)
+        XCTAssertEqual(darks.count, want, "\(name): lines with text", file: file, line: line)
+        for (i, d) in darks.enumerated() { XCTAssertGreaterThan(d, 20, "\(name): line \(i + 1) shows", file: file, line: line) }
+        XCTAssertTrue(caretShown, "\(name): the caret is inside what the text view shows (\(caret))", file: file, line: line)
+        if let caretOnLine, let tv = editor.textViewForTesting {
+            let lineHeight = (tv.font ?? UIFont.systemFont(ofSize: 17)).lineHeight
+            let top = tv.textContainerInset.top + CGFloat(caretOnLine - 1) * lineHeight * 0.9
+            XCTAssertGreaterThanOrEqual(caret.midY, top, "\(name): the caret is on line \(caretOnLine)", file: file, line: line)
+        }
+    }
+
+    func testWritingSeveralLinesShowsEveryLineAndTheCaret() throws {
+        let url = try library.create(title: "改行", pdf: TextBoxImageTests.blankPDF())
+        var note = try library.open(url)
+        var (editor, window) = openEditor(note)
+
+        // One line, then a new line (the second empty): the caret at the start of line 2.
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 80, y: 120)), pencil: true)
+        editor.typeForTesting("Line one")
+        checkLines(editor, window, "41-one-line", lines: 1)
+        editor.typeForTesting("\n")
+        checkLines(editor, window, "42-after-return", lines: 1, caretOnLine: 2)
+        editor.typeForTesting("Line two")
+        checkLines(editor, window, "43-typing-line-two", lines: 2, caretOnLine: 2)
+        editor.endTextEditingForTesting()
+        var box = try only(editor)
+        checkShown(editor, box, "44-two-lines-ended", rows: 2)
+        XCTAssertEqual(try saved(editor, note).first?.string, "Line one\nLine two", "saved")
+
+        // Ended right after a return.
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 80, y: 400)), pencil: true)
+        editor.typeForTesting("Ends with return\n")
+        checkLines(editor, window, "45-ends-with-return", lines: 1, caretOnLine: 2)
+        editor.endTextEditingForTesting()
+        let ending = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Ends") })
+        checkShown(editor, ending, "46-ends-with-return-ended")
+        XCTAssertTrue(try saved(editor, note).contains { $0.string == "Ends with return\n" }, "saved")
+
+        // Three and more lines, with an empty one between.
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 80, y: 600)), pencil: true)
+        editor.typeForTesting("First\n\nThird\nFourth")
+        checkLines(editor, window, "47-four-lines", lines: 3, caretOnLine: 4)
+        editor.endTextEditingForTesting()
+        let four = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("First") })
+        checkShown(editor, four, "48-four-lines-ended")
+
+        // Written in again: a return in the middle.
+        box = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Line one") })
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.tapForTesting(at: box.center, pencil: true)
+        if let tv = editor.textViewForTesting { tv.selectedRange = NSRange(location: 4, length: 0) }
+        editor.typeForTesting("\n")
+        checkLines(editor, window, "49-return-in-the-middle", lines: 3, caretOnLine: 2)
+        editor.endTextEditingForTesting()
+
+        // Zoomed in and out.
+        for (name, zoom) in [("zoom-in", CGFloat(2)), ("zoom-out", CGFloat(0.7))] {
+            editor.zoomForTesting(zoom)
+            editor.settleForTesting()
+            spin(0.5)
+            let p = editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: 500))
+            editor.tapForTesting(at: p, pencil: true)
+            editor.typeForTesting("Zoom")
+            editor.typeForTesting("\n")
+            checkLines(editor, window, "50-\(name)-after-return", lines: 1, caretOnLine: 2)
+            editor.typeForTesting("next")
+            checkLines(editor, window, "51-\(name)-two-lines", lines: 2, caretOnLine: 2)
+            editor.endTextEditingForTesting()
+        }
+        editor.zoomForTesting(1)
+        editor.settleForTesting()
+
+        // Opened again: every line still there.
+        _ = try saved(editor, note)
+        window.isHidden = true
+        library.close(note)
+        NoteDocument.saveQueue.sync {}
+        note = try library.open(url)
+        (editor, window) = openEditor(note)
+        spin(0.5)
+        let again = try XCTUnwrap(editor.elementsForTesting.first { $0.string.hasPrefix("Line") })
+        XCTAssertEqual(again.string, "Line\n one\nLine two")
+        checkShown(editor, again, "52-opened-again", rows: 3)
+        window.isHidden = true
+        library.close(note)
     }
 }
