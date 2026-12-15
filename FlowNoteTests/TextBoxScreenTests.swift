@@ -43,7 +43,7 @@ final class TextBoxScreenTests: XCTestCase {
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         window.frame = CGRect(x: 0, y: 0, width: width, height: 1376)
         window.rootViewController = editor
-        window.isHidden = false
+        window.makeKeyAndVisible()
         editor.view.layoutIfNeeded()
         editor.settleForTesting()
         editor.setToolForTesting(.text)
@@ -219,7 +219,8 @@ final class TextBoxScreenTests: XCTestCase {
         // Written, then a tap on empty space.
         write(editor, at: canvas(editor, note, CGPoint(x: 80, y: 120)), "Hello テキスト")
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 400, y: 600)), pencil: true)
-        XCTAssertFalse(editor.isWritingTextForTesting)
+        XCTAssertTrue(editor.isWritingTextForTesting, "a new box where tapped")
+        editor.endTextEditingForTesting()
         var box = try only(editor)
         checkShown(editor, box, "01-written-tap-outside")
         XCTAssertEqual(try saved(editor, note).first?.string, "Hello テキスト", "saved")
@@ -441,15 +442,16 @@ extension TextBoxScreenTests {
             }
             self.image = image
             let cg = image.cgImage!
-            width = cg.width
-            height = cg.height
+            let w = cg.width, h = cg.height
+            width = w
+            height = h
             scale = 2
-            var data = [UInt8](repeating: 0, count: width * height * 4)
+            var data = [UInt8](repeating: 0, count: w * h * 4)
             data.withUnsafeMutableBytes { raw in
-                let ctx = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             }
             bytes = data
         }
@@ -608,5 +610,169 @@ extension TextBoxScreenTests {
         checkShown(editor, again, "52-opened-again", rows: 3)
         window.isHidden = true
         library.close(note)
+    }
+}
+
+// MARK: - Taps, margins, closing the keyboard
+
+extension TextBoxScreenTests {
+    /// Where character `index` of `e` (upright) is, in canvas units.
+    private func characterPoint(_ e: PageElement, _ index: Int) -> CGPoint {
+        let insets = PageText.insets(e)
+        let (manager, container, storage) = PageText.layout(e, width: PageText.layoutWidth(e))
+        return withExtendedLifetime(storage) {
+            let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+            let r = manager.boundingRect(forGlyphRange: glyphs, in: container)
+            return CGPoint(x: CGFloat(e.x) + insets.left + r.midX, y: CGFloat(e.y) + insets.top + r.midY)
+        }
+    }
+
+    func testATapWithTheTextToolAlwaysMakesANewBoxThere() throws {
+        let url = try library.create(title: "新しい箱", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        for pencil in [true, false] {
+            let name = pencil ? "Pencil" : "finger"
+            // Writing: a tap on empty space ends the box and starts a new one there.
+            let a = canvas(editor, note, CGPoint(x: 80, y: pencil ? 120 : 520))
+            editor.tapForTesting(at: a, pencil: pencil)
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap makes a box")
+            editor.typeForTesting("First \(name)")
+            let b = canvas(editor, note, CGPoint(x: 300, y: pencil ? 260 : 660))
+            editor.tapForTesting(at: b, pencil: pencil)
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap while writing makes a new box there")
+            XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "First \(name)" }, "\(name): the first box is kept")
+            let new = try XCTUnwrap(editor.textEditingElementForTesting)
+            XCTAssertEqual(CGFloat(new.x) + PageText.insets(new).left, b.x, accuracy: 1, "\(name): the new box's text starts at the tap")
+            XCTAssertEqual(new.string, "", "\(name): the new box is empty and written in")
+            XCTAssertTrue(editor.textViewForTesting?.isFirstResponder ?? false, "\(name): the keyboard is up for the new box")
+            // The new box left empty: a tap on empty space removes it and makes another.
+            let c = canvas(editor, note, CGPoint(x: 300, y: pencil ? 360 : 760))
+            editor.tapForTesting(at: c, pencil: pencil)
+            XCTAssertTrue(editor.isWritingTextForTesting)
+            XCTAssertFalse(editor.elementsForTesting.contains { $0.isText && $0.string.isEmpty }, "\(name): the empty box went")
+            editor.typeForTesting("Second \(name)")
+            editor.endTextEditingForTesting()
+
+            // A box held: a tap on empty space puts it down and makes a new box there.
+            let first = try XCTUnwrap(editor.elementsForTesting.first { $0.string == "First \(name)" })
+            editor.tapForTesting(at: first.center, pencil: pencil)
+            XCTAssertNotNil(editor.heldElementForTesting, "\(name): a tap on a box holds it")
+            XCTAssertFalse(editor.isWritingTextForTesting)
+            let d = canvas(editor, note, CGPoint(x: 120, y: pencil ? 440 : 840))
+            editor.tapForTesting(at: d, pencil: pencil)
+            XCTAssertNil(editor.heldElementForTesting, "\(name): the box held is put down")
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): and a new box is written in there")
+            XCTAssertEqual(CGFloat(try XCTUnwrap(editor.textEditingElementForTesting).x) + PageText.insets(first).left, d.x, accuracy: 1)
+
+            // Writing: a tap on another box ends this one and holds that one.
+            editor.typeForTesting("Third \(name)")
+            let second = try XCTUnwrap(editor.elementsForTesting.first { $0.string == "Second \(name)" })
+            editor.tapForTesting(at: second.center, pencil: pencil)
+            XCTAssertFalse(editor.isWritingTextForTesting, "\(name): writing ended")
+            XCTAssertEqual(editor.heldElementForTesting?.string, "Second \(name)", "\(name): the box tapped is held")
+            XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "Third \(name)" }, "\(name): the box written is kept")
+            // A second tap on it: written in.
+            editor.tapForTesting(at: second.center, pencil: pencil)
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a second tap writes in it")
+            editor.endTextEditingForTesting()
+        }
+        XCTAssertEqual(Set(try saved(editor, note).map(\.string)),
+                       ["First Pencil", "Second Pencil", "Third Pencil", "First finger", "Second finger", "Third finger"], "saved")
+    }
+
+    func testABoxHasMarginsAndItsSideHandlesAreOutsideTheText() throws {
+        let url = try library.create(title: "余白", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        let at = canvas(editor, note, CGPoint(x: 100, y: 200))
+        editor.tapForTesting(at: at, pencil: true)
+        editor.typeForTesting("Wide WWW")
+        editor.endTextEditingForTesting()
+        let box = try only(editor)
+        let size = CGFloat(try XCTUnwrap(box.text?.first?.size))
+        let insets = PageText.insets(box)
+        XCTAssertEqual(insets.left, size * 0.5, accuracy: 0.01, "half the text's size left")
+        XCTAssertEqual(insets.right, size * 0.5, accuracy: 0.01, "and right")
+        XCTAssertEqual(insets.top, size * 0.25, accuracy: 0.01, "a quarter above")
+        XCTAssertEqual(insets.bottom, size * 0.25, accuracy: 0.01, "and below")
+        XCTAssertEqual(CGFloat(box.x) + insets.left, at.x, accuracy: 0.5, "the text starts where tapped")
+        let saved = try XCTUnwrap(try saved(editor, note).first)
+        XCTAssertEqual(saved.inset?.count, 4, "the margins are saved with the box")
+
+        // Held: the side handles are outside the text, and a tap on its first or last letter
+        // puts the caret there (not grabbing a handle).
+        let last = box.string.count - 1
+        for (name, index) in [("last", last), ("first", 0)] {
+            editor.tapForTesting(at: box.center, pencil: true)
+            let text = try XCTUnwrap(editor.heldTextFrameForTesting)
+            let handles = editor.heldSideHandlesForTesting
+            XCTAssertLessThan(handles[0].x, text.minX, "the left handle outside the text")
+            XCTAssertGreaterThan(handles[1].x, text.maxX, "the right handle outside the text")
+            let p = characterPoint(box, index)
+            XCTAssertTrue(text.contains(p))
+            editor.tapForTesting(at: p, pencil: true)
+            XCTAssertTrue(editor.isWritingTextForTesting, "\(name) letter: a tap on it writes in the box")
+            let caret = try XCTUnwrap(editor.textViewForTesting?.selectedRange.location)
+            XCTAssertTrue(caret == index || caret == index + 1, "\(name) letter: the caret at it (\(caret))")
+            XCTAssertEqual(CGFloat(try XCTUnwrap(editor.textEditingElementForTesting).w ?? -1), -1, "no handle was dragged")
+            editor.endTextEditingForTesting()
+            XCTAssertNil(try only(editor).w, "\(name) letter: the width was not set by a handle")
+        }
+        // In the margin beside the text: the handle.
+        editor.tapForTesting(at: box.center, pencil: true)
+        let text = try XCTUnwrap(editor.heldTextFrameForTesting)
+        XCTAssertEqual(editor.selectionHitForTesting(CGPoint(x: text.maxX + insets.right * 0.6, y: text.midY)), "side(1)")
+        XCTAssertEqual(editor.selectionHitForTesting(CGPoint(x: text.minX - insets.left * 0.6, y: text.midY)), "side(0)")
+        XCTAssertEqual(editor.selectionHitForTesting(CGPoint(x: text.maxX - 1, y: text.midY)), "move", "on the text: not the handle")
+        XCTAssertEqual(editor.selectionHitForTesting(CGPoint(x: text.minX + 1, y: text.midY)), "move")
+        editor.placeSelectionForTesting()
+        checkShown(editor, box, "61-box-with-margins")
+    }
+
+    /// A box saved without margins (as before) shows its text where it was, with margins around it.
+    func testAnOlderBoxWithoutMarginsGetsThemAroundItsText() {
+        var old = PageElement.textBox(at: CGPoint(x: 100, y: 50), wrap: 300, style: .defaultStyle)
+        old.text?[0].t = "Older box"
+        let padded = old.padded()
+        let insets = PageText.insets(padded)
+        XCTAssertGreaterThan(insets.left, 0)
+        XCTAssertEqual(CGFloat(padded.x) + insets.left, 100, accuracy: 0.001, "the text stays where it was")
+        XCTAssertEqual(CGFloat(padded.y) + insets.top, 50, accuracy: 0.001)
+        XCTAssertEqual(PageText.layoutWidth(padded), PageText.layoutWidth(old), accuracy: 0.001, "the text wraps where it did")
+        var fixed = old
+        fixed.w = 200
+        XCTAssertEqual(PageText.layoutWidth(fixed.padded()), PageText.layoutWidth(fixed), accuracy: 0.001, "a width set keeps the text's width")
+        XCTAssertEqual(padded.padded(), padded, "once only")
+    }
+
+    func testClosingTheKeyboardOrEscapeEndsWriting() throws {
+        let url = try library.create(title: "キーボード", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 200)), pencil: true)
+        editor.typeForTesting("Keyboard closed")
+        let view = try XCTUnwrap(editor.textViewForTesting)
+        XCTAssertTrue(view.isFirstResponder, "the keyboard is up")
+        // The keyboard's own button: the text view stops being the first responder.
+        view.resignFirstResponder()
+        spin()
+        XCTAssertFalse(editor.isWritingTextForTesting, "closing the keyboard ends writing")
+        XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "Keyboard closed" })
+
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 400)), pencil: true)
+        editor.typeForTesting("Escape")
+        XCTAssertTrue(editor.pressEscapeForTesting(), "Escape is a key command while writing")
+        XCTAssertFalse(editor.isWritingTextForTesting, "Escape ends writing")
+        XCTAssertEqual(Set(try saved(editor, note).map(\.string)), ["Keyboard closed", "Escape"], "both saved")
     }
 }

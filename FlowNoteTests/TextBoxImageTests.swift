@@ -76,7 +76,8 @@ final class TextBoxImageTests: XCTestCase {
 
     private func lines(_ e: PageElement) -> Int {
         let font = PageText.font(e.text?.first ?? .defaultStyle)
-        return Int((e.size.height / font.lineHeight).rounded())
+        let insets = PageText.insets(e)
+        return Int(((e.size.height - insets.top - insets.bottom) / font.lineHeight).rounded())
     }
 
     // MARK: - Text boxes
@@ -95,14 +96,16 @@ final class TextBoxImageTests: XCTestCase {
         editor.typeForTesting("はじめての テキスト")
         spin()
 
-        // A tap elsewhere while writing: writing ends, no new box.
+        // A tap elsewhere while writing: the box is done, and a new one is written in there.
         let elsewhere = canvas(editor, note, CGPoint(x: 300, y: 500))
         editor.tapForTesting(at: elsewhere, pencil: true)
-        XCTAssertFalse(editor.isWritingTextForTesting, "a tap while writing only ends it")
+        XCTAssertTrue(editor.isWritingTextForTesting, "a tap while writing makes a new box there")
         XCTAssertEqual(try box(editor).string, "はじめての テキスト")
+        XCTAssertEqual(try XCTUnwrap(editor.textEditingElementForTesting).x, Float(elsewhere.x) - Float(PageText.insets(try box(editor)).left),
+                       accuracy: 1, "the new box's text starts at the tap")
 
-        // A tap on empty space again: a new box; left empty, it goes.
-        editor.tapForTesting(at: elsewhere, pencil: false)
+        // A finger tap on empty space: the empty box goes, and a new one is written in.
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: 700)), pencil: false)
         XCTAssertTrue(editor.isWritingTextForTesting, "a finger tap on empty space makes a box too")
         editor.endTextEditingForTesting()
         XCTAssertEqual(editor.elementsForTesting.count, 1, "an empty box is not kept")
@@ -113,10 +116,11 @@ final class TextBoxImageTests: XCTestCase {
         XCTAssertFalse(editor.isWritingTextForTesting, "a tap on a box holds it, without the keyboard")
         XCTAssertNotNil(editor.heldElementForTesting)
         XCTAssertEqual(editor.selectionBarItemsForTesting, [.color, .copy, .cut, .duplicate, .delete])
-        // A tap outside while it is held: only put down.
+        // A tap outside while it is held: put down, and a new box written in there.
         editor.tapForTesting(at: elsewhere, pencil: true)
         XCTAssertNil(editor.heldElementForTesting)
-        XCTAssertFalse(editor.isWritingTextForTesting, "a tap that puts a selection down makes no box")
+        XCTAssertTrue(editor.isWritingTextForTesting, "a tap that puts a selection down makes a new box there")
+        editor.endTextEditingForTesting()
         XCTAssertEqual(editor.elementsForTesting.count, 1)
         editor.tapForTesting(at: written.center, pencil: true)
         editor.tapForTesting(at: written.center, pencil: true)
@@ -177,8 +181,11 @@ final class TextBoxImageTests: XCTestCase {
         editor.endTextEditingForTesting()
         let first = try box(editor)
         let wrap = CGFloat(try XCTUnwrap(first.wrap))
-        XCTAssertEqual(wrap, page.maxX - CGFloat(first.x), accuracy: 0.5, "it wraps at the page's right edge")
-        XCTAssertLessThanOrEqual(CGFloat(first.x) + first.size.width, page.maxX + 0.5, "not past the page's edge")
+        let margin = PageText.insets(first)
+        XCTAssertGreaterThan(margin.left, 0, "a new box has margins")
+        XCTAssertEqual(wrap - margin.left - margin.right, page.maxX - CGFloat(first.x) - margin.left, accuracy: 0.5,
+                       "its text wraps at the page's right edge")
+        XCTAssertLessThanOrEqual(CGFloat(first.x) + first.size.width - margin.right, page.maxX + 0.5, "its text not past the page's edge")
         let linesThere = lines(first)
         XCTAssertGreaterThan(linesThere, 2, "a long text wraps on several lines")
         XCTAssertNil(first.w, "its width is not set")
@@ -200,7 +207,7 @@ final class TextBoxImageTests: XCTestCase {
         XCTAssertTrue(editor.isWritingTextForTesting)
         editor.endTextEditingForTesting()
         let again = try box(editor)
-        XCTAssertEqual(CGFloat(again.wrap ?? 0), page.maxX - CGFloat(again.x), accuracy: 0.5, "written in again, it wraps at the edge")
+        XCTAssertEqual(CGFloat(again.wrap ?? 0) - margin.right, page.maxX - CGFloat(again.x), accuracy: 0.5, "written in again, it wraps at the edge")
         XCTAssertLessThan(lines(again), linesThere, "with more room, fewer lines")
         print("TEXTBOX wrap: lines \(linesThere) -> moved \(lines(moved)) -> again \(lines(again))")
     }

@@ -50,6 +50,23 @@ struct PageElement: Codable, Hashable {
                            wrap: Float(max(wrap, 1)), inset: nil)
     }
 
+    /// A text box with margins around its text (`inset`: a quarter of its text size above and
+    /// below, half of it left and right). A box without them (older boxes) gets them around its
+    /// text, which stays where it is: the box grows outward, and its own width or where it
+    /// wraps (both the box's outer width) grow by the margins, so the text keeps its width.
+    func padded() -> PageElement {
+        guard isText, inset == nil else { return self }
+        let size = (text?.first ?? .defaultStyle).size
+        let v = size * 0.25, h = size * 0.5
+        var e = self
+        e.inset = [v, h, v, h]
+        e.x -= h
+        e.y -= v
+        e.w = w.map { $0 + 2 * h }
+        e.wrap = wrap.map { $0 + 2 * h }
+        return e
+    }
+
     /// The text box's text as one string.
     var string: String { (text ?? []).map(\.t).joined() }
 

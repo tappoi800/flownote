@@ -78,6 +78,8 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// Canvas units per point (for the sub bar's sizes, in points).
     let unitsPerPoint: CGFloat
     var onChange: (() -> Void)?
+    /// The text view stopped being written in (the keyboard closed with its own button).
+    var onEndEditing: (() -> Void)?
     private var element: PageElement
     private let base: TextRun
 
@@ -212,5 +214,9 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         onChange?()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onEndEditing?()
     }
 }
