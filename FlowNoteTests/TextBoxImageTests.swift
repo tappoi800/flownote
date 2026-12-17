@@ -142,7 +142,7 @@ final class TextBoxImageTests: XCTestCase {
         editor.applyTextStyleForTesting(.bold)
         editor.placeSelectionForTesting()
         let styled = try box(editor)
-        let perPoint = editor.canvasPerPointForTesting(page: 0)
+        let perPoint = editor.canvasPerTextPointForTesting(page: 0)
         let pointsBefore = CGFloat(before.text?.first?.size ?? 0) / perPoint
         let pointsAfter = CGFloat(styled.text?.first?.size ?? 0) / perPoint
         XCTAssertEqual(pointsAfter, pointsBefore + 2, accuracy: 0.05, "the size goes up by 2 points")

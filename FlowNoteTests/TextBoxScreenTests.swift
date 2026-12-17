@@ -1008,19 +1008,41 @@ extension TextBoxScreenTests {
         editor.typeForTesting("\nAnd one more line")
         try checkAboveKeyboard(editor, window, "88-keyboard-page-bottom-new-line", kb)
 
-        // Done: no jump; the room goes as the note is scrolled back.
+        // Done: back smoothly to the end of the note, the room gone with it.
         let offset = editor.contentOffsetForTesting
         editor.keyboardForTesting(nil)
         editor.endTextEditingForTesting()
-        spin(0.3)
-        XCTAssertEqual(editor.contentOffsetForTesting.y, offset.y, accuracy: 0.5, "ended: the note does not jump")
-        XCTAssertEqual(editor.keyboardInsetForTesting, offset.y - editor.maxContentOffsetForTesting, accuracy: 1,
-                       "only the room on screen is left")
+        spin(0.05)
+        XCTAssertGreaterThan(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting + 0.5,
+                             "ended: on its way back (not a jump)")
+        spin(0.8)
+        print("TEXTBOX SCROLL BACK: from \(offset.y) to \(editor.contentOffsetForTesting.y), end \(editor.maxContentOffsetForTesting), room \(editor.keyboardInsetForTesting)")
+        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "ended: back at the end of the note")
+        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "the room is gone")
         shoot(window, "89-keyboard-ended")
-        editor.contentOffsetForTesting = CGPoint(x: offset.x, y: editor.maxContentOffsetForTesting - 10)
-        spin(0.1)
-        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "scrolled back: the room is gone")
         XCTAssertEqual(try saved(editor, note).first?.string, "At the bottom of the page\nAnd one more line")
+    }
+
+    func testWritingInTheMiddleOfTheNoteKeepsWhereItIsWhenEnded() throws {
+        let url = try library.create(title: "まんなか", pdf: TextBoxImageTests.blankPDF(pages: 3))
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        // Writing low on the screen in the middle of the note: scrolled up for the keyboard, in
+        // the note's own range (no room added).
+        let kb = keyboard(editor, height: 420)
+        editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: 200, y: window.bounds.height - 100)), pencil: true)
+        editor.typeForTesting("Middle of the note")
+        try checkAboveKeyboard(editor, window, "8a-keyboard-middle", kb)
+        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "no room added in the middle of the note")
+        let offset = editor.contentOffsetForTesting
+        editor.keyboardForTesting(nil)
+        editor.endTextEditingForTesting()
+        spin(0.6)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, offset.y, accuracy: 0.5, "ended: the note stays where it is")
+        shoot(window, "8b-keyboard-middle-ended")
     }
 
     // MARK: Turning snaps level and upright
@@ -1102,5 +1124,249 @@ extension TextBoxScreenTests {
         let picture = try only(editor, picture: true)
         sameTurn(picture.rotation * 180 / .pi, -90, "the picture put down upright")
         shoot(window, "92-turn-picture-snapped")
+    }
+}
+
+// MARK: - Writing with a held box's handles, boxes as wide as their text, sizes to the page
+
+extension TextBoxScreenTests {
+    /// Where the dark pixels in `rect` (window points) are (nil: none).
+    private func darkBounds(_ shot: Shot, in rect: CGRect) -> CGRect? {
+        let r = CGRect(x: rect.minX * shot.scale, y: rect.minY * shot.scale, width: rect.width * shot.scale, height: rect.height * shot.scale)
+            .intersection(CGRect(x: 0, y: 0, width: shot.width, height: shot.height))
+        guard !r.isNull, r.width >= 1, r.height >= 1 else { return nil }
+        var box = CGRect.null
+        for y in Int(r.minY)..<Int(r.maxY) {
+            for x in Int(r.minX)..<Int(r.maxX) {
+                let i = (y * shot.width + x) * 4
+                if max(shot.bytes[i], max(shot.bytes[i + 1], shot.bytes[i + 2])) < 90 {
+                    box = box.union(CGRect(x: CGFloat(x) / shot.scale, y: CGFloat(y) / shot.scale, width: 1 / shot.scale, height: 1 / shot.scale))
+                }
+            }
+        }
+        return box.isNull ? nil : box
+    }
+
+    /// The box being written in on the screen (window points), its margins included.
+    private func editingScreenBox(_ editor: InkNoteViewController) throws -> CGRect {
+        let corners = try XCTUnwrap(editor.textEditingCornersForTesting)
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+    }
+
+    func testWritingShowsTheHeldBoxsHandlesAndBarAndItsWidthCanBeSet() throws {
+        let url = try library.create(title: "入力中のつまみ", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+        func texts() -> [String] { editor.elementsForTesting.filter(\.isText).map(\.string) }
+
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 200)), pencil: true)
+        editor.typeForTesting("Writing with the handles out")
+        spin(0.3)
+        // Written in: the frame, the side and turn handles and the bar, as when held.
+        XCTAssertTrue(editor.isWritingTextForTesting)
+        XCTAssertTrue(editor.textEditingHeldForTesting, "the box written in is shown as held")
+        XCTAssertTrue(editor.lassoBarShownForTesting, "the bar is out")
+        XCTAssertEqual(editor.heldSideHandlesForTesting.count, 2, "the side handles are out")
+        XCTAssertTrue(editor.textViewForTesting?.isFirstResponder ?? false, "the keyboard stays up")
+        _ = try checkOutline(editor, window, "90-writing-held-ui")
+
+        // The right handle dragged in: the box has that width and wraps there, writing going on.
+        let before = try XCTUnwrap(editor.textEditingElementForTesting)
+        XCTAssertNil(before.w)
+        let oneLine = before.size.height
+        let width = before.size.width * 0.45
+        let handle = editor.heldSideHandlesForTesting[1]
+        XCTAssertEqual(editor.selectionHitForTesting(handle), "side(1)")
+        editor.dragTextSideForTesting(1, to: CGPoint(x: CGFloat(before.x) + width, y: handle.y))
+        spin(0.3)
+        XCTAssertTrue(editor.isWritingTextForTesting, "still writing after the width is set")
+        XCTAssertTrue(editor.textViewForTesting?.isFirstResponder ?? false, "the keyboard is still up")
+        let narrow = try XCTUnwrap(editor.textEditingElementForTesting)
+        XCTAssertEqual(CGFloat(narrow.w ?? 0), width, accuracy: 0.5, "the box's own width")
+        XCTAssertEqual(narrow.x, before.x, accuracy: 0.01, "the left edge stays")
+        XCTAssertEqual(try XCTUnwrap(editor.textEditingSizeForTesting).width, width, accuracy: 0.5, "written in at that width")
+        XCTAssertGreaterThan(narrow.size.height, oneLine * 1.5, "the text wraps there")
+        let shown = lines(editor, window, "91-writing-narrowed")
+        XCTAssertGreaterThanOrEqual(shown.lines.count, 2, "wrapped onto more lines on the screen")
+        _ = try checkOutline(editor, window, "91-writing-narrowed-outline")
+        editor.typeForTesting(" and on")
+        XCTAssertEqual(try XCTUnwrap(editor.textEditingElementForTesting).string, "Writing with the handles out and on")
+
+        // Turned while writing.
+        editor.rotateSelectionForTesting(by: degrees(30))
+        spin(0.3)
+        XCTAssertTrue(editor.isWritingTextForTesting, "still writing after turning")
+        sameTurn(try XCTUnwrap(editor.textEditingElementForTesting).rotation * 180 / .pi, 30, "turned while writing")
+        _ = try checkOutline(editor, window, "92-writing-turned")
+
+        // The bar: colour (all the text) and copy go on writing.
+        editor.selectionActionForTesting(.color(SIMD3<Float>(1, 0, 0)))
+        XCTAssertTrue(editor.isWritingTextForTesting, "still writing after the colour")
+        XCTAssertTrue(try XCTUnwrap(editor.textEditingElementForTesting?.text).allSatisfy { $0.c == [1, 0, 0] }, "all of it red")
+        editor.selectionActionForTesting(.copy)
+        XCTAssertTrue(editor.isWritingTextForTesting, "still writing after copying")
+        shoot(window, "93-writing-red")
+        editor.endTextEditingForTesting()
+        let put = try XCTUnwrap(try saved(editor, note).first)
+        XCTAssertNotNil(put.w, "the width set while writing is kept")
+        XCTAssertEqual(put.text?.allSatisfy { $0.c == [1, 0, 0] }, true)
+
+        // Duplicate while writing: the box is put down and a copy is held.
+        let box = try only(editor)
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.tapForTesting(at: box.center, pencil: true)
+        XCTAssertTrue(editor.isWritingTextForTesting)
+        editor.selectionActionForTesting(.duplicate)
+        XCTAssertFalse(editor.isWritingTextForTesting, "duplicate: writing ends")
+        XCTAssertNotNil(editor.heldElementForTesting, "the copy is held")
+        editor.placeSelectionForTesting()
+        XCTAssertEqual(texts().count, 2, "the box and its copy")
+
+        // Delete while writing: the box goes.
+        editor.tapForTesting(at: box.center, pencil: true)
+        editor.tapForTesting(at: box.center, pencil: true)
+        XCTAssertTrue(editor.isWritingTextForTesting)
+        editor.selectionActionForTesting(.delete)
+        XCTAssertFalse(editor.isWritingTextForTesting, "delete: writing ends")
+        XCTAssertEqual(texts().count, 1, "the box written in went")
+    }
+
+    func testABoxWithoutAWidthGrowsWithItsTextAndLooksTheSameWhenEnded() throws {
+        let url = try library.create(title: "のびる箱", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+        let page = editor.pageFramesForTesting[0]
+
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: 200)), pencil: true)
+        // Empty: one character wide.
+        let empty = try XCTUnwrap(editor.textEditingElementForTesting)
+        let size = CGFloat(try XCTUnwrap(empty.text?.first?.size))
+        let insets = PageText.insets(empty)
+        let emptyInner = try XCTUnwrap(editor.textEditingSizeForTesting).width - insets.left - insets.right
+        XCTAssertEqual(emptyInner, size, accuracy: 0.6, "empty: one character wide")
+        XCTAssertEqual(empty.size.width, try XCTUnwrap(editor.textEditingSizeForTesting).width, accuracy: 0.01, "as the page would draw it")
+        _ = try checkOutline(editor, window, "94-autowidth-empty")
+
+        // A few letters: as wide as they are.
+        editor.typeForTesting("Hi")
+        let short = try XCTUnwrap(editor.textEditingSizeForTesting)
+        editor.typeForTesting(" there")
+        let longer = try XCTUnwrap(editor.textEditingSizeForTesting)
+        XCTAssertGreaterThan(longer.width, short.width + size, "wider as it is written")
+        XCTAssertLessThan(CGFloat(empty.x) + longer.width, page.maxX - size * 4, "not out to the page's edge")
+        XCTAssertEqual(longer.height, short.height, accuracy: 0.5, "one line")
+        let outline = try checkOutline(editor, window, "95-autowidth-short")
+        XCTAssertEqual(outline.width, try editingScreenBox(editor).width, accuracy: 1)
+
+        // Long: out to the page's right edge, then onto more lines.
+        editor.typeForTesting(", this line goes on and on until it reaches the right edge of the page and wraps")
+        let long = try XCTUnwrap(editor.textEditingElementForTesting)
+        let longSize = try XCTUnwrap(editor.textEditingSizeForTesting)
+        XCTAssertEqual(CGFloat(long.x) + longSize.width, page.maxX, accuracy: size, "wraps at the page's right edge")
+        XCTAssertGreaterThan(longSize.height, short.height * 1.5, "then taller")
+        // A new line: taller.
+        editor.typeForTesting("\nNew")
+        let lined = try XCTUnwrap(editor.textEditingSizeForTesting)
+        XCTAssertGreaterThan(lined.height, longSize.height + size * 0.8, "a new line: taller")
+        XCTAssertEqual(lined.width, longSize.width, accuracy: 0.5)
+        _ = try checkOutline(editor, window, "96-autowidth-wrapped")
+
+        // Ended: the same size and place, and the text where it was on the screen.
+        let current = try XCTUnwrap(editor.textEditingElementForTesting)
+        XCTAssertEqual(current.size.width, lined.width, accuracy: 0.01, "the page's size is the size written in")
+        XCTAssertEqual(current.size.height, lined.height, accuracy: 0.6)
+        let area = try editingScreenBox(editor).insetBy(dx: -4, dy: -4)
+        let writing = shoot(window, "97a-autowidth-before-end")
+        let textBefore = darkBounds(writing, in: area)
+        editor.endTextEditingForTesting()
+        let placed = try only(editor)
+        XCTAssertEqual(placed.x, current.x, accuracy: 0.01)
+        XCTAssertEqual(placed.y, current.y, accuracy: 0.01)
+        XCTAssertEqual(placed.size.width, current.size.width, accuracy: 0.01, "no change of width when ended")
+        XCTAssertEqual(placed.size.height, current.size.height, accuracy: 0.01, "no change of height when ended")
+        checkShown(editor, placed, "97b-autowidth-ended", rows: 2)
+        let ended = shoot(window, "97c-autowidth-after-end")
+        let textAfter = darkBounds(ended, in: area)
+        print("TEXTBOX AUTOWIDTH: writing \(textBefore.map { "\($0.integral)" } ?? "-") ended \(textAfter.map { "\($0.integral)" } ?? "-")")
+        let a = try XCTUnwrap(textBefore, "text on the screen while writing"), b = try XCTUnwrap(textAfter, "and after")
+        XCTAssertEqual(a.minX, b.minX, accuracy: 2, "the text does not move when ended (left)")
+        XCTAssertEqual(a.minY, b.minY, accuracy: 2, "(top)")
+        XCTAssertEqual(a.maxX, b.maxX, accuracy: 2, "(right)")
+        XCTAssertEqual(a.maxY, b.maxY, accuracy: 2, "(bottom)")
+    }
+
+    private static func pagePDF(width: CGFloat, height: CGFloat) -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: height)).pdfData { $0.beginPage() }
+    }
+
+    func testTextSizesAreToThePageAsPenWidthsAreAndTwelveToStart() throws {
+        XCTAssertEqual(TextRun.defaultSize, 12, "a new box's size to start")
+        var screen: [String: CGFloat] = [:]
+        for (name, w, h) in [("A4", CGFloat(595), CGFloat(842)), ("large-landscape", CGFloat(1684), CGFloat(1191))] {
+            let url = try library.create(title: "大きさ \(name)", pdf: Self.pagePDF(width: w, height: h))
+            let note = try library.open(url)
+            defer { library.close(note) }
+            let (editor, window) = openEditor(note)
+            defer { window.isHidden = true }
+            editor.zoomForTesting(1)
+            editor.settleForTesting()
+            let perText = editor.canvasPerTextPointForTesting(page: 0)
+            let perInk = editor.canvasPerPointForTesting(page: 0) * CGFloat(note.toc.unitWidth) / 1000
+
+            editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 60, y: 100)), pencil: true)
+            editor.applyTextStyleForTesting(.size(12 - Int(TextSettings.shared.style.size.rounded())))
+            XCTAssertEqual(editor.textBarSizeForTesting, 12, "\(name): the sub bar shows 12")
+            editor.typeForTesting("Size twelve Ag")
+            let e = try XCTUnwrap(editor.textEditingElementForTesting)
+            let canvasSize = CGFloat(try XCTUnwrap(e.text?.first?.size))
+            XCTAssertEqual(canvasSize, 12 * perText, accuracy: 0.01, "\(name): 12 screen points with the page not zoomed")
+            // On the screen at this zoom (points), and next to a pen's width there.
+            let zoom = try editingScreenBox(editor).width / max(try XCTUnwrap(editor.textEditingSizeForTesting).width, 0.001)
+            screen[name] = canvasSize * zoom
+            screen[name + "-pen"] = 2 * perInk * zoom
+            shoot(window, "98-size-\(name)")
+            editor.endTextEditingForTesting()
+            // Saved in PDF points of its page, as before (older apps read it the same).
+            let saved = try XCTUnwrap(try saved(editor, note).first?.text?.first?.size)
+            XCTAssertEqual(CGFloat(saved), canvasSize / editor.canvasPerPointForTesting(page: 0), accuracy: 0.01)
+            print("TEXTBOX SIZE \(name): canvas \(canvasSize) per text point \(perText) saved \(saved) pt on a \(w)-wide page, screen \(screen[name]!)")
+        }
+        let a4 = try XCTUnwrap(screen["A4"]), large = try XCTUnwrap(screen["large-landscape"])
+        XCTAssertEqual(a4, large, accuracy: 0.05, "the same number, the same size on the screen on either page")
+        let penA4 = try XCTUnwrap(screen["A4-pen"]), penLarge = try XCTUnwrap(screen["large-landscape-pen"])
+        XCTAssertEqual(a4 / penA4, large / penLarge, accuracy: 0.01, "text to a pen's width the same on either page")
+    }
+
+    func testABoxSavedBeforeKeepsItsLookAndSize() throws {
+        let url = try library.create(title: "前からの箱", pdf: TextBoxImageTests.blankPDF())
+        var note = try library.open(url)
+        // As earlier builds saved it: the size in the page's PDF points.
+        var old = PageElement.textBox(at: CGPoint(x: 100, y: 200), wrap: 500, style: .defaultStyle)
+        old.text = [TextRun(t: "An older box", font: nil, size: 18, b: nil, i: nil, align: nil, c: [0, 0, 0])]
+        note.apply([0: [.element(old)]], origin: nil)
+        try note.saveNow()
+        library.close(note)
+        NoteDocument.saveQueue.sync {}
+        note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        let box = try only(editor)
+        let perPoint = editor.canvasPerPointForTesting(page: 0)
+        XCTAssertEqual(CGFloat(try XCTUnwrap(box.text?.first?.size)), 18 * perPoint, accuracy: 0.01, "shown as before")
+        checkShown(editor, box, "99-older-box")
+        // Held: the sub bar shows it in screen points.
+        editor.tapForTesting(at: box.center, pencil: true)
+        let shown = 18 * perPoint / editor.canvasPerTextPointForTesting(page: 0)
+        XCTAssertEqual(editor.textBarSizeForTesting, Int(shown.rounded()), "the sub bar: its size in screen points")
+        editor.placeSelectionForTesting()
+        let saved = try XCTUnwrap(try saved(editor, note).first)
+        XCTAssertEqual(saved.text?.first?.size ?? 0, 18, accuracy: 0.001, "still 18 points in the file")
     }
 }
