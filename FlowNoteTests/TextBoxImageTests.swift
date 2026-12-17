@@ -142,7 +142,7 @@ final class TextBoxImageTests: XCTestCase {
         editor.applyTextStyleForTesting(.bold)
         editor.placeSelectionForTesting()
         let styled = try box(editor)
-        let perPoint = editor.canvasPerPointForTesting(page: 0)
+        let perPoint = editor.canvasPerTextPointForTesting(page: 0)
         let pointsBefore = CGFloat(before.text?.first?.size ?? 0) / perPoint
         let pointsAfter = CGFloat(styled.text?.first?.size ?? 0) / perPoint
         XCTAssertEqual(pointsAfter, pointsBefore + 2, accuracy: 0.05, "the size goes up by 2 points")
@@ -179,7 +179,7 @@ final class TextBoxImageTests: XCTestCase {
 
         let at = canvas(editor, note, CGPoint(x: 420, y: 200))
         editor.tapForTesting(at: at, pencil: true)
-        editor.typeForTesting("右の端で折り返す長い文です。右の端で折り返す長い文です。右の端で折り返す長い文です。")
+        editor.typeForTesting("右の端で折り返す長い文です。右の端で折り返す長い文です。右の端で折り返す長い文です。右の端で折り返す長い文です。右の端で折り返す長い文です。")
         editor.endTextEditingForTesting()
         let first = try box(editor)
         let wrap = CGFloat(try XCTUnwrap(first.wrap))

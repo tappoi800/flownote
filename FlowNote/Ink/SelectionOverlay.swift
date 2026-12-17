@@ -128,6 +128,7 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
 
     /// Tests: the outline drawn around the text box being written in (nil: none), in this view.
     var editingOutlineForTesting: CGRect? { editingLayer.isHidden ? nil : editingLayer.path?.boundingBoxOfPath }
+    var outlineForTesting: CGRect? { outlineLayer.isHidden ? nil : outlineLayer.path?.boundingBoxOfPath }
 
     /// Tests: the edit menu's frame on screen in `target`'s coordinates (the system draws it in
     /// views of its own; found by their class names). Logs what it looked at when not found.

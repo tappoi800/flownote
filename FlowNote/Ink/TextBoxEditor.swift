@@ -35,13 +35,21 @@ final class TextSettings {
     static let changed = Notification.Name("FlowNoteTextSettingsChanged")
     static let minSize: CGFloat = 6
     static let maxSize: CGFloat = 144
-    private let key = "FlowNote.textStyle"
+    /// (Sizes in screen points; "FlowNote.textStyle" kept them in PDF points.)
+    private let key = "FlowNote.textStyle.screen"
+    private let oldKey = "FlowNote.textStyle"
 
-    /// Sizes in points.
+    /// Sizes in points on the screen, the page not zoomed (see
+    /// `InkNoteViewController.canvasPerTextPoint`).
     private(set) var style: TextRun
 
     private init() {
-        if let data = UserDefaults.standard.data(forKey: key), let saved = try? JSONDecoder().decode(TextRun.self, from: data) {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: key), let saved = try? JSONDecoder().decode(TextRun.self, from: data) {
+            style = saved
+        } else if let data = defaults.data(forKey: oldKey), var saved = try? JSONDecoder().decode(TextRun.self, from: data) {
+            // Kept before sizes were screen points: its look, at the first size.
+            saved.size = TextRun.defaultSize
             style = saved
         } else {
             style = .defaultStyle
@@ -74,7 +82,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// The stroke list before writing began (for the undo step).
     let snapshot: [InkStroke]
     let original: PageElement?
-    let textView: UITextView
+    let textView: EditorTextView
     /// Canvas units per point (for the sub bar's sizes, in points).
     let unitsPerPoint: CGFloat
     var onChange: (() -> Void)?
@@ -90,7 +98,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         self.element = element
         self.unitsPerPoint = unitsPerPoint
         self.base = base
-        textView = UITextView(usingTextLayoutManager: false)
+        textView = EditorTextView(usingTextLayoutManager: false)
         super.init()
         textView.backgroundColor = .clear
         textView.isScrollEnabled = false
@@ -132,17 +140,60 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         return typingRun
     }
 
-    /// The box's size as it is being written: as wide as where it wraps (or its own width).
+    /// The box's size as it is being written, as the page draws it (`PageText.boxSize`): its own
+    /// width, or (none set) as wide as its text, at most where it wraps, one character wide
+    /// while empty; as high as its text; the margins round it. The text is laid out in the width
+    /// it shows (as drawn), so it does not move when writing ends.
     var editingSize: CGSize {
+        if let cachedSize { return cachedSize }
         let insets = PageText.insets(element)
-        let width = PageText.layoutWidth(element) + insets.left + insets.right
-        let container = CGSize(width: PageText.layoutWidth(element), height: .greatestFiniteMagnitude)
-        if textView.textContainer.size != container { textView.textContainer.size = container }
-        textView.layoutManager.ensureLayout(for: textView.textContainer)
-        var height = textView.layoutManager.usedRect(for: textView.textContainer).height
+        let wrapWidth = PageText.layoutWidth(element)
+        // Laid out where it wraps first (with no limit on its height: without scrolling, a text
+        // view's container follows the view's height, and only the lines that fit in the box as
+        // it was would be laid out).
+        let manager = textView.layoutManager, container = textView.textContainer
+        let full = CGSize(width: wrapWidth, height: .greatestFiniteMagnitude)
+        if container.size != full { container.size = full }
+        manager.ensureLayout(for: container)
+        var used = manager.usedRect(for: container).size
+        let storage = textView.textStorage
         let font = (textView.typingAttributes[.font] as? UIFont) ?? PageText.font(base)
-        height = max(height, textView.layoutManager.extraLineFragmentRect.maxY, font.lineHeight)
-        return CGSize(width: width, height: ceil(height) + insets.top + insets.bottom)
+        if storage.length == 0 || storage.string.hasSuffix("\n") {
+            used.height = max(used.height, manager.extraLineFragmentRect.maxY, font.lineHeight)
+            used.width = max(used.width, 1)
+        }
+        used = CGSize(width: ceil(used.width * 2) / 2, height: ceil(used.height * 2) / 2)
+        var inner = element.w != nil ? wrapWidth : min(used.width + 0.5, wrapWidth)
+        if element.w == nil, storage.length == 0 { inner = min(max(inner, font.pointSize), wrapWidth) }
+        // Then in the width it shows (alignment inside the box as drawn).
+        let shown = CGSize(width: element.w != nil ? wrapWidth : inner, height: .greatestFiniteMagnitude)
+        if container.size != shown {
+            container.size = shown
+            manager.ensureLayout(for: container)
+        }
+        let size = CGSize(width: inner + insets.left + insets.right, height: used.height + insets.top + insets.bottom)
+        cachedSize = size
+        return size
+    }
+    private var cachedSize: CGSize?
+
+    /// The text, its look or the box changed: laid out again.
+    private func changed() {
+        cachedSize = nil
+        revision += 1
+    }
+    /// Bumped whenever the text, its look or the box changes.
+    private(set) var revision = 0
+
+    /// The box moved, turned or given a width of its own (its handles while written in).
+    func setGeometry(_ e: PageElement) {
+        element.x = e.x
+        element.y = e.y
+        element.w = e.w
+        element.wrap = e.wrap
+        element.r = e.r
+        changed()
+        onChange?()
     }
 
     /// Placed over the page: `toScreen` canvas units -> the text view's superview, `scale` screen
@@ -199,10 +250,10 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
 
     /// A change from the sub bar: on the characters selected, or (none selected) on the whole
     /// box and what is typed next.
-    func apply(_ change: TextStyleChange) {
+    func apply(_ change: TextStyleChange, all: Bool = false) {
         let storage = textView.textStorage
         var range = textView.selectedRange
-        if range.length == 0 { range = NSRange(location: 0, length: storage.length) }
+        if range.length == 0 || all { range = NSRange(location: 0, length: storage.length) }
         if case .align(_) = change {
             // Alignment: whole paragraphs.
             range = (storage.string as NSString).paragraphRange(for: range)
@@ -230,18 +281,33 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         change.apply(to: &typing, unitsPerPoint: unitsPerPoint, on: on)
         textView.typingAttributes = PageText.attributes(typing)
         textView.selectedRange = keep
+        changed()
         onChange?()
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        changed()
         onChange?()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        changed()
         onChange?()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         onEndEditing?()
+    }
+}
+
+/// The text view written in: touches on the box's handles (where they lie over its edges) go
+/// through to the page under it, which handles them.
+final class EditorTextView: UITextView {
+    /// A point in this view on a handle of the box.
+    var passesThrough: ((CGPoint) -> Bool)?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if passesThrough?(point) == true { return false }
+        return super.point(inside: point, with: event)
     }
 }
