@@ -101,6 +101,8 @@ final class TextBoxImageTests: XCTestCase {
         editor.tapForTesting(at: elsewhere, pencil: true)
         XCTAssertFalse(editor.isWritingTextForTesting, "a tap while writing only ends it")
         XCTAssertEqual(try box(editor).string, "はじめての テキスト")
+        XCTAssertEqual(editor.toolForTesting, .pen, "ended: back to the pen")
+        editor.setToolForTesting(.text)
         // Not writing: a tap there makes a new box, its text starting at the tap.
         editor.tapForTesting(at: elsewhere, pencil: true)
         XCTAssertTrue(editor.isWritingTextForTesting, "a tap, not writing, makes a new box there")
@@ -111,6 +113,8 @@ final class TextBoxImageTests: XCTestCase {
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: 700)), pencil: false)
         XCTAssertFalse(editor.isWritingTextForTesting, "a finger tap while writing only ends it")
         XCTAssertEqual(editor.elementsForTesting.count, 1, "an empty box is not kept")
+        XCTAssertEqual(editor.toolForTesting, .pen, "an empty box gone: back to the pen too")
+        editor.setToolForTesting(.text)
 
         // A tap on the box: held as a block (no keyboard); a tap on its text again: written in.
         let written = try box(editor)
