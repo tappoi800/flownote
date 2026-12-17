@@ -1267,7 +1267,9 @@ extension TextBoxScreenTests {
         editor.typeForTesting(", this line goes on and on until it reaches the right edge of the page and wraps there, then it goes on and on again on the next line and the one after")
         let long = try XCTUnwrap(editor.textEditingElementForTesting)
         let longSize = try XCTUnwrap(editor.textEditingSizeForTesting)
-        XCTAssertEqual(CGFloat(long.x) + longSize.width, page.maxX, accuracy: size, "wraps at the page's right edge")
+        // (As wide as its widest line: a word that did not fit went onto the next.)
+        XCTAssertLessThanOrEqual(CGFloat(long.x) + longSize.width, page.maxX + 0.5, "not past the page's right edge")
+        XCTAssertGreaterThan(CGFloat(long.x) + longSize.width, page.maxX - size * 6, "wraps at the page's right edge")
         XCTAssertGreaterThan(longSize.height, short.height * 1.5, "then taller")
         // A new line: taller.
         editor.typeForTesting("\nNew")
