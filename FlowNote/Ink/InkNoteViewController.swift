@@ -4513,16 +4513,32 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         keepToolWhenWritingEnds = false
     }
     /// Tests: every change of the scroll offset of more than 20 points at once while nothing
-    /// drags, with where it came from (the call stack), printed ("OFFSET JUMP").
+    /// drags: whether it is a step of UIKit's own scroll animation (`setContentOffset(_:animated:
+    /// true)`) or the offset set at once (printed with where from: "OFFSET JUMP").
     func watchOffsetJumpsForTesting(_ on: Bool) {
-        offsetWatch = on ? scrollView.observe(\.contentOffset, options: [.old, .new]) { scroll, change in
+        offsetJumps = []
+        offsetWatch = on ? scrollView.observe(\.contentOffset, options: [.old, .new]) { [weak self] scroll, change in
             guard let a = change.oldValue, let b = change.newValue, abs(b.y - a.y) > 20, !scroll.isDragging else { return }
-            let stack = Thread.callStackSymbols.dropFirst().prefix(14).map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).joined(separator: " ") }
-            print("OFFSET JUMP \(a.y) -> \(b.y): \(stack.joined(separator: " <- "))")
+            let stack = Thread.callStackSymbols.dropFirst().prefix(16).map {
+                $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(1).joined()
+            }
+            let animated = stack.contains { $0.contains("UIScrollViewScrollAnimation") }
+            self?.offsetJumps.append((a.y, b.y, animated))
+            print("OFFSET JUMP \(a.y) -> \(b.y): " + (animated ? "a step of the scroll animation" : "set at once from " + stack.joined(separator: " <- ")))
         } : nil
+    }
+    /// The changes seen since `watchOffsetJumpsForTesting` (or the last reset).
+    var offsetJumpsForTesting: [(from: CGFloat, to: CGFloat, animated: Bool)] {
+        get { offsetJumps }
+        set { offsetJumps = newValue }
     }
     var toolForTesting: Tool { tool }
     private static var offsetWatchStore: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private static var offsetJumpStore: [ObjectIdentifier: [(from: CGFloat, to: CGFloat, animated: Bool)]] = [:]
+    private var offsetJumps: [(from: CGFloat, to: CGFloat, animated: Bool)] {
+        get { Self.offsetJumpStore[ObjectIdentifier(self)] ?? [] }
+        set { Self.offsetJumpStore[ObjectIdentifier(self)] = newValue }
+    }
     private var offsetWatch: NSKeyValueObservation? {
         get { Self.offsetWatchStore[ObjectIdentifier(self)] }
         set { Self.offsetWatchStore[ObjectIdentifier(self)] = newValue }

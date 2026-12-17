@@ -1021,7 +1021,7 @@ extension TextBoxScreenTests {
         // Done: back smoothly to the end of the note, the room gone with it.
         editor.watchOffsetJumpsForTesting(true)
         defer { editor.watchOffsetJumpsForTesting(false) }
-        try checkScrollBack(editor, window, "89-keyboard-ended (tool kept)") { editor.endTextEditingForTesting() }
+        try checkScrollBack(editor, window, "89-keyboard-ended") { editor.endTextEditingForTesting() }
         XCTAssertEqual(try saved(editor, note).first?.string, "At the bottom of the page\nAnd one more line")
         // Again, ended by Escape (back to the pen), then by choosing the eraser.
         for (name, end) in [("89b-ended-escape-pen", { _ = editor.pressEscapeForTesting() }),
@@ -1039,14 +1039,17 @@ extension TextBoxScreenTests {
         }
     }
 
-    /// Writing ended (`end`) scrolled into the room under the last page: back smoothly (not at
-    /// once) to the end of the note, the room gone. The offset printed as it goes.
+    /// Writing ended (`end`) scrolled into the room under the last page: back to the end of the
+    /// note by UIKit's scroll animation (never set there at once), the room gone. The offset
+    /// printed as it goes. (How many frames the animation gets depends on how busy the CI
+    /// machine is: when the main thread is held up past its length, its first step is its last.)
     private func checkScrollBack(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String,
                                  file: StaticString = #filePath, line: UInt = #line, end: () -> Void) throws {
         let offset = editor.contentOffsetForTesting
         XCTAssertGreaterThan(offset.y, editor.maxContentOffsetForTesting + 1, "\(name): scrolled into the room", file: file, line: line)
         editor.keyboardForTesting(nil)
         print("TEXTBOX SCROLL BACK \(name): ending at \(offset.y), end of the note \(editor.maxContentOffsetForTesting)")
+        editor.offsetJumpsForTesting = []
         end()
         var path: [Int] = [Int(editor.contentOffsetForTesting.y)]
         for _ in 0..<20 {
@@ -1054,8 +1057,10 @@ extension TextBoxScreenTests {
             path.append(Int(editor.contentOffsetForTesting.y))
         }
         print("TEXTBOX SCROLL BACK \(name): offsets every 30 ms \(path)")
-        XCTAssertGreaterThan(path[1], Int(editor.maxContentOffsetForTesting) + 1, "\(name): on its way back (not a jump)", file: file, line: line)
         spin(0.5)
+        let jumps = editor.offsetJumpsForTesting
+        XCTAssertFalse(jumps.isEmpty, "\(name): it went back", file: file, line: line)
+        XCTAssertTrue(jumps.allSatisfy { $0.animated }, "\(name): back by the scroll animation, not set at once: \(jumps)", file: file, line: line)
         XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "\(name): back at the end of the note",
                        file: file, line: line)
         XCTAssertEqual(editor.keyboardInsetForTesting, 0, "\(name): the room is gone", file: file, line: line)
