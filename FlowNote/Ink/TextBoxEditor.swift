@@ -56,6 +56,12 @@ final class TextSettings {
         }
     }
 
+    /// Tests: as never changed (the first look, nothing kept).
+    func resetForTesting() {
+        style = .defaultStyle
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
     func apply(_ change: TextStyleChange) {
         var s = style
         let on: Bool
