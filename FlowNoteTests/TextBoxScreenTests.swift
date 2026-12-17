@@ -220,6 +220,8 @@ final class TextBoxScreenTests: XCTestCase {
         write(editor, at: canvas(editor, note, CGPoint(x: 80, y: 120)), "Hello テキスト")
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 400, y: 600)), pencil: true)
         XCTAssertFalse(editor.isWritingTextForTesting, "a tap while writing only ends it")
+        XCTAssertEqual(editor.toolForTesting, .pen, "ended: back to the pen")
+        editor.setToolForTesting(.text)
         var box = try only(editor)
         checkShown(editor, box, "01-written-tap-outside")
         XCTAssertEqual(try saved(editor, note).first?.string, "Hello テキスト", "saved")
@@ -656,7 +658,9 @@ extension TextBoxScreenTests {
             XCTAssertEqual(texts().count, before + 1, "\(name): only the box written is added")
             XCTAssertTrue(texts().contains("First \(name)"), "\(name): the box written is kept")
             XCTAssertNil(editor.heldElementForTesting)
-            // Not writing: the same tap now makes a new box there.
+            XCTAssertEqual(editor.toolForTesting, .pen, "\(name): ended, back to the pen")
+            editor.setToolForTesting(.text)
+            // Not writing (the text tool again): the same tap now makes a new box there.
             editor.tapForTesting(at: b, pencil: pencil)
             XCTAssertTrue(editor.isWritingTextForTesting, "\(name): a tap, not writing, makes a new box")
             let new = try XCTUnwrap(editor.textEditingElementForTesting)
@@ -666,6 +670,8 @@ extension TextBoxScreenTests {
             editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 300, y: pencil ? 360 : 760)), pencil: pencil)
             XCTAssertFalse(editor.isWritingTextForTesting, "\(name): ended")
             XCTAssertFalse(editor.elementsForTesting.contains { $0.isText && $0.string.isEmpty }, "\(name): the empty box went")
+            XCTAssertEqual(editor.toolForTesting, .pen, "\(name): the empty box gone, back to the pen")
+            editor.setToolForTesting(.text)
 
             // Writing: a tap on another box only ends this one; the next tap holds that box.
             editor.tapForTesting(at: b, pencil: pencil)
@@ -675,6 +681,7 @@ extension TextBoxScreenTests {
             XCTAssertFalse(editor.isWritingTextForTesting, "\(name): writing ended")
             XCTAssertNil(editor.heldElementForTesting, "\(name): the box tapped is not held yet")
             XCTAssertTrue(texts().contains("Second \(name)"), "\(name): the box written is kept")
+            editor.setToolForTesting(.text)
             editor.tapForTesting(at: first.center, pencil: pencil)
             XCTAssertEqual(editor.heldElementForTesting?.string, "First \(name)", "\(name): the next tap holds it")
             // Held: a tap on empty space puts it down and makes a new box there.
@@ -780,11 +787,14 @@ extension TextBoxScreenTests {
         spin()
         XCTAssertFalse(editor.isWritingTextForTesting, "closing the keyboard ends writing")
         XCTAssertTrue(editor.elementsForTesting.contains { $0.string == "Keyboard closed" })
+        XCTAssertEqual(editor.toolForTesting, .pen, "the keyboard closed: back to the pen")
+        editor.setToolForTesting(.text)
 
         editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 100, y: 400)), pencil: true)
         editor.typeForTesting("Escape")
         XCTAssertTrue(editor.pressEscapeForTesting(), "Escape is a key command while writing")
         XCTAssertFalse(editor.isWritingTextForTesting, "Escape ends writing")
+        XCTAssertEqual(editor.toolForTesting, .pen, "Escape: back to the pen")
         XCTAssertEqual(Set(try saved(editor, note).map(\.string)), ["Keyboard closed", "Escape"], "both saved")
     }
 }
@@ -1009,18 +1019,52 @@ extension TextBoxScreenTests {
         try checkAboveKeyboard(editor, window, "88-keyboard-page-bottom-new-line", kb)
 
         // Done: back smoothly to the end of the note, the room gone with it.
-        let offset = editor.contentOffsetForTesting
-        editor.keyboardForTesting(nil)
-        editor.endTextEditingForTesting()
-        spin(0.05)
-        XCTAssertGreaterThan(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting + 0.5,
-                             "ended: on its way back (not a jump)")
-        spin(0.8)
-        print("TEXTBOX SCROLL BACK: from \(offset.y) to \(editor.contentOffsetForTesting.y), end \(editor.maxContentOffsetForTesting), room \(editor.keyboardInsetForTesting)")
-        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "ended: back at the end of the note")
-        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "the room is gone")
-        shoot(window, "89-keyboard-ended")
+        editor.watchOffsetJumpsForTesting(true)
+        defer { editor.watchOffsetJumpsForTesting(false) }
+        try checkScrollBack(editor, window, "89-keyboard-ended") { editor.endTextEditingForTesting() }
         XCTAssertEqual(try saved(editor, note).first?.string, "At the bottom of the page\nAnd one more line")
+        // Again, ended by Escape (back to the pen), then by choosing the eraser.
+        for (name, end) in [("89b-ended-escape-pen", { _ = editor.pressEscapeForTesting() }),
+                            ("89c-ended-eraser-chosen", { editor.setToolForTesting(.eraser) })] as [(String, () -> Void)] {
+            editor.setToolForTesting(.text)
+            editor.contentOffsetForTesting = CGPoint(x: editor.contentOffsetForTesting.x, y: editor.maxContentOffsetForTesting)
+            spin(0.3)
+            let bottom = editor.screenPointForTesting(CGPoint(x: page.minX, y: page.maxY)).y
+            let x: CGFloat = name.hasPrefix("89b") ? 560 : 800
+            editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: x, y: bottom - 40)), pencil: true)
+            editor.typeForTesting("Again\nand again")
+            _ = keyboard(editor, height: 420)
+            XCTAssertGreaterThan(editor.keyboardInsetForTesting, 0, "\(name): room added")
+            try checkScrollBack(editor, window, name, end: end)
+        }
+    }
+
+    /// Writing ended (`end`) scrolled into the room under the last page: back to the end of the
+    /// note by UIKit's scroll animation (never set there at once), the room gone. The offset
+    /// printed as it goes. (How many frames the animation gets depends on how busy the CI
+    /// machine is: when the main thread is held up past its length, its first step is its last.)
+    private func checkScrollBack(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String,
+                                 file: StaticString = #filePath, line: UInt = #line, end: () -> Void) throws {
+        let offset = editor.contentOffsetForTesting
+        XCTAssertGreaterThan(offset.y, editor.maxContentOffsetForTesting + 1, "\(name): scrolled into the room", file: file, line: line)
+        editor.keyboardForTesting(nil)
+        print("TEXTBOX SCROLL BACK \(name): ending at \(offset.y), end of the note \(editor.maxContentOffsetForTesting)")
+        editor.offsetJumpsForTesting = []
+        end()
+        var path: [Int] = [Int(editor.contentOffsetForTesting.y)]
+        for _ in 0..<20 {
+            spin(0.03)
+            path.append(Int(editor.contentOffsetForTesting.y))
+        }
+        print("TEXTBOX SCROLL BACK \(name): offsets every 30 ms \(path)")
+        spin(0.5)
+        let jumps = editor.offsetJumpsForTesting
+        XCTAssertFalse(jumps.isEmpty, "\(name): it went back", file: file, line: line)
+        XCTAssertTrue(jumps.allSatisfy { $0.animated }, "\(name): back by the scroll animation, not set at once: \(jumps)", file: file, line: line)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "\(name): back at the end of the note",
+                       file: file, line: line)
+        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "\(name): the room is gone", file: file, line: line)
+        shoot(window, name)
     }
 
     func testWritingInTheMiddleOfTheNoteKeepsWhereItIsWhenEnded() throws {
@@ -1224,6 +1268,7 @@ extension TextBoxScreenTests {
         XCTAssertNotNil(editor.heldElementForTesting, "the copy is held")
         editor.placeSelectionForTesting()
         XCTAssertEqual(texts().count, 2, "the box and its copy")
+        editor.setToolForTesting(.text)
 
         // Delete while writing: the box goes.
         editor.tapForTesting(at: box.center, pencil: true)
@@ -1268,8 +1313,10 @@ extension TextBoxScreenTests {
         let long = try XCTUnwrap(editor.textEditingElementForTesting)
         let longSize = try XCTUnwrap(editor.textEditingSizeForTesting)
         // (As wide as its widest line: a word that did not fit went onto the next.)
-        XCTAssertLessThanOrEqual(CGFloat(long.x) + longSize.width, page.maxX + 0.5, "not past the page's right edge")
-        XCTAssertGreaterThan(CGFloat(long.x) + longSize.width, page.maxX - size * 6, "wraps at the page's right edge")
+        // (Its text up to the page's right edge; the margin right of it may go past.)
+        let textRight = CGFloat(long.x) + longSize.width - PageText.insets(long).right
+        XCTAssertLessThanOrEqual(textRight, page.maxX + 0.5, "the text not past the page's right edge")
+        XCTAssertGreaterThan(textRight, page.maxX - size * 6, "wraps at the page's right edge")
         XCTAssertGreaterThan(longSize.height, short.height * 1.5, "then taller")
         // A new line: taller.
         editor.typeForTesting("\nNew")
@@ -1323,8 +1370,8 @@ extension TextBoxScreenTests {
         UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: height)).pdfData { $0.beginPage() }
     }
 
-    func testTextSizesAreToThePageAsPenWidthsAreAndTwelveToStart() throws {
-        XCTAssertEqual(TextRun.defaultSize, 12, "a new box's size to start")
+    func testTextSizesAreToThePageAsPenWidthsAreAndEighteenToStart() throws {
+        XCTAssertEqual(TextRun.defaultSize, 18, "a new box's size to start")
         var screen: [String: CGFloat] = [:]
         for (name, w, h) in [("A4", CGFloat(595), CGFloat(842)), ("large-landscape", CGFloat(1684), CGFloat(1191))] {
             let url = try library.create(title: "大きさ \(name)", pdf: Self.pagePDF(width: w, height: h))
@@ -1387,5 +1434,126 @@ extension TextBoxScreenTests {
         editor.placeSelectionForTesting()
         let saved = try XCTUnwrap(try saved(editor, note).first)
         XCTAssertEqual(saved.text?.first?.size ?? 0, 18, accuracy: 0.001, "still 18 points in the file")
+    }
+}
+
+// MARK: - The first size, and the pen again once writing ends
+
+extension TextBoxScreenTests {
+    func testANewBoxStartsAtEighteen() throws {
+        TextSettings.shared.resetForTesting()
+        let url = try library.create(title: "18", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 80, y: 150)), pencil: true)
+        XCTAssertEqual(editor.textBarSizeForTesting, 18, "the sub bar shows 18")
+        editor.typeForTesting("Eighteen Ag")
+        let e = try XCTUnwrap(editor.textEditingElementForTesting)
+        XCTAssertEqual(CGFloat(try XCTUnwrap(e.text?.first?.size)), 18 * editor.canvasPerTextPointForTesting(page: 0), accuracy: 0.01,
+                       "18 screen points with the page not zoomed")
+        shoot(window, "a0-size-18")
+        editor.endTextEditingForTesting()
+    }
+
+    private func pencilDrag(_ editor: InkNoteViewController, from a: CGPoint, to b: CGPoint) {
+        editor.handle(.down, [.init(location: a, time: 1)])
+        for i in 1...8 {
+            let f = CGFloat(i) / 8
+            editor.handle(.move, [.init(location: CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f), time: 1 + Double(i) * 0.01)])
+        }
+        editor.handle(.up, [.init(location: b, time: 1.1)])
+        spin(0.1)
+    }
+
+    func testEndingWritingGoesBackToTheLastPenAndTheEndingTouchDrawsNothing() throws {
+        let url = try library.create(title: "ペンに戻る", pdf: TextBoxImageTests.blankPDF())
+        let note = try library.open(url)
+        defer { library.close(note) }
+        let (editor, window) = openEditor(note)
+        defer { window.isHidden = true }
+
+        // The pen as last used: the second slot, another colour.
+        let pen = PenSettings.shared
+        let slot = pen.selectedSlot, colour = pen.selectedColor
+        defer {
+            pen.selectSlot(slot)
+            pen.selectColor(colour)
+        }
+        pen.selectSlot(1)
+        pen.selectColor(2)
+        editor.setToolForTesting(.pen)
+        let used = (slot: pen.selectedSlot, colour: pen.selectedColor, width: pen.width, style: pen.style)
+        func checkPen(_ how: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertFalse(editor.isWritingTextForTesting, "\(how): ended", file: file, line: line)
+            XCTAssertEqual(editor.toolForTesting, .pen, "\(how): the pen", file: file, line: line)
+            XCTAssertEqual(pen.selectedSlot, used.slot, "\(how): the pen last used", file: file, line: line)
+            XCTAssertEqual(pen.selectedColor, used.colour, "\(how): its colour", file: file, line: line)
+            XCTAssertEqual(pen.width, used.width, "\(how): its width", file: file, line: line)
+            XCTAssertEqual(pen.style, used.style, "\(how): its kind", file: file, line: line)
+        }
+        func startWriting(_ y: CGFloat, _ text: String) {
+            editor.setToolForTesting(.text)
+            editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 80, y: y)), pencil: true)
+            XCTAssertTrue(editor.isWritingTextForTesting)
+            if !text.isEmpty { editor.typeForTesting(text) }
+        }
+
+        // A Pencil drag outside: ends it, back to the pen; that touch draws nothing, makes no box.
+        startWriting(100, "Pencil outside")
+        let ink = editor.inkStrokeCountForTesting
+        let boxes = editor.elementsForTesting.count
+        pencilDrag(editor, from: canvas(editor, note, CGPoint(x: 300, y: 500)), to: canvas(editor, note, CGPoint(x: 420, y: 560)))
+        checkPen("Pencil outside")
+        XCTAssertEqual(editor.inkStrokeCountForTesting, ink, "the touch that ended it drew nothing")
+        XCTAssertEqual(editor.elementsForTesting.count, boxes + 1, "only the box written, no new one")
+        shoot(window, "a1-ended-pencil-outside")
+        // The next touch writes with the pen.
+        pencilDrag(editor, from: canvas(editor, note, CGPoint(x: 300, y: 500)), to: canvas(editor, note, CGPoint(x: 420, y: 560)))
+        XCTAssertEqual(editor.inkStrokeCountForTesting, ink + 1, "the next touch writes")
+        XCTAssertEqual(editor.toolForTesting, .pen)
+
+        // A Pencil tap outside, a finger tap outside.
+        for (pencil, y) in [(true, CGFloat(160)), (false, CGFloat(220))] {
+            startWriting(y, pencil ? "Pencil tap" : "Finger tap")
+            let before = editor.inkStrokeCountForTesting
+            editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 400, y: 700)), pencil: pencil)
+            checkPen(pencil ? "Pencil tap outside" : "finger tap outside")
+            XCTAssertEqual(editor.inkStrokeCountForTesting, before, "the tap drew nothing")
+        }
+        // The keyboard closed.
+        startWriting(280, "Keyboard")
+        editor.textViewForTesting?.resignFirstResponder()
+        spin()
+        checkPen("keyboard closed")
+        // Escape.
+        startWriting(340, "Escape")
+        XCTAssertTrue(editor.pressEscapeForTesting())
+        checkPen("Escape")
+        // Nothing written: the empty box goes, and the pen too.
+        startWriting(400, "")
+        editor.tapForTesting(at: canvas(editor, note, CGPoint(x: 400, y: 700)), pencil: true)
+        checkPen("empty box")
+        XCTAssertFalse(editor.elementsForTesting.contains { $0.isText && $0.string.isEmpty }, "the empty box went")
+        shoot(window, "a2-ended-all-ways")
+
+        // Another tool chosen while writing: that tool.
+        for (other, y) in [(InkNoteViewController.Tool.eraser, CGFloat(460)), (.lasso, CGFloat(520))] {
+            startWriting(y, "Other tool")
+            editor.setToolForTesting(other)
+            XCTAssertFalse(editor.isWritingTextForTesting)
+            XCTAssertEqual(editor.toolForTesting, other, "\(other) chosen while writing: it stays")
+        }
+
+        // A box held (not written in) and put down: the text tool stays.
+        editor.setToolForTesting(.text)
+        let box = try XCTUnwrap(editor.elementsForTesting.first { $0.string == "Keyboard" })
+        editor.tapForTesting(at: box.center, pencil: true)
+        XCTAssertNotNil(editor.heldElementForTesting)
+        editor.placeSelectionForTesting()
+        XCTAssertEqual(editor.toolForTesting, .text, "a box only held: the tool is not changed")
+        XCTAssertEqual(Set(try saved(editor, note).map(\.string)),
+                       ["Pencil outside", "Pencil tap", "Finger tap", "Keyboard", "Escape", "Other tool"])
     }
 }

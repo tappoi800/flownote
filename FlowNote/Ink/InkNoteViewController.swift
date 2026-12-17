@@ -1125,6 +1125,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var textPencilStart: CGPoint?
     /// This touch only ended writing or put a selection down: it makes no new text box.
     private var textTapConsumed = false
+    /// The Pencil's touch that ended writing in a text box (ignored until it is lifted).
+    private var endedTextWithThisTouch = false
+    /// Tests: writing ends without going back to the pen.
+    private var keepToolWhenWritingEnds = false
     /// A text box or picture held as a block: the stroke it was taken from.
     private var selectedElementOriginal: InkStroke?
     private let selectionPan = UIPanGestureRecognizer()
@@ -2538,10 +2542,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
         }
         if textEditor == nil, caretScrollTarget == nil { shrinkKeyboardInset() }
+        defer { if Self.scrollProbe { recordScrollProbe() } }
         guard scrollView.isDragging, !viewingOnly, !readingMode else { return }
         let beyond = scrollView.contentOffset.y + scrollView.bounds.height - keyboardInset
             - max(scrollView.contentSize.height, scrollView.bounds.height)
-        setPullArmed(beyond > CGFloat(pullSlider.value))
+        // Only the note itself pulled (a finger or the Pencil on the page), not the scroll bar's
+        // knob dragged down to the end.
+        setPullArmed(beyond > CGFloat(pullSlider.value) && pullingTheNote)
+    }
+
+    /// The note itself is being dragged by a finger or the Pencil, upwards (past the last page
+    /// that is a pull). Dragging the scroll bar's knob also scrolls the note (`isDragging`), but
+    /// not through the scroll view's pan: that is not active then, or (if it were) the finger
+    /// goes down the screen while the note goes the same way.
+    private var pullingTheNote: Bool {
+        let pan = scrollView.panGestureRecognizer
+        guard pan.state == .began || pan.state == .changed else { return false }
+        return pan.translation(in: scrollView).y < 0
     }
 
     /// Pulled far enough past the last page ("離すとページを追加"): the new page is prepared now
@@ -2570,6 +2587,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let page = preparedPage ?? note.paperCopy(of: note.pageCount - 1)
         preparedPage = nil
         note.insertPages([page], at: note.pageCount)
+        refreshScrollProbe()
     }
 
     /// Pull to add: the page is added as the finger lets go, before the scroll view starts to bounce
@@ -2746,6 +2764,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func handleInput(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
+        // The touch that ended writing in a text box: nothing more (no ink, no new box) until lifted.
+        if endedTextWithThisTouch, phase != .down {
+            if phase == .up || phase == .cancel { endedTextWithThisTouch = false }
+            return
+        }
+        endedTextWithThisTouch = false
         if phase == .down { FrameLog.shared.begin("書く（ペンを置いた）") }
         if phase == .down, let first = samples.first, inkView.live == nil {
             activePage = page(containing: first.location) ?? pageIndex(atY: first.location.y)
@@ -2771,8 +2795,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                     textPencilStart = nil
                     return
                 }
+                // Ended: the pen is taken up again (`endTextEditing`); this touch does nothing else.
                 endTextEditing()
                 textTapConsumed = true
+                endedTextWithThisTouch = true
+                return
             }
             if let selection, let handle = selection.hit(first.location, tolerance: touchTolerance, handleOffset: handleOffset) {
                 beginManipulation(handle, at: first.location)
@@ -4233,6 +4260,11 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         updateHistoryButtons()
         updateTextBar()
         updateOverlay()
+        // Done writing (a tap outside, the keyboard closed, Escape, the bar; the box kept or, left
+        // empty, gone): back to the pen as last used (its kind, colour and width are the pen's
+        // own settings), so the next touch writes rather than making another box. Another tool
+        // chosen while writing (this is called as it is set): that tool stays.
+        if tool == .text, !keepToolWhenWritingEnds { setTool(.pen) }
         if empty { return nil }
         if let stroke = editor.stroke, element == editor.original, inkView.strokes.contains(where: { $0 === stroke }) { return stroke }
         return inkView.strokes.last { $0.element == element }
@@ -4473,7 +4505,46 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     /// The furthest the note scrolls down without the room added for the keyboard.
     var maxContentOffsetForTesting: CGFloat { max(scrollView.contentSize.height - scrollView.bounds.height, 0) }
     var textEditingElementForTesting: PageElement? { textEditor?.current }
-    func endTextEditingForTesting() { endTextEditing() }
+    /// Writing ended, the tool kept as it was (tests going on with the text tool); a tap outside,
+    /// the keyboard closed or Escape go to the pen (`endTextEditing`).
+    func endTextEditingForTesting() {
+        keepToolWhenWritingEnds = true
+        endTextEditing()
+        keepToolWhenWritingEnds = false
+    }
+    /// Tests: every change of the scroll offset of more than 20 points at once while nothing
+    /// drags: whether it is a step of UIKit's own scroll animation (`setContentOffset(_:animated:
+    /// true)`) or the offset set at once (printed with where from: "OFFSET JUMP").
+    func watchOffsetJumpsForTesting(_ on: Bool) {
+        offsetJumps = []
+        offsetWatch = on ? scrollView.observe(\.contentOffset, options: [.old, .new]) { [weak self] scroll, change in
+            guard let a = change.oldValue, let b = change.newValue, abs(b.y - a.y) > 20, !scroll.isDragging else { return }
+            let stack = Thread.callStackSymbols.dropFirst().prefix(16).map {
+                $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(1).joined()
+            }
+            let animated = stack.contains { $0.contains("UIScrollViewScrollAnimation") }
+            self?.offsetJumps.append((a.y, b.y, animated))
+            print("OFFSET JUMP \(a.y) -> \(b.y): " + (animated ? "a step of the scroll animation" : "set at once from " + stack.joined(separator: " <- ")))
+        } : nil
+    }
+    /// The changes seen since `watchOffsetJumpsForTesting` (or the last reset).
+    var offsetJumpsForTesting: [(from: CGFloat, to: CGFloat, animated: Bool)] {
+        get { offsetJumps }
+        set { offsetJumps = newValue }
+    }
+    var toolForTesting: Tool { tool }
+    private static var offsetWatchStore: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private static var offsetJumpStore: [ObjectIdentifier: [(from: CGFloat, to: CGFloat, animated: Bool)]] = [:]
+    private var offsetJumps: [(from: CGFloat, to: CGFloat, animated: Bool)] {
+        get { Self.offsetJumpStore[ObjectIdentifier(self)] ?? [] }
+        set { Self.offsetJumpStore[ObjectIdentifier(self)] = newValue }
+    }
+    private var offsetWatch: NSKeyValueObservation? {
+        get { Self.offsetWatchStore[ObjectIdentifier(self)] }
+        set { Self.offsetWatchStore[ObjectIdentifier(self)] = newValue }
+    }
+    /// Pen strokes on the canvas (not text boxes or pictures).
+    var inkStrokeCountForTesting: Int { inkView.strokes.filter { $0.element == nil }.count }
     /// Escape pressed on a keyboard (the key command's action).
     func pressEscapeForTesting() -> Bool {
         guard let command = keyCommands?.first(where: { $0.input == UIKeyCommand.inputEscape }), let action = command.action else { return false }
@@ -4554,5 +4625,73 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         updateManipulation(to: turned)
         manipulation = nil
         updateOverlay()
+    }
+}
+
+// MARK: - CI: what scrolls the note (`-FlowNoteScrollProbe YES`)
+
+extension InkNoteViewController {
+    /// CI: the note's scrolling written where a UI test reads it (an accessibility element
+    /// "scrollProbe"): pages, the scroll offset and its end, the scroll bar's knob (window
+    /// points), and, for the last drag, the scroll view's pan (state, direction) and any other
+    /// gesture working, how far past the end it went and whether a page was armed.
+    static let scrollProbe = UserDefaults.standard.bool(forKey: "FlowNoteScrollProbe")
+
+    private static var probeLabel: UILabel?
+    private static var probeSeen: [String] = []
+    private static var probeBeyond: CGFloat = 0
+    private static var probeArmed = false
+    private static var probeLast: CFTimeInterval = 0
+
+    fileprivate func recordScrollProbe() {
+        let label: UILabel
+        if let existing = Self.probeLabel, existing.superview === view {
+            label = existing
+        } else {
+            label = UILabel(frame: CGRect(x: 0, y: view.bounds.maxY - 6, width: 4, height: 4))
+            label.alpha = 0.05
+            label.isAccessibilityElement = true
+            label.accessibilityIdentifier = "scrollProbe"
+            label.autoresizingMask = [.flexibleTopMargin]
+            view.addSubview(label)
+            Self.probeLabel = label
+        }
+        let now = CACurrentMediaTime()
+        let knob = scrollView.subviews.first { v in
+            String(describing: type(of: v)).contains("ScrollIndicator") && v.frame.height > v.frame.width
+        }
+        if scrollView.isDragging || scrollView.isTracking {
+            if now - Self.probeLast > 1.5 {
+                Self.probeSeen = []
+                Self.probeBeyond = 0
+                Self.probeArmed = false
+            }
+            Self.probeLast = now
+            let pan = scrollView.panGestureRecognizer
+            let states = ["possible", "began", "changed", "ended", "cancelled", "failed"]
+            let ty = pan.translation(in: scrollView).y
+            var others: [String] = []
+            for g in (scrollView.gestureRecognizers ?? []) + (knob?.gestureRecognizers ?? []) where g !== pan {
+                if g.state == .began || g.state == .changed { others.append(String(describing: type(of: g))) }
+            }
+            let entry = "pan \(states[min(pan.state.rawValue, 5)]) ty\(ty < 0 ? "-" : ty > 0 ? "+" : "0")"
+                + " drag\(scrollView.isDragging ? 1 : 0) track\(scrollView.isTracking ? 1 : 0)"
+                + (others.isEmpty ? "" : " others " + others.joined(separator: "/"))
+            if !Self.probeSeen.contains(entry) { Self.probeSeen.append(entry) }
+            let beyond = scrollView.contentOffset.y + scrollView.bounds.height - keyboardInset
+                - max(scrollView.contentSize.height, scrollView.bounds.height)
+            Self.probeBeyond = max(Self.probeBeyond, beyond)
+            if pullArmed { Self.probeArmed = true }
+        }
+        let k = knob.map { $0.convert($0.bounds, to: nil) } ?? .zero
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
+        label.accessibilityLabel = "pages=\(note.pageCount);offset=\(Int(scrollView.contentOffset.y));max=\(Int(maxY))"
+            + ";knob=\(Int(k.minX)),\(Int(k.minY)),\(Int(k.width)),\(Int(k.height))"
+            + ";beyond=\(Int(Self.probeBeyond));armed=\(Self.probeArmed ? 1 : 0);seen=\(Self.probeSeen.joined(separator: " | "))"
+    }
+
+    /// CI: the probe brought up to date (pages added since the last scroll).
+    func refreshScrollProbe() {
+        if Self.scrollProbe { recordScrollProbe() }
     }
 }

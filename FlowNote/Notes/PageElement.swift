@@ -173,7 +173,7 @@ struct TextRun: Codable, Hashable {
     var italic: Bool { i ?? false }
 
     /// A new text box's size: screen points with the page not zoomed (the text sub bar's unit).
-    static let defaultSize: Float = 12
+    static let defaultSize: Float = 18
 
     /// The look of a new text box (the text sub bar's settings).
     static var defaultStyle: TextRun {
