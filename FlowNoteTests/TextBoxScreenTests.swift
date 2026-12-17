@@ -1264,7 +1264,7 @@ extension TextBoxScreenTests {
         XCTAssertEqual(outline.width, try editingScreenBox(editor).width, accuracy: 1)
 
         // Long: out to the page's right edge, then onto more lines.
-        editor.typeForTesting(", this line goes on and on until it reaches the right edge of the page and wraps")
+        editor.typeForTesting(", this line goes on and on until it reaches the right edge of the page and wraps there, then it goes on and on again on the next line and the one after")
         let long = try XCTUnwrap(editor.textEditingElementForTesting)
         let longSize = try XCTUnwrap(editor.textEditingSizeForTesting)
         XCTAssertEqual(CGFloat(long.x) + longSize.width, page.maxX, accuracy: size, "wraps at the page's right edge")
@@ -1290,14 +1290,31 @@ extension TextBoxScreenTests {
         XCTAssertEqual(placed.size.width, current.size.width, accuracy: 0.01, "no change of width when ended")
         XCTAssertEqual(placed.size.height, current.size.height, accuracy: 0.01, "no change of height when ended")
         checkShown(editor, placed, "97b-autowidth-ended", rows: 2)
-        let ended = shoot(window, "97c-autowidth-after-end")
-        let textAfter = darkBounds(ended, in: area)
-        print("TEXTBOX AUTOWIDTH: writing \(textBefore.map { "\($0.integral)" } ?? "-") ended \(textAfter.map { "\($0.integral)" } ?? "-")")
-        let a = try XCTUnwrap(textBefore, "text on the screen while writing"), b = try XCTUnwrap(textAfter, "and after")
-        XCTAssertEqual(a.minX, b.minX, accuracy: 2, "the text does not move when ended (left)")
-        XCTAssertEqual(a.minY, b.minY, accuracy: 2, "(top)")
-        XCTAssertEqual(a.maxX, b.maxX, accuracy: 2, "(right)")
-        XCTAssertEqual(a.maxY, b.maxY, accuracy: 2, "(bottom)")
+        // The text as drawn on the page (the renderer's frame) where the text view showed it.
+        let a = try XCTUnwrap(textBefore, "text on the screen while writing")
+        var want = CGRect.null, got = CGRect.null
+        let drawn = try XCTUnwrap(frame(editor) { f in
+            let r = pixels(editor, placed, frameWidth: f.width).insetBy(dx: -8, dy: -8)
+            return f.count(in: r, isDark) > 50
+        }, "a frame drawn")
+        for corner in [CGPoint(x: a.minX, y: a.minY), CGPoint(x: a.maxX, y: a.maxY)] {
+            let p = editor.framePixelForTesting(editor.canvasForScreenPointForTesting(corner), frameWidth: drawn.width)
+            want = want.union(CGRect(origin: p, size: .zero))
+        }
+        let search = pixels(editor, placed, frameWidth: drawn.width).insetBy(dx: -8, dy: -8)
+            .intersection(CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height))
+        for y in Int(search.minY)..<Int(search.maxY) {
+            for x in Int(search.minX)..<Int(search.maxX) where isDark(drawn.rgb(x, y)) {
+                got = got.union(CGRect(x: x, y: y, width: 1, height: 1))
+            }
+        }
+        let k = CGFloat(drawn.width) / window.bounds.width
+        print("TEXTBOX AUTOWIDTH: writing \(a.integral) (frame \(want.integral)) ended \(got.integral) frame pixels per point \(k)")
+        XCTAssertFalse(got.isNull, "the text drawn once ended")
+        XCTAssertEqual(got.minX, want.minX, accuracy: 2 * k, "the text does not move when ended (left)")
+        XCTAssertEqual(got.minY, want.minY, accuracy: 2 * k, "(top)")
+        XCTAssertEqual(got.maxX, want.maxX, accuracy: 2 * k, "(right)")
+        XCTAssertEqual(got.maxY, want.maxY, accuracy: 2 * k, "(bottom)")
     }
 
     private static func pagePDF(width: CGFloat, height: CGFloat) -> Data {
