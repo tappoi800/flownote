@@ -172,7 +172,8 @@ struct TextRun: Codable, Hashable {
     var bold: Bool { b ?? false }
     var italic: Bool { i ?? false }
 
-    static let defaultSize: Float = 18
+    /// A new text box's size: screen points with the page not zoomed (the text sub bar's unit).
+    static let defaultSize: Float = 12
 
     /// The look of a new text box (the text sub bar's settings).
     static var defaultStyle: TextRun {
@@ -338,7 +339,11 @@ enum PageText {
         let insets = insets(e)
         let width = layoutWidth(e)
         let used = usedSize(e, width: width)
-        let inner = e.w != nil ? width : min(used.width + 0.5, width)
+        var inner = e.w != nil ? width : min(used.width + 0.5, width)
+        // Nothing written yet (no width of its own): one character wide.
+        if e.w == nil, e.string.isEmpty {
+            inner = min(max(inner, font((e.text ?? []).last ?? .defaultStyle).pointSize), width)
+        }
         return CGSize(width: inner + insets.left + insets.right, height: used.height + insets.top + insets.bottom)
     }
 
