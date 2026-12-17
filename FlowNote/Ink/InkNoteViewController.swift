@@ -1127,6 +1127,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var textTapConsumed = false
     /// The Pencil's touch that ended writing in a text box (ignored until it is lifted).
     private var endedTextWithThisTouch = false
+    /// Tests: writing ends without going back to the pen.
+    private var keepToolWhenWritingEnds = false
     /// A text box or picture held as a block: the stroke it was taken from.
     private var selectedElementOriginal: InkStroke?
     private let selectionPan = UIPanGestureRecognizer()
@@ -4262,7 +4264,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         // empty, gone): back to the pen as last used (its kind, colour and width are the pen's
         // own settings), so the next touch writes rather than making another box. Another tool
         // chosen while writing (this is called as it is set): that tool stays.
-        if tool == .text { setTool(.pen) }
+        if tool == .text, !keepToolWhenWritingEnds { setTool(.pen) }
         if empty { return nil }
         if let stroke = editor.stroke, element == editor.original, inkView.strokes.contains(where: { $0 === stroke }) { return stroke }
         return inkView.strokes.last { $0.element == element }
@@ -4506,11 +4508,25 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     /// Writing ended, the tool kept as it was (tests going on with the text tool); a tap outside,
     /// the keyboard closed or Escape go to the pen (`endTextEditing`).
     func endTextEditingForTesting() {
-        let was = tool
+        keepToolWhenWritingEnds = true
         endTextEditing()
-        if tool != was { setTool(was) }
+        keepToolWhenWritingEnds = false
+    }
+    /// Tests: every change of the scroll offset of more than 20 points at once while nothing
+    /// drags, with where it came from (the call stack), printed ("OFFSET JUMP").
+    func watchOffsetJumpsForTesting(_ on: Bool) {
+        offsetWatch = on ? scrollView.observe(\.contentOffset, options: [.old, .new]) { scroll, change in
+            guard let a = change.oldValue, let b = change.newValue, abs(b.y - a.y) > 20, !scroll.isDragging else { return }
+            let stack = Thread.callStackSymbols.dropFirst().prefix(14).map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).joined(separator: " ") }
+            print("OFFSET JUMP \(a.y) -> \(b.y): \(stack.joined(separator: " <- "))")
+        } : nil
     }
     var toolForTesting: Tool { tool }
+    private static var offsetWatchStore: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private var offsetWatch: NSKeyValueObservation? {
+        get { Self.offsetWatchStore[ObjectIdentifier(self)] }
+        set { Self.offsetWatchStore[ObjectIdentifier(self)] = newValue }
+    }
     /// Pen strokes on the canvas (not text boxes or pictures).
     var inkStrokeCountForTesting: Int { inkView.strokes.filter { $0.element == nil }.count }
     /// Escape pressed on a keyboard (the key command's action).

@@ -1019,18 +1019,47 @@ extension TextBoxScreenTests {
         try checkAboveKeyboard(editor, window, "88-keyboard-page-bottom-new-line", kb)
 
         // Done: back smoothly to the end of the note, the room gone with it.
-        let offset = editor.contentOffsetForTesting
-        editor.keyboardForTesting(nil)
-        editor.endTextEditingForTesting()
-        spin(0.05)
-        XCTAssertGreaterThan(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting + 0.5,
-                             "ended: on its way back (not a jump)")
-        spin(0.8)
-        print("TEXTBOX SCROLL BACK: from \(offset.y) to \(editor.contentOffsetForTesting.y), end \(editor.maxContentOffsetForTesting), room \(editor.keyboardInsetForTesting)")
-        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "ended: back at the end of the note")
-        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "the room is gone")
-        shoot(window, "89-keyboard-ended")
+        editor.watchOffsetJumpsForTesting(true)
+        defer { editor.watchOffsetJumpsForTesting(false) }
+        try checkScrollBack(editor, window, "89-keyboard-ended (tool kept)") { editor.endTextEditingForTesting() }
         XCTAssertEqual(try saved(editor, note).first?.string, "At the bottom of the page\nAnd one more line")
+        // Again, ended by Escape (back to the pen), then by choosing the eraser.
+        for (name, end) in [("89b-ended-escape-pen", { _ = editor.pressEscapeForTesting() }),
+                            ("89c-ended-eraser-chosen", { editor.setToolForTesting(.eraser) })] as [(String, () -> Void)] {
+            editor.setToolForTesting(.text)
+            editor.contentOffsetForTesting = CGPoint(x: editor.contentOffsetForTesting.x, y: editor.maxContentOffsetForTesting)
+            spin(0.3)
+            let bottom = editor.screenPointForTesting(CGPoint(x: page.minX, y: page.maxY)).y
+            let x: CGFloat = name.hasPrefix("89b") ? 560 : 800
+            editor.tapForTesting(at: editor.canvasForScreenPointForTesting(CGPoint(x: x, y: bottom - 40)), pencil: true)
+            editor.typeForTesting("Again\nand again")
+            _ = keyboard(editor, height: 420)
+            XCTAssertGreaterThan(editor.keyboardInsetForTesting, 0, "\(name): room added")
+            try checkScrollBack(editor, window, name, end: end)
+        }
+    }
+
+    /// Writing ended (`end`) scrolled into the room under the last page: back smoothly (not at
+    /// once) to the end of the note, the room gone. The offset printed as it goes.
+    private func checkScrollBack(_ editor: InkNoteViewController, _ window: UIWindow, _ name: String,
+                                 file: StaticString = #filePath, line: UInt = #line, end: () -> Void) throws {
+        let offset = editor.contentOffsetForTesting
+        XCTAssertGreaterThan(offset.y, editor.maxContentOffsetForTesting + 1, "\(name): scrolled into the room", file: file, line: line)
+        editor.keyboardForTesting(nil)
+        print("TEXTBOX SCROLL BACK \(name): ending at \(offset.y), end of the note \(editor.maxContentOffsetForTesting)")
+        end()
+        var path: [Int] = [Int(editor.contentOffsetForTesting.y)]
+        for _ in 0..<20 {
+            spin(0.03)
+            path.append(Int(editor.contentOffsetForTesting.y))
+        }
+        print("TEXTBOX SCROLL BACK \(name): offsets every 30 ms \(path)")
+        XCTAssertGreaterThan(path[1], Int(editor.maxContentOffsetForTesting) + 1, "\(name): on its way back (not a jump)", file: file, line: line)
+        spin(0.5)
+        XCTAssertEqual(editor.contentOffsetForTesting.y, editor.maxContentOffsetForTesting, accuracy: 1, "\(name): back at the end of the note",
+                       file: file, line: line)
+        XCTAssertEqual(editor.keyboardInsetForTesting, 0, "\(name): the room is gone", file: file, line: line)
+        shoot(window, name)
     }
 
     func testWritingInTheMiddleOfTheNoteKeepsWhereItIsWhenEnded() throws {
@@ -1279,8 +1308,10 @@ extension TextBoxScreenTests {
         let long = try XCTUnwrap(editor.textEditingElementForTesting)
         let longSize = try XCTUnwrap(editor.textEditingSizeForTesting)
         // (As wide as its widest line: a word that did not fit went onto the next.)
-        XCTAssertLessThanOrEqual(CGFloat(long.x) + longSize.width, page.maxX + 0.5, "not past the page's right edge")
-        XCTAssertGreaterThan(CGFloat(long.x) + longSize.width, page.maxX - size * 6, "wraps at the page's right edge")
+        // (Its text up to the page's right edge; the margin right of it may go past.)
+        let textRight = CGFloat(long.x) + longSize.width - PageText.insets(long).right
+        XCTAssertLessThanOrEqual(textRight, page.maxX + 0.5, "the text not past the page's right edge")
+        XCTAssertGreaterThan(textRight, page.maxX - size * 6, "wraps at the page's right edge")
         XCTAssertGreaterThan(longSize.height, short.height * 1.5, "then taller")
         // A new line: taller.
         editor.typeForTesting("\nNew")
@@ -1503,8 +1534,8 @@ extension TextBoxScreenTests {
         shoot(window, "a2-ended-all-ways")
 
         // Another tool chosen while writing: that tool.
-        for other in [InkNoteViewController.Tool.eraser, .lasso] {
-            startWriting(460, "Other tool")
+        for (other, y) in [(InkNoteViewController.Tool.eraser, CGFloat(460)), (.lasso, CGFloat(520))] {
+            startWriting(y, "Other tool")
             editor.setToolForTesting(other)
             XCTAssertFalse(editor.isWritingTextForTesting)
             XCTAssertEqual(editor.toolForTesting, other, "\(other) chosen while writing: it stays")
