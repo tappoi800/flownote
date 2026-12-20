@@ -325,7 +325,12 @@ final class TextSelectionView: UIView, UITextInput {
         let changed = text !== source || abs(zoom - self.zoom) > 0.0001
         if text !== source {
             clear()
+            // Another text: iOS is told its document changed (else it keeps what it read of
+            // the last one, its length too).
+            log?("document \(text.string.length)")
+            inputDelegate?.textWillChange(self)
             source = text
+            inputDelegate?.textDidChange(self)
         }
         self.zoom = zoom
         let t = text.toCanvas
@@ -341,7 +346,10 @@ final class TextSelectionView: UIView, UITextInput {
     /// Nothing selected, nothing chosen.
     func reset() {
         clear()
+        guard source != nil else { return }
+        inputDelegate?.textWillChange(self)
         source = nil
+        inputDelegate?.textDidChange(self)
     }
 
     /// The selection gone (the text kept).

@@ -68,8 +68,11 @@ final class TextSelectProbe {
         editor.nameScrollViewForTesting()
         editor.textSelection.log = { [weak self] line in
             guard let self else { return }
-            if self.events.last != line { self.events.append(line) }
-            if self.events.count > 60 { self.events.removeFirst() }
+            // From each touch on text (a new hit) on, the questions in order (repeats once).
+            if line.hasPrefix("hit box") || line.hasPrefix("hit pdf"), !(self.events.first?.hasPrefix("hit") ?? false) || self.events.count > 4 {
+                if !(self.events.last?.hasPrefix("hit") ?? false) { self.events.removeAll() }
+            }
+            if self.events.last != line, self.events.count < 80 { self.events.append(line) }
         }
         // A button the test presses to zoom in on the PDF's word (if pinching cannot).
         let zoom = UIButton(type: .system, primaryAction: UIAction { [weak self, weak editor] _ in
