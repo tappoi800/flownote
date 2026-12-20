@@ -145,7 +145,12 @@ final class TextSelectUITests: XCTestCase {
             at(blank).tap()
             sleep(1)
         }
+        // As the app is (no caret), from the PDF's text again (iOS read the caret of the last case).
         app.buttons["probeCaretOff"].tap()
+        at(pdfJa).press(forDuration: 1.2)
+        sleep(1)
+        at(blank).tap()
+        sleep(1)
         at(boxWord).press(forDuration: 1.2)
         sleep(1)
         values = probe(app, "box word")
