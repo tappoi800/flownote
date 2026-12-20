@@ -85,17 +85,6 @@ final class TextSelectProbe {
         })
         zoom.frame = CGRect(x: editor.view.bounds.width - 6, y: editor.view.bounds.height - 6, width: 6, height: 6)
         zoom.accessibilityIdentifier = "probeZoom"
-        // Buttons the test presses: the selection's view without room around the text, and with.
-        for (name, margin) in [("probeMarginOff", CGFloat(0)), ("probeMarginOn", CGFloat(200))] {
-            let b = UIButton(type: .system, primaryAction: UIAction { [weak editor] _ in
-                TextSelectionView.margin = margin
-                editor?.textSelection.reset()
-            })
-            b.frame = CGRect(x: editor.view.bounds.width - (name.hasSuffix("Off") ? 14 : 22), y: editor.view.bounds.height - 6, width: 6, height: 6)
-            b.accessibilityIdentifier = name
-            b.alpha = 0.05
-            editor.view.addSubview(b)
-        }
         zoom.alpha = 0.05
         editor.view.addSubview(zoom)
 
