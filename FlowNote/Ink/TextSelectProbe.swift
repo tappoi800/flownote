@@ -85,6 +85,17 @@ final class TextSelectProbe {
         })
         zoom.frame = CGRect(x: editor.view.bounds.width - 6, y: editor.view.bounds.height - 6, width: 6, height: 6)
         zoom.accessibilityIdentifier = "probeZoom"
+        // Buttons the test presses: nothing selected told as a caret at the start (as before), and not.
+        for (name, caret) in [("probeCaretOn", true), ("probeCaretOff", false)] {
+            let b = UIButton(type: .system, primaryAction: UIAction { [weak editor] _ in
+                TextSelectionView.emptyIsCaret = caret
+                editor?.textSelection.reset()
+            })
+            b.frame = CGRect(x: editor.view.bounds.width - (caret ? 14 : 22), y: editor.view.bounds.height - 6, width: 6, height: 6)
+            b.accessibilityIdentifier = name
+            b.alpha = 0.05
+            editor.view.addSubview(b)
+        }
         zoom.alpha = 0.05
         editor.view.addSubview(zoom)
 

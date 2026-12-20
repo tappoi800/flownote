@@ -278,6 +278,8 @@ final class TextSelectionView: UIView, UITextInput {
     /// CI: what the text interaction asked and was told.
     var log: ((String) -> Void)?
     private(set) var source: SelectableText?
+    /// CI: nothing selected told to iOS as a caret at the text's start (as before), to compare.
+    static var emptyIsCaret = false
     private var zoom: CGFloat = 1
     private var selected = NSRange(location: 0, length: 0)
     private let interaction = UITextInteraction(for: .nonEditable)
@@ -486,7 +488,10 @@ final class TextSelectionView: UIView, UITextInput {
     var selectedTextRange: UITextRange? {
         get {
             log?("get sel")
-            return Span(selected.location, NSMaxRange(selected))
+            // Nothing selected: no selection at all. (Read only text has no caret; an empty
+            // range would be one, at the text's start, and a long press near it would move
+            // that caret instead of selecting the word there.)
+            return selected.length > 0 || Self.emptyIsCaret ? Span(selected.location, NSMaxRange(selected)) : nil
         }
         set {
             guard let r = newValue as? Span else {
