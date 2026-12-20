@@ -124,17 +124,24 @@ final class TextSelectUITests: XCTestCase {
         shot("t3-pdf-japanese")
         at(blank).tap()
         sleep(1)
-        // As before (nothing selected = a caret at the text's start, near this word), then as now.
-        app.buttons["probeCaretOn"].tap()
-        sleep(1)
-        at(boxWord).press(forDuration: 1.2)
-        sleep(1)
-        let before = probe(app, "box word, caret at the start")
-        print("TEXTSELECT PROBE box word with a caret at the start: '\(before["sel"] ?? "")'")
-        at(blank).tap()
-        sleep(1)
+        // Which of two things the box's word needs (each from the PDF's text, as a person would):
+        // no caret at the text's start when nothing is selected; the PDF's text let go first.
+        for (name, caret, reset) in [("caret, PDF kept", true, false), ("no caret, PDF kept", false, false),
+                                     ("caret, PDF let go", true, true)] {
+            app.buttons[caret ? "probeCaretOn" : "probeCaretOff"].tap()
+            at(pdfJa).press(forDuration: 1.2)
+            sleep(1)
+            at(blank).tap()
+            sleep(1)
+            if reset { app.buttons["probeReset"].tap(); sleep(1) }
+            at(boxWord).press(forDuration: 1.2)
+            sleep(1)
+            let v = probe(app, "box word, \(name)")
+            print("TEXTSELECT AB \(name): '\(v["sel"] ?? "")' events=\(v["events"] ?? "")")
+            at(blank).tap()
+            sleep(1)
+        }
         app.buttons["probeCaretOff"].tap()
-        sleep(1)
         at(boxWord).press(forDuration: 1.2)
         sleep(1)
         values = probe(app, "box word")
