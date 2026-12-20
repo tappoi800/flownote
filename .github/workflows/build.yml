@@ -68,6 +68,7 @@ jobs:
       #   notesearch  search inside a note;  open: opening speed;  sync;  goodnotes;  fade
       #   windows     files shared to FlowNote with one / two windows;  iphone;  all
       #   textbox     text boxes and pictures on screen: the frames of their screen tests (shots/textbox)
+      #   quick       only the named checks, no launch screenshots or note tests (trying a cause; not for merging)
       #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
@@ -166,6 +167,8 @@ jobs:
           test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
+          # `CI: quick ...`: trying a cause on a branch; only the named checks (not for merging).
+          case " $CHECKS " in *" quick "*) echo "quick: no launch screenshots"; exit 0 ;; esac
           if [ -n "${PARITY_BASE:-}" ]; then
             # Every themed colour as it was at PARITY_BASE: with it, the screenshots must match that commit's.
             KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/Theme/current"
@@ -806,6 +809,7 @@ jobs:
           fi
 
       - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
+        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
 
