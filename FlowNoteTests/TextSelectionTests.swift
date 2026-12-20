@@ -300,6 +300,30 @@ final class TextSelectionTests: XCTestCase {
         editor.hidePasteForTesting()
     }
 
+    /// iOS's word finder (the tokenizer a long press uses) on a box's text and the PDF's: the
+    /// word around a place in it, also the first word of the text. Printed ("TEXTSELECT WORDS").
+    func testTheWordFinderFindsWordsInBoxesAndThePDF() throws {
+        let (editor, window, _) = try open("単語")
+        defer { window.isHidden = true }
+        let box = try writeBox(editor, TextSelectProbe.boxText, at: 0.1, 0.5)
+        let pdf = try XCTUnwrap(editor.pdfTextForTesting(0))
+        var lines: [String] = []
+        editor.textSelection.log = { lines.append($0) }
+        defer { editor.textSelection.log = nil }
+        for (name, text, word) in [("box", box as SelectableText, TextSelectProbe.boxWord), ("box link", box, "example"),
+                                   ("pdf", pdf, TextSelectProbe.pdfWord), ("pdf ja", pdf, TextSelectProbe.pdfJapanese)] {
+            XCTAssertTrue(editor.selectTextForTesting(at: try middle(text, word)), name)
+            let range = text.string.range(of: word)
+            let t = editor.textSelection
+            let inside = try XCTUnwrap(t.position(from: t.beginningOfDocument, offset: range.location + 1))
+            lines.removeAll()
+            let found = t.tokenizer.rangeEnclosingPosition(inside, with: .word, inDirection: .storage(.forward))
+            let text = found.flatMap { t.text(in: $0) } ?? "nil"
+            print("TEXTSELECT WORDS \(name): around \(range.location + 1) -> '\(text)' (\(lines.joined(separator: " | ")))")
+            XCTAssertTrue(word.hasPrefix(text) || text.hasPrefix(word) || word.contains(text) && !text.isEmpty, "\(name): \(text)")
+        }
+    }
+
     // MARK: - Links
 
     func testWebAddressesInABoxAreBlueUnderlinedWhileWrittenOnThePageAndExported() throws {

@@ -456,7 +456,24 @@ final class TextSelectionView: UIView, UITextInput {
     private func index(_ p: UITextPosition) -> Int { min(max((p as? Position)?.i ?? 0, 0), length) }
 
     weak var inputDelegate: UITextInputDelegate?
-    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+    lazy var tokenizer: UITextInputTokenizer = LoggingTokenizer(textInput: self, owner: self)
+
+    /// iOS's own tokenizer; what it answers is noted (CI).
+    final class LoggingTokenizer: UITextInputStringTokenizer {
+        weak var owner: TextSelectionView?
+        init(textInput: UIResponder & UITextInput, owner: TextSelectionView) {
+            self.owner = owner
+            super.init(textInput: textInput)
+        }
+        override func rangeEnclosingPosition(_ position: UITextPosition, with granularity: UITextGranularity,
+                                             inDirection direction: UITextDirection) -> UITextRange? {
+            let r = super.rangeEnclosingPosition(position, with: granularity, inDirection: direction)
+            let p = (position as? Position)?.i ?? -1
+            let found = (r as? Span).map { "\($0.a)-\($0.b)" } ?? "nil"
+            owner?.log?("enclosing \(p) g\(granularity.rawValue) d\(direction.rawValue) -> \(found)")
+            return r
+        }
+    }
 
     var selectedTextRange: UITextRange? {
         get { Span(selected.location, NSMaxRange(selected)) }
@@ -491,6 +508,7 @@ final class TextSelectionView: UIView, UITextInput {
     func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
         let i = (position as? Position)?.i ?? 0
         let j = i + offset
+        if j < 0 || j > length { log?("position \(i)+\(offset) none") }
         return j >= 0 && j <= length ? Position(j) : nil
     }
 
@@ -567,7 +585,10 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     func text(in range: UITextRange) -> String? {
-        guard let source, let r = range as? Span else { return nil }
+        guard let source, let r = range as? Span else {
+            log?("text in ? nil")
+            return nil
+        }
         return source.string.substring(with: NSRange(location: r.a, length: r.b - r.a))
     }
 
