@@ -830,8 +830,17 @@ jobs:
           D="$PWD/shots/textselect"
           mkdir -p "$D"
           # While the app shows the magnifier it writes "loupe-now": the simulator's screen is taken then.
+          # "profile-<name>": the test is about to move a handle slowly; a Time Profiler trace of the app then.
           ( n=0; while [ ! -f "$D/done" ]; do
               if [ -f "$D/loupe-now" ] && [ $n -lt 4 ]; then n=$((n+1)); rm -f "$D/loupe-now"; xcrun simctl io "$UDID" screenshot "$D/t2-loupe-live-$n.png" >/dev/null 2>&1 || true; fi
+              for m in "$D"/profile-pdf "$D"/profile-box; do
+                [ -f "$m" ] || continue
+                name=$(basename "$m"); rm -f "$m"
+                pid=$(xcrun simctl spawn "$UDID" launchctl list | awk '/com\.tappoi800\.flownote/ {print $1; exit}')
+                echo "profiling $name (pid $pid)"
+                xcrun xctrace record --template 'Time Profiler' --device "$UDID" --attach "$pid" --time-limit 8s \
+                  --output "$D/$name.trace" --no-prompt > "$D/$name.log" 2>&1 &
+              done
               sleep 0.15
             done ) &
           WATCH=$!
@@ -843,7 +852,14 @@ jobs:
           touch "$D/done"
           wait $WATCH || true
           rm -f "$D/done" "$D/loupe-now"
-          grep -E "TEXTSELECT|LINK OPENED|error:|Executed" /tmp/textselect.log | cut -c1-600
+          grep -E "TEXTSELECT|LINK OPENED|LOUPE METER|error:|Executed" /tmp/textselect.log | cut -c1-900
+          sleep 10  # the profiler writing its trace
+          for t in "$D"/profile-*.trace; do
+            [ -e "$t" ] || { cat "$D"/profile-*.log 2>/dev/null | tail -20; break; }
+            xcrun xctrace export --input "$t" --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' > "$t.xml" 2> "$t.err" || cat "$t.err"
+            python3 scripts/ci/profile_summary.py "$t.xml" "$(basename "$t" .trace)" || true
+            rm -rf "$t" "$t.xml"
+          done
           ls "$D"
           [ $ok = 1 ] || { echo "::error::text selection tests failed"; exit 1; }
 

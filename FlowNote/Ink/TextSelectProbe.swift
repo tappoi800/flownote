@@ -184,9 +184,19 @@ final class TextSelectProbe {
                 try? Data("\(loupeShots)".utf8).write(to: URL(fileURLWithPath: dir).appendingPathComponent("loupe-now"))
             }
         }
+        if showing != loupeShowing {
+            if showing {
+                meter.start()
+            } else {
+                let kind = editor.textSelection.source is BoxText ? "box" : "pdf"
+                print("LOUPE METER \(kind): \(meter.stop())")
+            }
+        }
         loupeShowing = showing
         update(editor)
     }
+
+    private let meter = LoupeMeter()
 
     private func collect(_ view: UIView, into found: inout [String]) {
         let name = String(describing: type(of: view))
@@ -195,5 +205,69 @@ final class TextSelectProbe {
             found.append(name)
         }
         for sub in view.subviews { collect(sub, into: &found) }
+    }
+}
+
+
+/// CI: while the magnifier shows: the display's frames (main thread), how long the main thread
+/// was busy in each, iOS's questions to the selection and the time answering them, and the
+/// frames the renderer drew.
+final class LoupeMeter: NSObject {
+    private var link: CADisplayLink?
+    private var observer: CFRunLoopObserver?
+    private var times: [CFTimeInterval] = []
+    private var busy: [CFTimeInterval] = []
+    private var busyNow: CFTimeInterval = 0
+    private var woke: CFTimeInterval = 0
+    private var started: CFTimeInterval = 0
+
+    func start() {
+        times.removeAll()
+        busy.removeAll()
+        busyNow = 0
+        started = CACurrentMediaTime()
+        TextSelectionView.asked = 0
+        TextSelectionView.answering = 0
+        TextSelectionView.measuring = true
+        RenderStats.start()
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+        observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 0) { [weak self] _, activity in
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            if activity == .afterWaiting { self.woke = now } else if self.woke > 0 { self.busyNow += now - self.woke; self.woke = 0 }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        times.append(link.timestamp)
+        busy.append(busyNow)
+        busyNow = 0
+    }
+
+    func stop() -> String {
+        link?.invalidate()
+        link = nil
+        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        observer = nil
+        TextSelectionView.measuring = false
+        let drawn = RenderStats.stop()
+        let cpu = RenderStats.renderCPU
+        let seconds = max(CACurrentMediaTime() - started, 0.001)
+        let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
+        let frames = max(times.count, 1)
+        func ms(_ v: Double) -> String { String(format: "%.2f", v) }
+        let sortedBusy = busy.map { $0 * 1000 }.sorted()
+        let p50 = sortedBusy.isEmpty ? 0 : sortedBusy[sortedBusy.count / 2]
+        let p95 = sortedBusy.isEmpty ? 0 : sortedBusy[min(sortedBusy.count - 1, sortedBusy.count * 95 / 100)]
+        return "\(ms(seconds))s, display frames \(times.count) (\(ms(Double(times.count) / seconds))/s), gaps over 20ms \(gaps.filter { $0 > 20 }.count), longest gap \(ms(gaps.max() ?? 0))ms; "
+            + "main busy per frame median \(ms(p50))ms p95 \(ms(p95))ms max \(ms(sortedBusy.last ?? 0))ms; "
+            + "selection questions \(TextSelectionView.asked) (\(ms(Double(TextSelectionView.asked) / Double(frames))) per frame), answering \(ms(TextSelectionView.answering * 1000))ms in all (\(ms(TextSelectionView.answering * 1000 / Double(frames)))ms per frame); "
+            + "renderer drew \(drawn.count) frames (\(ms(Double(drawn.count) / seconds))/s), its CPU median \(ms(cpu.median))ms max \(ms(cpu.max))ms; "
+            + "languages \(Bundle.main.preferredLocalizations) of \(Locale.preferredLanguages.prefix(2))"
     }
 }

@@ -53,6 +53,64 @@ final class TextSelectUITests: XCTestCase {
             .map(\.label).filter { !$0.isEmpty }
     }
 
+    /// With the device in Japanese: the menus iOS shows (selection, paste) in Japanese. Then the
+    /// frames while a handle moves slowly with the magnifier, on the PDF's text and a box's: the
+    /// app measures them ("LOUPE METER"), and the CI step records a Time Profiler trace while
+    /// "profile-<name>" is in the folder.
+    func testBJapaneseMenusAndFramesWithTheMagnifier() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-FlowNoteOpenDemo", "YES", "-FlowNoteTextSelectProbe", "YES",
+                               "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchEnvironment["FLOWNOTE_SCREEN_DIR"] = dir
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let window = app.windows.firstMatch
+        func at(_ p: CGPoint) -> XCUICoordinate {
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: p.x, dy: p.y))
+        }
+        var values: [String: String] = [:]
+        let end = Date().addingTimeInterval(25)
+        repeat {
+            sleep(1)
+            values = probe(app, "ja start")
+        } while (values["ready"] != "1" || point(values, "boxWord") == nil) && Date() < end
+        let pdfWord = try XCTUnwrap(point(values, "pdfWord")), boxWord = try XCTUnwrap(point(values, "boxWord"))
+        let blank = try XCTUnwrap(point(values, "blank"))
+
+        at(pdfWord).press(forDuration: 1.2)
+        sleep(1)
+        let items = menu(app)
+        print("TEXTSELECT MENU ja selection: \(items)")
+        XCTAssertTrue(items.contains("コピー"), "the selection's menu in Japanese: \(items)")
+        shot("j1-menu-ja")
+        at(blank).tap()
+        sleep(1)
+        at(blank).press(forDuration: 1.2)
+        sleep(1)
+        print("TEXTSELECT MENU ja paste: \(menu(app))")
+        shot("j2-paste-ja")
+        at(blank).tap()
+        sleep(1)
+
+        func profile(_ name: String, word: CGPoint, by dx: CGFloat) {
+            at(word).press(forDuration: 1.2)
+            sleep(1)
+            let v = probe(app, "\(name) selected")
+            guard let e = point(v, "selEnd") else { return XCTFail("\(name): nothing selected") }
+            try? Data().write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-\(name)"))
+            sleep(4)  // the profiler attaching
+            // Slowly, so the magnifier shows for about four seconds.
+            at(CGPoint(x: e.x + 1, y: e.y)).press(forDuration: 0.3, thenDragTo: at(CGPoint(x: e.x + dx, y: e.y)),
+                                                  withVelocity: 50, thenHoldForDuration: 1)
+            sleep(2)
+            print("TEXTSELECT PROFILE \(name) done: \(probe(app, "\(name) dragged")["sel"] ?? "")")
+            at(blank).tap()
+            sleep(1)
+        }
+        profile("pdf", word: pdfWord, by: 180)
+        profile("box", word: boxWord, by: 150)
+    }
+
     func testAFingerSelectsTextAsInSafariAndOpensLinks() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-FlowNoteOpenDemo", "YES", "-FlowNoteTextSelectProbe", "YES"]

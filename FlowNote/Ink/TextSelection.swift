@@ -277,6 +277,19 @@ final class TextSelectionView: UIView, UITextInput {
     var onCopy: ((String) -> Void)?
     /// CI: what the text interaction asked and was told.
     var log: ((String) -> Void)?
+    /// CI: the questions iOS asked, and the time spent answering them (main thread).
+    static var measuring = false
+    static var asked = 0
+    static var answering: CFTimeInterval = 0
+    @inline(__always) private func timed<T>(_ answer: () -> T) -> T {
+        guard Self.measuring else { return answer() }
+        let start = CACurrentMediaTime()
+        defer {
+            Self.asked += 1
+            Self.answering += CACurrentMediaTime() - start
+        }
+        return answer()
+    }
     private(set) var source: SelectableText?
     /// CI: nothing selected told to iOS as a caret at the text's start (as before), to compare.
     static var emptyIsCaret = false
@@ -568,13 +581,15 @@ final class TextSelectionView: UIView, UITextInput {
     func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection { .leftToRight }
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
-    func firstRect(for range: UITextRange) -> CGRect {
+    func firstRect(for range: UITextRange) -> CGRect { timed { firstRectNow(range) } }
+    private func firstRectNow(_ range: UITextRange) -> CGRect {
         log?("firstRect")
         guard let source, let r = range as? Span else { return .null }
         return source.lineRects(NSRange(location: r.a, length: r.b - r.a)).first.map(scaled) ?? caretRect(for: Position(r.a))
     }
 
-    func caretRect(for position: UITextPosition) -> CGRect {
+    func caretRect(for position: UITextPosition) -> CGRect { timed { caretRectNow(position) } }
+    private func caretRectNow(_ position: UITextPosition) -> CGRect {
         guard let source else { return .null }
         var r = scaled(source.caretRect(index(position)))
         r.size.width = 2
@@ -582,14 +597,16 @@ final class TextSelectionView: UIView, UITextInput {
         return r
     }
 
-    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { timed { rectsAnswer(range) } }
+    private func rectsAnswer(_ range: UITextRange) -> [UITextSelectionRect] {
         log?("rects \((range as? Span).map { "\($0.a)-\($0.b)" } ?? "?")")
         guard let source, let r = range as? Span, r.b > r.a else { return [] }
         let lines = source.lineRects(NSRange(location: r.a, length: r.b - r.a)).map(scaled)
         return lines.enumerated().map { i, rect in SelectionRect(rect, starts: i == 0, ends: i == lines.count - 1) }
     }
 
-    func closestPosition(to point: CGPoint) -> UITextPosition? {
+    func closestPosition(to point: CGPoint) -> UITextPosition? { timed { closestNow(point) } }
+    private func closestNow(_ point: CGPoint) -> UITextPosition? {
         guard let source else { return nil }
         let i = source.closestIndex(own(point))
         log?("closest \(Int(point.x)),\(Int(point.y)) -> \(i)")
@@ -602,7 +619,8 @@ final class TextSelectionView: UIView, UITextInput {
         return Position(min(max(p.i, r.a), r.b))
     }
 
-    func characterRange(at point: CGPoint) -> UITextRange? {
+    func characterRange(at point: CGPoint) -> UITextRange? { timed { characterRangeNow(point) } }
+    private func characterRangeNow(_ point: CGPoint) -> UITextRange? {
         guard let source, let i = source.characterIndex(at: own(point), slop: 6 / max(zoom, 0.0001)) else {
             log?("char at \(Int(point.x)),\(Int(point.y)) none")
             return nil
@@ -611,7 +629,8 @@ final class TextSelectionView: UIView, UITextInput {
         return Span(i, i + 1)
     }
 
-    func text(in range: UITextRange) -> String? {
+    func text(in range: UITextRange) -> String? { timed { textNow(range) } }
+    private func textNow(_ range: UITextRange) -> String? {
         guard let source, let r = range as? Span else {
             log?("text in ? nil")
             return nil
