@@ -124,6 +124,41 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         textView.attributedText = PageText.attributed(element.text ?? [])
         textView.typingAttributes = PageText.attributes((element.text ?? []).last ?? base)
         textView.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        // Web addresses look as on the page (blue, underlined) while written in.
+        textView.linkTextAttributes = [.foregroundColor: TextLinks.color, .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                       .underlineColor: TextLinks.color]
+        markLinks()
+    }
+
+    /// The web addresses in the text marked as links (their look only: the colour kept in the
+    /// box is the text's own). Not while a word is being converted (the keyboard's marked text).
+    private func markLinks() {
+        guard textView.markedTextRange == nil else { return }
+        let storage = textView.textStorage
+        let links = TextLinks.find(in: storage.string)
+        var marked: [NSRange] = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if value != nil { marked.append(range) }
+        }
+        if marked != links.map(\.range) {
+            let keep = textView.selectedRange
+            storage.beginEditing()
+            storage.removeAttribute(.link, range: NSRange(location: 0, length: storage.length))
+            for link in links { storage.addAttribute(.link, value: link.url, range: link.range) }
+            storage.endEditing()
+            textView.selectedRange = keep
+        }
+        // What is typed next is never a link of itself (the finder decides).
+        if textView.typingAttributes[.link] != nil { textView.typingAttributes.removeValue(forKey: .link) }
+    }
+
+    /// The ranges marked as links now (tests).
+    var linkRangesForTesting: [NSRange] {
+        var out: [NSRange] = []
+        textView.textStorage.enumerateAttribute(.link, in: NSRange(location: 0, length: textView.textStorage.length)) { value, range, _ in
+            if value != nil { out.append(range) }
+        }
+        return out
     }
 
     /// The box as written so far.
@@ -287,11 +322,13 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         change.apply(to: &typing, unitsPerPoint: unitsPerPoint, on: on)
         textView.typingAttributes = PageText.attributes(typing)
         textView.selectedRange = keep
+        markLinks()
         changed()
         onChange?()
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        markLinks()
         changed()
         onChange?()
     }

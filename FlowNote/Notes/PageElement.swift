@@ -354,6 +354,8 @@ enum PageText {
         // Laid out in the width it shows (alignment inside the box as drawn).
         let width = max(size.width - insets.left - insets.right, 1)
         let (manager, container, storage) = layout(e, width: e.w != nil ? layoutWidth(e) : width)
+        // Web addresses: blue and underlined (found each time; the note keeps only the text).
+        TextLinks.style(storage)
         // The storage kept until the text is drawn (see `layout`).
         withExtendedLifetime(storage) {
             UIGraphicsPushContext(cg)
