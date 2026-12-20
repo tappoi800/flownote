@@ -3658,6 +3658,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
+    /// A tap on text: the page's tap (a link opened, a box held, a selection ended) as well as
+    /// the text interaction's own.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer === tapToCommit && other.view === textSelection)
+            || (other === tapToCommit && gestureRecognizer.view === textSelection)
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === tapToCommit { tapTouchBegan = touch.timestamp }
         return true
@@ -4927,6 +4935,15 @@ extension InkNoteViewController {
     var textLinkRangesForTesting: [NSRange] { textEditor?.linkRangesForTesting ?? [] }
     var pdfTextReadyForTesting: Set<Int> { Set(pdfTexts.keys) }
     func pdfTextForTesting(_ page: Int) -> PDFText? { pdfTexts[page] }
+    /// The note's scroll view named (UI tests pinch it).
+    func nameScrollViewForTesting() { scrollView.accessibilityIdentifier = "noteScroll" }
+    /// Zoomed to `zoom` with canvas point `c` in the middle of the view.
+    func zoomForTesting(_ zoom: CGFloat, around c: CGPoint) {
+        setZoomForTesting(zoom)
+        scrollView.contentOffset = CGPoint(x: max(c.x * zoom - scrollView.bounds.width / 2, 0),
+                                           y: max(c.y * zoom - scrollView.bounds.height / 2, 0))
+        updateOverlay()
+    }
     /// The text box on top (the last made), as laid out for selecting.
     var lastBoxTextForTesting: BoxText? {
         guard let stroke = inkView.strokes.last(where: { $0.element?.isText == true }), let e = stroke.element else { return nil }

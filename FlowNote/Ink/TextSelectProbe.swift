@@ -23,6 +23,7 @@ final class TextSelectProbe {
     private var loupeShowing = false
     private var loupeShots = 0
     private var started = false
+    private var events: [String] = []
 
     /// The note's page: lines of text (English and Japanese) and a web link.
     static func demoPDF() -> Data {
@@ -39,8 +40,9 @@ final class TextSelectProbe {
             let origin = CGPoint(x: 50, y: 230)
             link.draw(at: origin, withAttributes: linkAttributes)
             let w = (link as NSString).size(withAttributes: linkAttributes)
+            // The link's rectangle in the PDF's own space (y up).
             if let url = URL(string: pdfLinkURL) {
-                UIGraphicsSetPDFContextURLForRect(url, CGRect(origin: origin, size: w))
+                UIGraphicsSetPDFContextURLForRect(url, CGRect(x: origin.x, y: size.height - origin.y - w.height, width: w.width, height: w.height))
             }
         }
     }
@@ -62,6 +64,25 @@ final class TextSelectProbe {
         editor.endTextEditingForTesting()
         editor.setToolForTesting(.pen)
         editor.fillClipboardForTesting()
+        editor.nameScrollViewForTesting()
+        editor.textSelection.log = { [weak self] line in
+            guard let self else { return }
+            if self.events.last != line { self.events.append(line) }
+            if self.events.count > 8 { self.events.removeFirst() }
+        }
+        // A button the test presses to zoom in on the PDF's word (if pinching cannot).
+        let zoom = UIButton(type: .system, primaryAction: UIAction { [weak self, weak editor] _ in
+            guard let editor, let pdf = editor.pdfTextForTesting(0) else { return }
+            let range = pdf.string.range(of: Self.pdfWord)
+            if let r = pdf.lineRects(range).first {
+                editor.zoomForTesting(2.2, around: CGPoint(x: r.midX, y: r.midY).applying(pdf.toCanvas))
+            }
+            self?.update(editor)
+        })
+        zoom.frame = CGRect(x: editor.view.bounds.width - 6, y: editor.view.bounds.height - 6, width: 6, height: 6)
+        zoom.accessibilityIdentifier = "probeZoom"
+        zoom.alpha = 0.05
+        editor.view.addSubview(zoom)
 
         let label = UILabel(frame: CGRect(x: 0, y: editor.view.bounds.height - 4, width: 4, height: 4))
         label.alpha = 0.05
@@ -118,6 +139,7 @@ final class TextSelectProbe {
         parts.append("paste=\(editor.pasteMenuShownForTesting ? 1 : 0)")
         parts.append("strokes=\(editor.inkStrokeCountForTesting)")
         parts.append("loupe=\(loupeSeen.sorted().joined(separator: " "))")
+        parts.append("events=\(events.joined(separator: " | "))")
         label.accessibilityLabel = parts.joined(separator: ";")
     }
 

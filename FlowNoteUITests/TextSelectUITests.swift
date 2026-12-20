@@ -133,9 +133,17 @@ final class TextSelectUITests: XCTestCase {
         sleep(1)
 
         // Zoomed in: the word selected on its letters.
-        window.pinch(withScale: 2.2, velocity: 2)
+        let scroll = app.scrollViews["noteScroll"]
+        if scroll.exists { scroll.pinch(withScale: 2.2, velocity: 2) } else { window.pinch(withScale: 2.2, velocity: 2) }
         sleep(2)
         values = probe(app, "zoomed")
+        if point(values, "pdfWord") == point(["p": "\(Int(pdfWord.x)),\(Int(pdfWord.y))"], "p") {
+            // Pinching did not zoom here: the app zooms in (the long press after it is real).
+            print("TEXTSELECT PROBE pinch did not zoom (scroll view found: \(scroll.exists)); zoomed by the app")
+            app.buttons["probeZoom"].tap()
+            sleep(2)
+            values = probe(app, "zoomed by the app")
+        }
         if let w = point(values, "pdfWord") {
             at(w).press(forDuration: 1.2)
             sleep(1)
@@ -147,7 +155,7 @@ final class TextSelectUITests: XCTestCase {
             }
             at(blank).tap()
         }
-        window.pinch(withScale: 0.45, velocity: -2)
+        window.doubleTap()
         sleep(2)
         values = probe(app, "back")
 

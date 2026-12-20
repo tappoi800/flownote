@@ -275,6 +275,8 @@ final class TextSelectionView: UIView, UITextInput {
     var onChange: (() -> Void)?
     /// The text copied (CI).
     var onCopy: ((String) -> Void)?
+    /// CI: what the text interaction asked and was told.
+    var log: ((String) -> Void)?
     private(set) var source: SelectableText?
     private var zoom: CGFloat = 1
     private var selected = NSRange(location: 0, length: 0)
@@ -288,6 +290,8 @@ final class TextSelectionView: UIView, UITextInput {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        // The selection's colour as in Safari (the system's blue, not the app's tint).
+        tintColor = .systemBlue
         accessibilityIdentifier = "textSelection"
         interaction.textInput = self
         addInteraction(interaction)
@@ -384,8 +388,12 @@ final class TextSelectionView: UIView, UITextInput {
         // Elsewhere while text is selected: on to the page (it scrolls, zooms; a tap ends the
         // selection there).
         if hasSelectedText { return nil }
-        guard let text = finder(convert(point, to: superview)) else { return nil }
+        guard let text = finder(convert(point, to: superview)) else {
+            log?("hit none")
+            return nil
+        }
         if text !== source, let place = placer { place(text) }
+        log?("hit \(text is BoxText ? "box" : "pdf") \(Int(point.x)),\(Int(point.y)) in \(Int(bounds.width))x\(Int(bounds.height))")
         return self
     }
 
@@ -460,6 +468,7 @@ final class TextSelectionView: UIView, UITextInput {
             }
             let a = min(max(r.a, 0), length), b = min(max(r.b, 0), length)
             selected = NSRange(location: a, length: b - a)
+            log?("set \(a)-\(b)")
             if selected.length > 0 { selectionBegan = ProcessInfo.processInfo.systemUptime }
             onChange?()
         }
@@ -538,7 +547,9 @@ final class TextSelectionView: UIView, UITextInput {
 
     func closestPosition(to point: CGPoint) -> UITextPosition? {
         guard let source else { return nil }
-        return Position(source.closestIndex(own(point)))
+        let i = source.closestIndex(own(point))
+        log?("closest \(Int(point.x)),\(Int(point.y)) -> \(i)")
+        return Position(i)
     }
 
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
@@ -547,7 +558,11 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     func characterRange(at point: CGPoint) -> UITextRange? {
-        guard let source, let i = source.characterIndex(at: own(point), slop: 6 / max(zoom, 0.0001)) else { return nil }
+        guard let source, let i = source.characterIndex(at: own(point), slop: 6 / max(zoom, 0.0001)) else {
+            log?("char at \(Int(point.x)),\(Int(point.y)) none")
+            return nil
+        }
+        log?("char at \(Int(point.x)),\(Int(point.y)) -> \(i)")
         return Span(i, i + 1)
     }
 
