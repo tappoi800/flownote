@@ -68,6 +68,8 @@ jobs:
       #   notesearch  search inside a note;  open: opening speed;  sync;  goodnotes;  fade
       #   windows     files shared to FlowNote with one / two windows;  iphone;  all
       #   textbox     text boxes and pictures on screen: the frames of their screen tests (shots/textbox)
+      #   quick       only the named checks, no launch screenshots or note tests (trying a cause; not for merging)
+      #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
       - name: Which checks
@@ -165,6 +167,8 @@ jobs:
           test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
+          # `CI: quick ...`: trying a cause on a branch; only the named checks (not for merging).
+          case " $CHECKS " in *" quick "*) echo "quick: no launch screenshots"; exit 0 ;; esac
           if [ -n "${PARITY_BASE:-}" ]; then
             # Every themed colour as it was at PARITY_BASE: with it, the screenshots must match that commit's.
             KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/Theme/current"
@@ -805,6 +809,7 @@ jobs:
           fi
 
       - name: "Tests: notes (save / reload, interrupted saves, shared notes, 100 pages) and UI (draw one stroke)"
+        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
         run: |
           xcodebuild test-without-building -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -derivedDataPath build/DerivedData                      -resultBundlePath build/ui.xcresult
 
@@ -819,7 +824,31 @@ jobs:
           grep -E "TEXTBOX SCREEN [0-9]+-[a-z-]+: |TEXTBOX LINES .*(caret|bounds)|TEXTVIEW PROBE|PASTE MENU pressed|Executed" /tmp/textbox.log | cut -c1-300
           ls shots/textbox | wc -l
 
+      - name: "Text selection: a finger selects text as in Safari, links open (shots/textselect)"
+        if: contains(format(' {0} ', steps.scope.outputs.checks), ' textselect ') || contains(format(' {0} ', steps.scope.outputs.checks), ' all ')
+        run: |
+          D="$PWD/shots/textselect"
+          mkdir -p "$D"
+          # While the app shows the magnifier it writes "loupe-now": the simulator's screen is taken then.
+          ( n=0; while [ ! -f "$D/done" ]; do
+              if [ -f "$D/loupe-now" ] && [ $n -lt 4 ]; then n=$((n+1)); rm -f "$D/loupe-now"; xcrun simctl io "$UDID" screenshot "$D/t2-loupe-live-$n.png" >/dev/null 2>&1 || true; fi
+              sleep 0.15
+            done ) &
+          WATCH=$!
+          ok=1
+          TEST_RUNNER_FLOWNOTE_TEXTSELECT_DIR="$D" TEST_RUNNER_FLOWNOTE_SCREEN_DIR="$D" xcodebuild test-without-building -project FlowNote.xcodeproj \
+            -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+            -only-testing:FlowNoteTests/TextSelectionTests -only-testing:FlowNoteUITests/TextSelectUITests \
+            -resultBundlePath build/textselect.xcresult > /tmp/textselect.log 2>&1 || ok=0
+          touch "$D/done"
+          wait $WATCH || true
+          rm -f "$D/done" "$D/loupe-now"
+          grep -E "TEXTSELECT|LINK OPENED|error:|Executed" /tmp/textselect.log | cut -c1-600
+          ls "$D"
+          [ $ok = 1 ] || { echo "::error::text selection tests failed"; exit 1; }
+
       - name: Check the stroke shows on screen
+        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
         env:
           CHECKS: ${{ steps.scope.outputs.checks }}
         run: |

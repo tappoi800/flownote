@@ -1127,6 +1127,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var textTapConsumed = false
     /// The Pencil's touch that ended writing in a text box (ignored until it is lifted).
     private var endedTextWithThisTouch = false
+    /// Selecting text with a finger (PDF pages, text boxes), as in Safari (see `TextSelectionView`).
+    let textSelection = TextSelectionView()
+    /// PDF pages' text and web links, read in the background (by page, for the layout of
+    /// `pdfTextsGeneration`).
+    private var pdfTexts: [Int: PDFText] = [:]
+    private var pdfTextsRequested: Set<Int> = []
+    private var pdfTextsGeneration = -1
+    private var boxTexts: [ObjectIdentifier: BoxText] = [:]
+    /// When the finger of the tap now ending touched down (`tappedCanvas`).
+    private var tapTouchBegan: TimeInterval = 0
+    /// Web links opened (or, CI, only noted) and text copied, in order.
+    private(set) var openedLinksForTesting: [URL] = []
+    private(set) var copiedTextsForTesting: [String] = []
     /// Tests: writing ends without going back to the pen.
     private var keepToolWhenWritingEnds = false
     /// A text box or picture held as a block: the stroke it was taken from.
@@ -1313,7 +1326,18 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Finger long-press shows "paste" when something was cut.
         longPressToPaste.allowedTouchTypes = fingers
         longPressToPaste.addTarget(self, action: #selector(longPressed(_:)))
+        longPressToPaste.delegate = self
+        tapToCommit.delegate = self
         scrollView.addGestureRecognizer(longPressToPaste)
+        // A finger's long press on text selects it, as in Safari (a clear view over the text).
+        textSelection.finder = { [weak self] p in self?.selectableText(atScroll: p) }
+        textSelection.placer = { [weak self] text in self?.placeTextSelection(text) }
+        textSelection.onCopy = { [weak self] text in
+            self?.copiedTextsForTesting.append(text)
+            self?.textSelectionProbeChanged()
+        }
+        textSelection.onChange = { [weak self] in self?.textSelectionProbeChanged() }
+        scrollView.addSubview(textSelection)
 
         setUpControls()
         let pencil = UIPencilInteraction()
@@ -1326,6 +1350,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         FrameLog.shared.startIfEnabled()
         renderer.setRunning(true)
         startDisplayLink()
+        if UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe") { TextSelectProbe.shared.start(self) }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1447,6 +1472,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                        toScreen: { CGPoint(x: $0.x * t.scale + t.origin.x, y: $0.y * t.scale + t.origin.y) },
                        handleOffset: 30 / max(t.scale, 0.01),
                        barHidden: manipulation != nil || pencilManipulating)
+        syncTextSelection()
     }
 
     /// Where canvas (0, 0) is in the Metal view and the points per canvas unit, as currently shown
@@ -2083,6 +2109,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             requestedPages.insert(page)
             note.loadInk(page) { [weak self] in self?.convertInBackground(page) }
         }
+        requestPDFTexts(wantedPages)
     }
 
     /// The page's ink is in memory: it is turned into canvas strokes on a background queue, then
@@ -2733,6 +2760,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
         if phase == .down { dropPicture("pen") }
+        // The Pencil writes: text selected with a finger is let go.
+        if phase == .down, textSelection.hasSelectedText { textSelection.clear() }
         defer {
             if (phase == .up || phase == .cancel), inkView.live == nil, !afterPenUp.isEmpty {
                 let actions = afterPenUp
@@ -3601,6 +3630,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - Finger gestures for the selection
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === longPressToPaste {
+            // On text the finger selects it (no paste there).
+            return selectableText(atScroll: gestureRecognizer.location(in: scrollView)) == nil
+        }
         guard gestureRecognizer === selectionPan else { return true }
         // Only a drag that starts on the selection moves it; anything else scrolls as before.
         guard let held else { return false }
@@ -3625,7 +3658,22 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
     }
 
+    /// A tap on text: the page's tap (a link opened, a box held, a selection ended) as well as
+    /// the text interaction's own.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer === tapToCommit && other.view === textSelection)
+            || (other === tapToCommit && gestureRecognizer.view === textSelection)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tapToCommit { tapTouchBegan = touch.timestamp }
+        return true
+    }
+
     @objc private func tappedCanvas(_ tap: UITapGestureRecognizer) {
+        // The finger selected text while it was down (a long press): not a tap on the page.
+        if tapTouchBegan > 0, textSelection.selectionBegan >= tapTouchBegan { return }
         overlay.hidePaste()
         fingerTap(at: tap.location(in: contentView))
     }
@@ -4100,6 +4148,18 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     /// or nothing was put down) a picture tapped is held as a block (whatever the tool); else,
     /// with the text tool, as a Pencil tap (a new box, or the box there held).
     private func fingerTap(at p: CGPoint) {
+        if textEditor == nil {
+            // Text selected with a finger: a tap elsewhere only ends it (as in Safari).
+            if textSelection.hasSelectedText {
+                textSelection.clear()
+                return
+            }
+            // A web link (in a text box, or the PDF's): opened in Safari, whatever the tool.
+            if let url = link(at: p) {
+                openLink(url)
+                return
+            }
+        }
         if textEditor != nil {
             // On the box being written in (its frame or handles): writing goes on.
             if let editing = editingSelection, editing.hit(p, tolerance: touchTolerance, handleOffset: handleOffset) != nil { return }
@@ -4693,5 +4753,221 @@ extension InkNoteViewController {
     /// CI: the probe brought up to date (pages added since the last scroll).
     func refreshScrollProbe() {
         if Self.scrollProbe { recordScrollProbe() }
+    }
+}
+
+// MARK: - Text selected with a finger, web links
+
+extension InkNoteViewController {
+    /// Reads PDF pages' text and links (each page once per layout).
+    private static let pdfTextQueue = DispatchQueue(label: "FlowNote.pdfText", qos: .utility)
+    /// The PDFs read there (only on `pdfTextQueue`).
+    private static var pdfTextDocuments: [URL: PDFDocument] = [:]
+
+    private static func pdfTextDocument(_ url: URL, _ data: Data?) -> PDFDocument? {
+        if let kept = pdfTextDocuments[url] { return kept }
+        guard let document = data.flatMap(PDFDocument.init(data:)) ?? PDFDocument(url: url) else { return nil }
+        if pdfTextDocuments.count > 8 { pdfTextDocuments.removeAll() }
+        pdfTextDocuments[url] = document
+        return document
+    }
+
+    /// The text and links of `pages` (those with a PDF) read in the background, ready before a
+    /// finger touches them (so a touch, even the Pencil's, never waits for them).
+    private func requestPDFTexts(_ pages: Set<Int>) {
+        guard let layout else { return }
+        if pdfTextsGeneration != layoutGeneration {
+            pdfTextsGeneration = layoutGeneration
+            pdfTexts.removeAll()
+            pdfTextsRequested.removeAll()
+            textSelection.reset()
+        }
+        for page in pages.sorted() where layout.pages.indices.contains(page) && !pdfTextsRequested.contains(page) {
+            pdfTextsRequested.insert(page)
+            guard let source = note.pdfTextSource(page) else { continue }
+            let p = layout.pages[page], fit = note.fitsPDF(page), generation = layoutGeneration
+            Self.pdfTextQueue.async { [weak self] in
+                let text = Self.pdfTextDocument(source.url, source.data)?.page(at: source.page).flatMap {
+                    PDFText.make(page: $0, index: page, frame: p.frame, pointSize: p.pointSize, scale: p.scale, fitPDF: fit)
+                }
+                DispatchQueue.main.async {
+                    guard let self, self.pdfTextsGeneration == generation, let text else { return }
+                    self.pdfTexts[page] = text
+                    self.textSelectionProbeChanged()
+                }
+            }
+        }
+    }
+
+    private func boxText(_ stroke: InkStroke, _ e: PageElement) -> BoxText {
+        let key = ObjectIdentifier(stroke)
+        if let kept = boxTexts[key], kept.stroke === stroke, kept.element == e { return kept }
+        let made = BoxText(stroke: stroke, element: e)
+        if boxTexts.count > 300 { boxTexts.removeAll() }
+        boxTexts[key] = made
+        return made
+    }
+
+    /// What is on top at canvas point `c`: a text box (its text, and `c` in its own space), a
+    /// picture (nil text), or nothing (nil).
+    private func topBox(at c: CGPoint) -> (text: BoxText?, own: CGPoint)? {
+        for stroke in inkView.strokes.reversed() {
+            guard let e = stroke.element else { continue }
+            if e.isImage {
+                if e.contains(c) { return (nil, c) }
+                continue
+            }
+            let box = boxText(stroke, e)
+            let own = c.applying(box.toCanvas.inverted())
+            if CGRect(origin: .zero, size: box.size).contains(own) { return (box, own) }
+        }
+        return nil
+    }
+
+    /// The text a finger at `p` (scroll view coordinates) would select: a text box's (not one
+    /// being written in) or the PDF page's, with a character there; nil: none (the touch goes on
+    /// to the page as before).
+    private func selectableText(atScroll p: CGPoint) -> SelectableText? {
+        guard textEditor == nil, let layout else { return nil }
+        let c = scrollView.convert(p, to: contentView)
+        let slop = 4 / max(scrollView.zoomScale, 0.01)
+        if let held, held.hit(c, tolerance: touchTolerance, handleOffset: handleOffset) != nil { return nil }
+        if let top = topBox(at: c) {
+            guard let box = top.text else { return nil }
+            return box.characterIndex(at: top.own, slop: slop) != nil ? box : nil
+        }
+        guard pdfTextsGeneration == layoutGeneration, let i = page(containing: c), let text = pdfTexts[i] else { return nil }
+        let frame = layout.pages[i].frame
+        return text.characterIndex(at: CGPoint(x: c.x - frame.minX, y: c.y - frame.minY), slop: slop) != nil ? text : nil
+    }
+
+    private func placeTextSelection(_ text: SelectableText) {
+        textSelection.place(text, contentView: contentView, scrollView: scrollView, zoom: scrollView.zoomScale)
+    }
+
+    /// The selection follows the zoom; it ends when its text changes or goes, or writing begins.
+    private func syncTextSelection() {
+        textSelection.isUserInteractionEnabled = textEditor == nil
+        guard let source = textSelection.source else { return }
+        var kept = textEditor == nil
+        if let box = source as? BoxText {
+            kept = kept && box.stroke.element == box.element && inkView.strokes.contains { $0 === box.stroke }
+        } else if let pdf = source as? PDFText {
+            kept = kept && pdfTexts[pdf.index] === pdf
+        }
+        if kept {
+            placeTextSelection(source)
+        } else {
+            textSelection.reset()
+        }
+    }
+
+    /// The web link at canvas point `c`: in the text box on top there, or (no box there) the
+    /// PDF page's.
+    private func link(at c: CGPoint) -> URL? {
+        if let top = topBox(at: c) {
+            return top.text?.link(at: top.own, slop: 2 / max(scrollView.zoomScale, 0.01))
+        }
+        guard let layout, pdfTextsGeneration == layoutGeneration, let i = page(containing: c), let text = pdfTexts[i] else { return nil }
+        let frame = layout.pages[i].frame
+        return text.link(at: CGPoint(x: c.x - frame.minX, y: c.y - frame.minY))
+    }
+
+    /// CI: links are only noted, not opened (`-FlowNoteTextSelectProbe YES`, or tests).
+    static var notesLinksOnly = UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe")
+
+    /// Opens a web link in Safari (the system's browser).
+    private func openLink(_ url: URL) {
+        openedLinksForTesting.append(url)
+        print("LINK OPENED \(url.absoluteString)")
+        textSelectionProbeChanged()
+        if Self.notesLinksOnly { return }
+        UIApplication.shared.open(url)
+    }
+
+    // MARK: Tests
+
+    /// The text a finger would select at canvas point `c` (nil: none).
+    func selectableTextForTesting(at c: CGPoint) -> SelectableText? {
+        selectableText(atScroll: contentView.convert(c, to: scrollView))
+    }
+    /// As a finger's long press at canvas point `c`, then the selection widened to `range` (nil:
+    /// the word there): true if text was there.
+    @discardableResult
+    func selectTextForTesting(at c: CGPoint, range: NSRange? = nil) -> Bool {
+        guard let text = selectableTextForTesting(at: c) else { return false }
+        placeTextSelection(text)
+        let own = c.applying(text.toCanvas.inverted())
+        guard let i = text.characterIndex(at: own, slop: 4 / max(scrollView.zoomScale, 0.01)) else { return false }
+        var word = NSRange(location: i, length: 1)
+        if range == nil {
+            let s = text.string
+            var a = i, b = i + 1
+            while a > 0, !TextSelectionView.isSpace(s.character(at: a - 1)) { a -= 1 }
+            while b < s.length, !TextSelectionView.isSpace(s.character(at: b)) { b += 1 }
+            word = NSRange(location: a, length: b - a)
+        }
+        textSelection.selectRange(range ?? word)
+        return true
+    }
+    /// The selection's lines on screen (this view's coordinates).
+    var textSelectionRectsForTesting: [CGRect] {
+        textSelection.selectionRectsNow.map { textSelection.convert($0, to: view) }
+    }
+    /// Where `range` of the selected text's characters are on screen (this view's coordinates),
+    /// from the text itself (PDFKit's character boxes, or the box's layout), turned with the box.
+    func textCharacterQuadsForTesting(_ range: NSRange) -> [[CGPoint]] {
+        guard let source = textSelection.source else { return [] }
+        return source.lineRects(range).map { r in
+            [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+                .map { contentView.convert($0.applying(source.toCanvas), to: view) }
+        }
+    }
+    /// The selection's lines as the text interaction is given them, their corners in this view's
+    /// coordinates (top-left, top-right, bottom-right, bottom-left).
+    var textSelectionQuadsForTesting: [[CGPoint]] {
+        textSelection.selectionRectsNow.map { r in
+            [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+                .map { textSelection.convert($0, to: view) }
+        }
+    }
+    var textSelectionRangeForTesting: NSRange { textSelection.selectedRangeNow }
+    var textLinkRangesForTesting: [NSRange] { textEditor?.linkRangesForTesting ?? [] }
+    var pdfTextReadyForTesting: Set<Int> { Set(pdfTexts.keys) }
+    func pdfTextForTesting(_ page: Int) -> PDFText? { pdfTexts[page] }
+    /// The note's scroll view named (UI tests pinch it).
+    func nameScrollViewForTesting() { scrollView.accessibilityIdentifier = "noteScroll" }
+    /// Zoomed to `zoom` with canvas point `c` in the middle of the view.
+    func zoomForTesting(_ zoom: CGFloat, around c: CGPoint) {
+        setZoomForTesting(zoom)
+        scrollView.contentOffset = CGPoint(x: max(c.x * zoom - scrollView.bounds.width / 2, 0),
+                                           y: max(c.y * zoom - scrollView.bounds.height / 2, 0))
+        updateOverlay()
+    }
+    /// The text box on top (the last made), as laid out for selecting.
+    var lastBoxTextForTesting: BoxText? {
+        guard let stroke = inkView.strokes.last(where: { $0.element?.isText == true }), let e = stroke.element else { return nil }
+        return boxText(stroke, e)
+    }
+    /// Something to paste (the last text box), so a long press off text shows "paste".
+    func fillClipboardForTesting() {
+        guard let stroke = inkView.strokes.last(where: { $0.element != nil }) else { return }
+        InkClipboard.shared.set([stroke], unitsPerPoint: 1, images: nil)
+    }
+    func copySelectedTextForTesting() { textSelection.copy(nil) }
+    var selectedTextForTesting: String? { textSelection.selectedString }
+    var textSelectionFrameForTesting: CGRect { textSelection.convert(textSelection.bounds, to: view) }
+    /// The paste menu as a finger's long press at canvas point `c` asks for it (not on text).
+    func fingerLongPressForTesting(at c: CGPoint) -> Bool {
+        guard selectableTextForTesting(at: c) == nil else { return false }
+        longPressForTesting(at: c)
+        return true
+    }
+
+    /// CI (`-FlowNoteTextSelectProbe YES`): what the finger did, in an element "textSelectProbe"
+    /// read by the UI test.
+    private func textSelectionProbeChanged() {
+        guard Self.notesLinksOnly, UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe") else { return }
+        TextSelectProbe.shared.update(self)
     }
 }

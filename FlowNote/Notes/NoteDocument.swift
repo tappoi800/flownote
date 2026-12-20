@@ -316,6 +316,11 @@ final class NoteDocument: NSObject {
         return pdf(overlay.attachment)?.page(at: overlay.page + 1)
     }
 
+    /// Where the page's PDF comes from, for reading its text and links on another thread.
+    func pdfTextSource(_ index: Int) -> (url: URL, data: Data?, page: Int)? {
+        toc.pages.indices.contains(index) ? pdfSource(index) : nil
+    }
+
     /// Where the page's PDF comes from (for drawing it on another thread).
     private func pdfSource(_ index: Int) -> (url: URL, data: Data?, page: Int)? {
         let background = toc.pages[index].background
