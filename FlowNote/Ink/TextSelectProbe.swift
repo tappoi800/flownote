@@ -24,6 +24,7 @@ final class TextSelectProbe {
     private var loupeShots = 0
     private var started = false
     private var events: [String] = []
+    private var printed = 0
 
     /// The note's page: lines of text (English and Japanese) and a web link.
     static func demoPDF() -> Data {
@@ -68,7 +69,7 @@ final class TextSelectProbe {
         editor.textSelection.log = { [weak self] line in
             guard let self else { return }
             if self.events.last != line { self.events.append(line) }
-            if self.events.count > 8 { self.events.removeFirst() }
+            if self.events.count > 60 { self.events.removeFirst() }
         }
         // A button the test presses to zoom in on the PDF's word (if pinching cannot).
         let zoom = UIButton(type: .system, primaryAction: UIAction { [weak self, weak editor] _ in
@@ -140,6 +141,9 @@ final class TextSelectProbe {
         parts.append("strokes=\(editor.inkStrokeCountForTesting)")
         parts.append("loupe=\(loupeSeen.sorted().joined(separator: " "))")
         parts.append("events=\(events.joined(separator: " | "))")
+        if !events.isEmpty, events.count != printed {
+            printed = events.count
+        }
         label.accessibilityLabel = parts.joined(separator: ";")
     }
 

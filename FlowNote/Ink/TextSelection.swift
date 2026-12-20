@@ -476,7 +476,10 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     var selectedTextRange: UITextRange? {
-        get { Span(selected.location, NSMaxRange(selected)) }
+        get {
+            log?("get sel")
+            return Span(selected.location, NSMaxRange(selected))
+        }
         set {
             guard let r = newValue as? Span else {
                 selected = NSRange(location: 0, length: 0)
@@ -502,17 +505,19 @@ final class TextSelectionView: UIView, UITextInput {
     var endOfDocument: UITextPosition { Position(length) }
 
     func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
-        Span(index(fromPosition), index(toPosition))
+        log?("range \(index(fromPosition))-\(index(toPosition))")
+        return Span(index(fromPosition), index(toPosition))
     }
 
     func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
         let i = (position as? Position)?.i ?? 0
         let j = i + offset
-        if j < 0 || j > length { log?("position \(i)+\(offset) none") }
+        log?("position \(i)+\(offset)" + (j < 0 || j > length ? " none" : ""))
         return j >= 0 && j <= length ? Position(j) : nil
     }
 
     func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
+        log?("move \(index(position)) d\(direction.rawValue) \(offset)")
         switch direction {
         case .left, .up: return self.position(from: position, offset: -offset)
         default: return self.position(from: position, offset: offset)
@@ -524,9 +529,13 @@ final class TextSelectionView: UIView, UITextInput {
         return a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame
     }
 
-    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int { index(toPosition) - index(from) }
+    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        log?("offset \(index(from))-\(index(toPosition))")
+        return index(toPosition) - index(from)
+    }
 
     func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        log?("within d\(direction.rawValue)")
         guard let r = range as? Span else { return nil }
         switch direction {
         case .left, .up: return Position(r.a)
@@ -536,6 +545,7 @@ final class TextSelectionView: UIView, UITextInput {
 
     func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
         let i = index(position)
+        log?("extend \(i) d\(direction.rawValue)")
         switch direction {
         case .left, .up: return Span(max(i - 1, 0), i)
         default: return Span(i, min(i + 1, length))
@@ -546,6 +556,7 @@ final class TextSelectionView: UIView, UITextInput {
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
     func firstRect(for range: UITextRange) -> CGRect {
+        log?("firstRect")
         guard let source, let r = range as? Span else { return .null }
         return source.lineRects(NSRange(location: r.a, length: r.b - r.a)).first.map(scaled) ?? caretRect(for: Position(r.a))
     }
@@ -554,10 +565,12 @@ final class TextSelectionView: UIView, UITextInput {
         guard let source else { return .null }
         var r = scaled(source.caretRect(index(position)))
         r.size.width = 2
+        log?("caret \(index(position)) \(Int(r.minX)),\(Int(r.minY)) h\(Int(r.height))")
         return r
     }
 
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+        log?("rects \((range as? Span).map { "\($0.a)-\($0.b)" } ?? "?")")
         guard let source, let r = range as? Span, r.b > r.a else { return [] }
         let lines = source.lineRects(NSRange(location: r.a, length: r.b - r.a)).map(scaled)
         return lines.enumerated().map { i, rect in SelectionRect(rect, starts: i == 0, ends: i == lines.count - 1) }
@@ -571,6 +584,7 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+        log?("closest within \(Int(point.x)),\(Int(point.y))")
         guard let r = range as? Span, let p = closestPosition(to: point) as? Position else { return nil }
         return Position(min(max(p.i, r.a), r.b))
     }
@@ -589,6 +603,7 @@ final class TextSelectionView: UIView, UITextInput {
             log?("text in ? nil")
             return nil
         }
+        log?("text \(r.a)-\(r.b)")
         return source.string.substring(with: NSRange(location: r.a, length: r.b - r.a))
     }
 
