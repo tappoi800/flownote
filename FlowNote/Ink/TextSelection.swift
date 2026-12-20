@@ -279,6 +279,9 @@ final class TextSelectionView: UIView, UITextInput {
     var log: ((String) -> Void)?
     private(set) var source: SelectableText?
     private var zoom: CGFloat = 1
+    /// Room around the text inside this view (points; CI compares with none).
+    static var margin: CGFloat = 200
+    private var pad: CGFloat = 0
     private var selected = NSRange(location: 0, length: 0)
     private let interaction = UITextInteraction(for: .nonEditable)
     private let noKeyboard = UIView(frame: .zero)
@@ -322,7 +325,8 @@ final class TextSelectionView: UIView, UITextInput {
 
     /// Placed over `text` in `scrollView` (the content view: canvas units; `zoom`: the zoom).
     func place(_ text: SelectableText, contentView: UIView, scrollView: UIScrollView, zoom: CGFloat) {
-        let changed = text !== source || abs(zoom - self.zoom) > 0.0001
+        let changed = text !== source || abs(zoom - self.zoom) > 0.0001 || pad != Self.margin
+        pad = Self.margin
         if text !== source {
             clear()
             // Another text: iOS is told its document changed (else it keeps what it read of
@@ -337,7 +341,7 @@ final class TextSelectionView: UIView, UITextInput {
         let angle = atan2(t.b, t.a)
         let centre = CGPoint(x: text.size.width / 2, y: text.size.height / 2).applying(t)
         transform = .identity
-        bounds = CGRect(origin: .zero, size: CGSize(width: text.size.width * zoom, height: text.size.height * zoom))
+        bounds = CGRect(origin: .zero, size: CGSize(width: text.size.width * zoom + 2 * pad, height: text.size.height * zoom + 2 * pad))
         center = contentView.convert(centre, to: scrollView)
         transform = CGAffineTransform(rotationAngle: angle)
         if changed { refresh() }
@@ -381,10 +385,10 @@ final class TextSelectionView: UIView, UITextInput {
     var selectionRectsNow: [CGRect] { source.map { s in s.lineRects(selected).map(scaled) } ?? [] }
 
     private func scaled(_ r: CGRect) -> CGRect {
-        CGRect(x: r.minX * zoom, y: r.minY * zoom, width: r.width * zoom, height: r.height * zoom)
+        CGRect(x: r.minX * zoom + pad, y: r.minY * zoom + pad, width: r.width * zoom, height: r.height * zoom)
     }
 
-    private func own(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / max(zoom, 0.0001), y: p.y / max(zoom, 0.0001)) }
+    private func own(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - pad) / max(zoom, 0.0001), y: (p.y - pad) / max(zoom, 0.0001)) }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, let superview, let finder else { return nil }
