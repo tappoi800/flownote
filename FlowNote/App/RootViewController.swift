@@ -112,7 +112,7 @@ final class RootViewController: UIViewController {
     static var isDemoLaunch: Bool {
         let defaults = UserDefaults.standard
         let demoKeys = ["FlowNoteDemoInk", "FlowNoteDemoLasso", "FlowNoteDemoScribble", "FlowNoteDemoScribbleSetup",
-                        "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo"]
+                        "FlowNoteDemoShapes", "FlowNoteFingerDraws", "FlowNoteOpenDemo", "FlowNoteTextSelectProbe"]
         return demoKeys.contains { defaults.bool(forKey: $0) } || defaults.double(forKey: "FlowNoteZoom") > 0
             || defaults.string(forKey: "FlowNoteOpenTiming") != nil || defaults.bool(forKey: "FlowNoteExportCheck")
             || defaults.bool(forKey: "FlowNoteAddPageTiming") || defaults.bool(forKey: "FlowNoteSearchTiming")
@@ -992,7 +992,8 @@ final class RootViewController: UIViewController {
     private func openDemoNote() {
         let library = NoteLibrary.shared
         for entry in library.list() where entry.title == "CIデモ" { try? library.delete(entry.url) }
-        let pdf = Self.demoPagesPDF(UserDefaults.standard.string(forKey: "FlowNoteDemoTabs")) ?? NoteLibrary.bundledPDF
+        let pdf = (UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe") ? TextSelectProbe.demoPDF() : nil)
+            ?? Self.demoPagesPDF(UserDefaults.standard.string(forKey: "FlowNoteDemoTabs")) ?? NoteLibrary.bundledPDF
         guard let pdf, let url = try? library.create(title: "CIデモ", pdf: pdf) else {
             select(nil)
             return
