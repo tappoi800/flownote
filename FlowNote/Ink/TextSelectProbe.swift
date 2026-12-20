@@ -159,7 +159,7 @@ final class TextSelectProbe {
         parts.append("paste=\(editor.pasteMenuShownForTesting ? 1 : 0)")
         parts.append("strokes=\(editor.inkStrokeCountForTesting)")
         parts.append("loupe=\(loupeSeen.sorted().joined(separator: " "))")
-        parts.append("caret=\(TextSelectionView.emptyIsCaret ? "on" : "off");source=\(editor.textSelection.source == nil ? "none" : "set");zoom=\(String(format: "%.2f", editor.scrollView.zoomScale))"
+        parts.append("caret=\(TextSelectionView.emptyIsCaret ? "on" : "off");source=\(editor.textSelection.source == nil ? "none" : "set");zoom=\(String(format: "%.2f", editor.zoomScaleForTesting))"
         parts.append("events=\(events.joined(separator: " | "))")
         if !events.isEmpty, events.count != printed {
             printed = events.count
