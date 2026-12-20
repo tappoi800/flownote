@@ -83,7 +83,7 @@ final class TextSelectProbe {
             }
             self?.update(editor)
         })
-        zoom.frame = CGRect(x: editor.view.bounds.width - 6, y: editor.view.bounds.height - 6, width: 6, height: 6)
+        zoom.frame = CGRect(x: 140, y: editor.view.bounds.height - 120, width: 30, height: 30)
         zoom.accessibilityIdentifier = "probeZoom"
         // Buttons the test presses: nothing selected told as a caret at the start (as before), and not.
         // And one that lets the text go (as when the page changes), to compare.
@@ -95,7 +95,8 @@ final class TextSelectProbe {
                 default: editor?.textSelection.reset()
                 }
             })
-            b.frame = CGRect(x: editor.view.bounds.width - CGFloat(14 + 8 * k), y: editor.view.bounds.height - 6, width: 6, height: 6)
+            // Where a tap lands (in the corner, under the home bar, it did not).
+            b.frame = CGRect(x: 20 + CGFloat(40 * k), y: editor.view.bounds.height - 120, width: 30, height: 30)
             b.accessibilityIdentifier = name
             b.alpha = 0.05
             editor.view.addSubview(b)
@@ -158,6 +159,7 @@ final class TextSelectProbe {
         parts.append("paste=\(editor.pasteMenuShownForTesting ? 1 : 0)")
         parts.append("strokes=\(editor.inkStrokeCountForTesting)")
         parts.append("loupe=\(loupeSeen.sorted().joined(separator: " "))")
+        parts.append("caret=\(TextSelectionView.emptyIsCaret ? "on" : "off");source=\(editor.textSelection.source == nil ? "none" : "set");zoom=\(String(format: "%.2f", editor.scrollView.zoomScale))"
         parts.append("events=\(events.joined(separator: " | "))")
         if !events.isEmpty, events.count != printed {
             printed = events.count

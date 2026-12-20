@@ -133,11 +133,15 @@ final class TextSelectUITests: XCTestCase {
             sleep(1)
             at(blank).tap()
             sleep(1)
-            if reset { app.buttons["probeReset"].tap(); sleep(1) }
+            if reset {
+                app.buttons["probeReset"].tap()
+                sleep(1)
+                print("TEXTSELECT AB \(name): after letting go source=\(probe(app, "let go")["source"] ?? "")")
+            }
             at(boxWord).press(forDuration: 1.2)
             sleep(1)
             let v = probe(app, "box word, \(name)")
-            print("TEXTSELECT AB \(name): '\(v["sel"] ?? "")' events=\(v["events"] ?? "")")
+            print("TEXTSELECT AB \(name): '\(v["sel"] ?? "")' caret=\(v["caret"] ?? "") events=\(v["events"] ?? "")")
             at(blank).tap()
             sleep(1)
         }

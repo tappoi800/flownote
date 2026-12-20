@@ -848,6 +848,7 @@ jobs:
           [ $ok = 1 ] || { echo "::error::text selection tests failed"; exit 1; }
 
       - name: Check the stroke shows on screen
+        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
         env:
           CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
