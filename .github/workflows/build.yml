@@ -68,8 +68,10 @@ jobs:
       #   notesearch  search inside a note;  open: opening speed;  sync;  goodnotes;  fade
       #   windows     files shared to FlowNote with one / two windows;  iphone;  all
       #   textbox     text boxes and pictures on screen: the frames of their screen tests (shots/textbox)
-      #   quick       only the named checks, no launch screenshots or note tests (trying a cause; not for merging)
+      #   quick       only the named checks, no launch screenshot, not every unit / UI test
       #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
+      #   large       1570 notes with 40,820 pages of handwriting still to read: the main thread's time in
+      #               every frame, memory, reading while in use (built optimised; not part of "all")
       #   link        links to notes in text boxes: the button, the screen, the viewer, as a tab (shots/link)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
@@ -154,8 +156,12 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
 
       - name: Build app and UI tests for the simulator
+        env:
+          # `large` measures the main thread's work: optimised as the app on TestFlight is.
+          OPTIMISED: ${{ contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && 'SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES GCC_OPTIMIZATION_LEVEL=s' || '' }}
         run: |
-          xcodebuild build-for-testing -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -configuration Debug                      -derivedDataPath build/DerivedData
+          # shellcheck disable=SC2086
+          xcodebuild build-for-testing $OPTIMISED -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -configuration Debug                      -derivedDataPath build/DerivedData
 
       - name: Launch and take screenshots
         env:
@@ -168,8 +174,8 @@ jobs:
           test -f "$APP/Sample.pdf" || { echo "::error::Sample.pdf is not in the app bundle"; exit 1; }
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
-          # `CI: quick ...`: trying a cause on a branch; only the named checks (not for merging).
-          case " $CHECKS " in *" quick "*) echo "quick: no launch screenshots"; exit 0 ;; esac
+          # `CI: quick ...`: only the named checks.
+          QUICK=; case " $CHECKS " in *" quick "*) QUICK=1 ;; esac
           if [ -n "${PARITY_BASE:-}" ]; then
             # Every themed colour as it was at PARITY_BASE: with it, the screenshots must match that commit's.
             KEPT="$(xcrun simctl get_app_container "$UDID" com.tappoi800.flownote data)/Library/Application Support/Theme/current"
@@ -205,9 +211,11 @@ jobs:
           }
 
           xcrun simctl launch "$UDID" com.tappoi800.flownote
+          if [ -z "$QUICK" ]; then
           sleep 10
           assert_running "after launch"
           xcrun simctl io "$UDID" screenshot shots/1-launch.png
+          fi
 
           if want ink; then
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
@@ -1383,6 +1391,40 @@ jobs:
             exit 1
           fi
           fi
+
+      - name: "A library of 1570 notes: the main thread's time in every frame, memory (shots/large-*.json)"
+        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ')
+        run: |
+          set -eu
+          APP=com.tappoi800.flownote
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          xcrun simctl uninstall "$UDID" $APP || true
+          xcrun simctl install "$UDID" build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
+          DATA=$(xcrun simctl get_app_container "$UDID" $APP data)
+          run_app() {
+            token="$1-$RANDOM"; limit="$2"; shift 2
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" >/dev/null
+            for i in $(seq 1 "$limit"); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::warning::'$*' did not finish in $limit s: $(cat "$DATA/Documents/ci-progress.txt" 2>/dev/null)"
+            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
+              sample "$PID" 2 -mayDie -file /tmp/large.txt >/dev/null 2>&1 || true
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/large.txt | cut -c1-180 | head -120 || true
+            else
+              echo "FlowNote is not running (crashed?)"
+            fi
+          }
+          run_app setup 600 -FlowNoteLargeTiming setup
+          cat "$DATA/Documents/ci-progress.txt"; echo
+          run_app run 700 -FlowNoteLargeTiming run
+          run_app grid 200 -FlowNoteLargeTiming grid -FlowNoteHomeLayout grid
+          mkdir -p shots
+          cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
+          python3 scripts/ci/large_summary.py shots/large-run.json shots/large-grid.json
 
       - name: Upload screenshots
         if: ${{ always() }}

@@ -231,6 +231,8 @@ final class RootViewController: UIViewController {
         if UserDefaults.standard.bool(forKey: "FlowNoteHomeSearchTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runHomeSearchTiming() }
         }
+        // CI: a library of 1570 notes (`runLargeTiming`), from the start on.
+        if let mode = UserDefaults.standard.string(forKey: "FlowNoteLargeTiming") { runLargeTiming(mode) }
         // CI: frame drops of the share screens (`-FlowNoteShareTiming small|large`, see `runShareTiming`).
         // CI: frame drops of the fade between the home screen and a note (`runFadeTiming`).
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeTiming") {

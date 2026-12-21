@@ -19,7 +19,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         // (Not in tests and CI runs: they read when they mean to.)
         let ciRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") }
+            || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") && !$0.hasPrefix("-FlowNoteLarge")
+                && !$0.hasPrefix("-FlowNoteRunToken") && !$0.hasPrefix("-FlowNoteHomeLayout") }
         if !ciRun {
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
                 HandwritingReader.shared.markEveryNoteOnce()
