@@ -64,6 +64,9 @@ final class NoteLinkUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["コピーして移動"].exists)
         XCTAssertFalse(app.staticTexts["コピー元と同期する"].exists)
         shot("l2-picker")
+        // Notes are in Documents (the screen starts at the top: Documents, よく使う項目).
+        let documents = app.descendants(matching: .any)["place.row.Documents"]
+        if documents.waitForExistence(timeout: 5) { documents.tap() }
         let row = app.descendants(matching: .any)["place.row.リンク先ノート"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
