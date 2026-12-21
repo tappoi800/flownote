@@ -190,6 +190,53 @@ final class GoodnotesPastedTests: XCTestCase {
         XCTAssertNil(GoodnotesUpgrade.runIfNeeded(folder), "not converted again")
     }
 
+    /// The same page imported as pictures (before) and as FlowNote's own (after): it looks the
+    /// same. The two pictures and their difference are saved when `FLOWNOTE_SCREEN_DIR` is set.
+    func testConvertedElementsLookAsBefore() throws {
+        let line = GoodnotesTestFile.Line(points: [CGPoint(x: 60, y: 900), CGPoint(x: 700, y: 900)], width: 4)
+        let page = GoodnotesTestFile.Page(pdf: nil, size: a4, lines: [line], image: 0, textBox: "文字ボックス Text 123")
+        func picture(_ converts: Bool) throws -> Raster {
+            GoodnotesImport.convertsElements = converts
+            defer { GoodnotesImport.convertsElements = true }
+            let (note, _) = try build(GoodnotesTestFile.make(pdfs: [], images: [teal()], pages: [page]))
+            let pdf = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, pages: [0], width: .original))?.page(at: 0)?.pageRef)
+            return raster(pdf, region: CGRect(x: 0, y: 0, width: 595.28, height: 600), scale: 2)
+        }
+        let before = try picture(false), after = try picture(true)
+        XCTAssertEqual(before.width, after.width)
+        var differ = 0, inked = 0
+        var diff = [UInt8](repeating: 255, count: before.pixels.count)
+        for y in 0..<before.height {
+            for x in 0..<before.width {
+                let i = (y * before.width + x) * 4
+                let d = (0..<3).map { abs(Int(before.pixels[i + $0]) - Int(after.pixels[i + $0])) }.max() ?? 0
+                if before.gray(x, y) < 250 || after.gray(x, y) < 250 { inked += 1 }
+                if d > 64 { differ += 1; diff[i] = 230; diff[i + 1] = 0; diff[i + 2] = 0 }
+                else if before.gray(x, y) < 250 { diff[i] = 180; diff[i + 1] = 180; diff[i + 2] = 180 }
+            }
+        }
+        print("GOODNOTES BEFORE/AFTER: \(differ) of \(inked) drawn pixels differ by more than a quarter")
+        if let dir = ProcessInfo.processInfo.environment["FLOWNOTE_SCREEN_DIR"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            for (name, pixels) in [("goodnotes-1-before", before.pixels), ("goodnotes-2-after", after.pixels), ("goodnotes-3-diff", diff)] {
+                if let png = Self.png(pixels, before.width, before.height) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+                }
+            }
+        }
+        XCTAssertLessThan(Double(differ), Double(inked) * 0.03, "the page looks as before")
+    }
+
+    private static func png(_ rgba: [UInt8], _ width: Int, _ height: Int) -> Data? {
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return UIImage(cgImage: image).pngData()
+    }
+
     /// Goodnotes' reading of the handwriting comes in for the search, with where each word is.
     func testGoodnotesHandwritingIsSearched() throws {
         let word = CGRect(x: 200, y: 300, width: 110, height: 40)

@@ -821,8 +821,9 @@ jobs:
           TEST_RUNNER_FLOWNOTE_SCREEN_DIR="$PWD/shots/textbox" xcodebuild test-without-building -project FlowNote.xcodeproj \
             -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
             -only-testing:FlowNoteTests/TextBoxScreenTests -only-testing:FlowNoteTests/TextViewContainerProbeTests \
+            -only-testing:FlowNoteTests/GoodnotesPastedTests/testConvertedElementsLookAsBefore \
             -resultBundlePath build/textbox.xcresult > /tmp/textbox.log 2>&1 || { grep -E "error:|failed" /tmp/textbox.log | cut -c1-400; echo "::error::text box screen tests failed"; exit 1; }
-          grep -E "TEXTBOX SCREEN [0-9]+-[a-z-]+: |TEXTBOX LINES .*(caret|bounds)|TEXTVIEW PROBE|PASTE MENU pressed|Executed" /tmp/textbox.log | cut -c1-300
+          grep -E "GOODNOTES BEFORE/AFTER|TEXTBOX SCREEN [0-9]+-[a-z-]+: |TEXTBOX LINES .*(caret|bounds)|TEXTVIEW PROBE|PASTE MENU pressed|Executed" /tmp/textbox.log | cut -c1-300
           ls shots/textbox | wc -l
 
       - name: "Text selection: a finger selects text as in Safari, links open (shots/textselect)"
