@@ -238,6 +238,9 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = ShareColors.background
+        // Choosing a note (a link): the notes as they are now (one made since the list was last
+        // read is there too).
+        if use.notesOnly { NoteLibrary.shared.refreshList { [weak self] _ in self?.reload() } }
         view.accessibilityIdentifier = "place"
         backButton.accessibilityIdentifier = use.closes ? "place.close" : "place.back"
         backButton.addAction(UIAction { [weak self] _ in

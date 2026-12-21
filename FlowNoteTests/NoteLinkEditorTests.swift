@@ -58,6 +58,10 @@ final class NoteLinkEditorTests: XCTestCase {
         let targetNote = try library.open(target)
         let link = NoteLink(note: targetNote.id, page: targetNote.toc.pages[1].id)
         library.close(targetNote)
+        // The library's list read again (the note is looked for there).
+        let listed = expectation(description: "list")
+        library.refreshList { _ in listed.fulfill() }
+        wait(for: [listed], timeout: 10)
 
         let url = try library.create(title: "リンク元", pdf: TextBoxImageTests.blankPDF())
         let note = try library.open(url)
