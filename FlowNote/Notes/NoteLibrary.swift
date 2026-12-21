@@ -288,18 +288,20 @@ final class NoteLibrary {
         listWaiters.removeAll()
         let open = openTOCs(), root = self.root
         Self.listQueue.async {
-            let (entries, folders, shortcuts) = Self.scanAll(root: root, open: open, thumbnails: true)
+            let (entries, folders, shortcuts) = WorkMeter.measure("refreshList: every note and cover read") { Self.scanAll(root: root, open: open, thumbnails: true) }
             DispatchQueue.main.async {
+                WorkMeter.measure("refreshList: put in on the main thread") {
                 self.listing = false
                 self.entries = entries
                 self.folders = folders
                 self.shortcuts = shortcuts
-                self.watchFolders(folders)
-                self.drawMissingCovers(entries, open: open)
+                WorkMeter.measure("  watchFolders") { self.watchFolders(folders) }
+                WorkMeter.measure("  drawMissingCovers: looking") { self.drawMissingCovers(entries, open: open) }
                 served.forEach { $0(entries) }
                 if self.listAgain {
                     self.listAgain = false
                     self.refreshList()
+                }
                 }
             }
         }

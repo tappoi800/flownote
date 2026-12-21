@@ -125,6 +125,15 @@ enum WorkMeter {
         return try body()
     }
 
+    static func add(_ name: String, _ seconds: Double) {
+        lock.lock()
+        var row = rows[name] ?? (0, 0, 0, 0, 0)
+        let ms = seconds * 1000
+        row = (row.count + 1, row.total + ms, max(row.longest, ms), row.main + ms, max(row.longestMain, ms))
+        rows[name] = row
+        lock.unlock()
+    }
+
     /// name -> [times, total, longest, on the main thread, longest there] since the last call.
     static func take() -> [String: [Double]] {
         lock.lock()

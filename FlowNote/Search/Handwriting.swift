@@ -70,7 +70,9 @@ final class HandwritingIndex {
         if let data = try? JSONEncoder().encode(file) { try? NoteFileStore.atomicWrite(data, to: url(note)) }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.changed, object: nil, userInfo: ["note": note])
-            if LibraryText.shared.following { LibraryText.shared.update(NoteLibrary.shared.list()) }
+            WorkMeter.measure("HandwritingIndex.set: list() of every note") {
+                if LibraryText.shared.following { LibraryText.shared.update(NoteLibrary.shared.list()) }
+            }
         }
     }
 
@@ -203,7 +205,7 @@ final class HandwritingReader {
     private var marksWritten = 0
     /// Called with the lock held: the marks as they are now, written in order off this thread.
     private func saveMarks() {
-        let saved = Dictionary(uniqueKeysWithValues: marks.filter { !$0.value.isEmpty }.map { ($0.key.uuidString, $0.value.keys.map(\.uuidString)) })
+        let saved = WorkMeter.measure("saveMarks: every mark as text, lock held") { Dictionary(uniqueKeysWithValues: marks.filter { !$0.value.isEmpty }.map { ($0.key.uuidString, $0.value.keys.map(\.uuidString)) }) }
         marksWritten += 1
         let number = marksWritten, url = pendingURL
         io.async {
@@ -221,7 +223,8 @@ final class HandwritingReader {
     func marksWrittenForTesting() { io.sync {} }
 
     /// A page changed: marked to be read (nothing read now).
-    func mark(note: UUID, pages: [UUID]) {
+    func mark(note: UUID, pages: [UUID]) { WorkMeter.measure("mark (waiting for the lock too)") { mark0(note: note, pages: pages) } }
+    private func mark0(note: UUID, pages: [UUID]) {
         guard !pages.isEmpty else { return }
         lock.lock()
         loadMarks()
@@ -321,6 +324,9 @@ final class HandwritingReader {
 
     /// Reads every marked page, one at a time; stops for the pen (and tries again after it).
     private func start(_ reason: String, ignoringPen: Bool = false, done: (() -> Void)? = nil) {
+        WorkMeter.measure("HandwritingReader.start: finding the notes") { start0(reason, ignoringPen: ignoringPen, done: done) }
+    }
+    private func start0(_ reason: String, ignoringPen: Bool = false, done: (() -> Void)? = nil) {
         lock.lock()
         loadMarks()
         if running {
@@ -418,7 +424,7 @@ final class HandwritingReader {
             old.ink = page.ink
             return old
         }
-        let lines = HandwritingRecognizer.read(strokes, page: CGSize(width: page.width, height: page.height), unitWidth: toc.unitWidth)
+        let lines = WorkMeter.measure("Vision, one page") { HandwritingRecognizer.read(strokes, page: CGSize(width: page.width, height: page.height), unitWidth: toc.unitWidth) }
         return HandwritingIndex.Page(ink: page.ink, strokes: hash, source: "ink", located: true, lines: lines)
     }
 

@@ -142,7 +142,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     /// Shows what the library holds here (filtered and sorted): the folder's own folders and
     /// notes; on the favourites page, the starred ones wherever they are.
-    func showLibrary() {
+    func showLibrary() { WorkMeter.measure("showLibrary, one list") { showLibrary0() } }
+    private func showLibrary0() {
         let shared = NoteLibrary.shared
         var shown: [HomeItem]
         if let folder {
@@ -228,6 +229,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let item = items[indexPath.item]
+        let began = CACurrentMediaTime()
+        defer { WorkMeter.add("a cell of the list", CACurrentMediaTime() - began) }
         if options.layout == .list {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: HomeListCell.id, for: indexPath) as! HomeListCell
             cell.configure(model(item, gridNarrow: false))

@@ -211,9 +211,9 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             reloadHeld = true
             return
         }
-        allLists.forEach { $0.showLibrary() }
+        WorkMeter.measure("reload: showLibrary of every list") { allLists.forEach { $0.showLibrary() } }
         NoteLibrary.shared.refreshList { [weak self] _ in
-            self?.allLists.forEach { $0.showLibrary() }
+            WorkMeter.measure("reload: showLibrary of every list") { self?.allLists.forEach { $0.showLibrary() } }
         }
     }
 
