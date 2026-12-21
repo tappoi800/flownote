@@ -170,6 +170,9 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         var accessoryHeight: () -> CGFloat = { 0 }
         /// Run when × closes the screen.
         var onClose: (() -> Void)? = nil
+        /// Only notes are chosen (the link screen): folders open and close, not greyed; notes are
+        /// always listed.
+        var notesOnly = false
     }
 
     private let zip: Bool
@@ -326,7 +329,9 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     }
 
     private func tree() -> [PlaceRow] {
-        PlaceTree.rows(folders: folders, notes: notes,
+        var options = self.options
+        if use.notesOnly { options.show = .all }
+        return PlaceTree.rows(folders: folders, notes: notes,
                        favoriteFolders: HomeFavorites.shared.folders, favoriteNotes: HomeFavorites.shared.ids,
                        expanded: expanded, options: options, zip: zip).map { row in
             guard row.selectable, !use.allows(row.kind) else { return row }
@@ -353,6 +358,7 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
     }
 
     private func configure(_ cell: PlaceCell, _ row: PlaceRow, last: Bool, animated: Bool) {
+        cell.notesOnlyRows = use.notesOnly
         cell.show(row, icon: icon(for: row), chosen: destination(of: row) == chosen, last: last, animated: animated)
         let key = row.key
         cell.onChevron = { [weak self] in
@@ -511,6 +517,8 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
 /// A row of 「場所を選択」: the icon (a folder, or the note's picture in 22 × 22), the name, the
 /// chevron for what opens, the line under it from the name to the card's edge.
 final class PlaceCell: UITableViewCell {
+    /// The link screen's rows: folders only open (not greyed).
+    var notesOnlyRows = false
     static let id = "place"
     private let icon = UIImageView()
     private let name = UILabel()
@@ -548,8 +556,13 @@ final class PlaceCell: UITableViewCell {
         depth = row.depth
         icon.image = image
         name.text = row.title
-        name.textColor = row.selectable || row.kind == .favorites ? .label : .tertiaryLabel
-        icon.alpha = row.selectable || row.kind == .favorites ? 1 : 0.4
+        let opens: Bool
+        switch row.kind {
+        case .note: opens = false
+        default: opens = notesOnlyRows
+        }
+        name.textColor = row.selectable || row.kind == .favorites || opens ? .label : .tertiaryLabel
+        icon.alpha = row.selectable || row.kind == .favorites || opens ? 1 : 0.4
         chevron.isHidden = !row.expandable
         chevronImage.image = HomeIcon.image("share-chevron-right")
         chevronImage.bounds = CGRect(origin: .zero, size: chevronImage.image?.size ?? .zero)

@@ -135,7 +135,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     private func markLinks() {
         guard textView.markedTextRange == nil else { return }
         let storage = textView.textStorage
-        let links = TextLinks.find(in: storage.string)
+        let links = TextLinks.all(in: storage)
         var marked: [NSRange] = []
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             if value != nil { marked.append(range) }
@@ -148,8 +148,33 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
             storage.endEditing()
             textView.selectedRange = keep
         }
-        // What is typed next is never a link of itself (the finder decides).
-        if textView.typingAttributes[.link] != nil { textView.typingAttributes.removeValue(forKey: .link) }
+        plainTyping()
+    }
+
+    /// What is typed next is never a link of itself (web addresses: the finder decides; a link
+    /// to a note is only what was put in with the link button).
+    private func plainTyping() {
+        if textView.typingAttributes[.link] != nil || textView.typingAttributes[.flowNoteLink] != nil {
+            textView.typingAttributes.removeValue(forKey: .link)
+            textView.typingAttributes.removeValue(forKey: .flowNoteLink)
+        }
+    }
+
+    /// Puts `title` at the caret (or in place of the characters selected) as a link to `link`;
+    /// what is typed after it is plain text again.
+    func insertLink(_ title: String, to link: NoteLink) {
+        let storage = textView.textStorage
+        let range = textView.selectedRange
+        var attributes = textView.typingAttributes
+        attributes.removeValue(forKey: .link)
+        attributes[.flowNoteLink] = link.url
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: title, attributes: attributes))
+        storage.endEditing()
+        textView.selectedRange = NSRange(location: range.location + (title as NSString).length, length: 0)
+        markLinks()
+        changed()
+        onChange?()
     }
 
     /// The ranges marked as links now (tests).
@@ -334,6 +359,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        plainTyping()
         changed()
         onChange?()
     }

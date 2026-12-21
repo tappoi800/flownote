@@ -418,6 +418,7 @@ enum ThemeIcons {
         add("lasso-transform", "投げ縄の帯：変形", "selection.pin.in.out", 18)
         add("lasso-cut", "投げ縄の帯：カット", "scissors", 18)
         add("lasso-element", "投げ縄の帯：エレメントを作成", "seal", 18)
+        add("text-link", "テキストボックスの帯：リンク", "link", 17)
         add("add-template", "ページを追加：テンプレートから", "doc.text", 16)
         add("add-paste", "ページを追加：ページをペースト", "doc.on.clipboard", 16)
         add("add-image", "ページを追加：イメージ", "photo", 16)

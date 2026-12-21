@@ -32,9 +32,25 @@ enum TextLinks {
     /// A link's look: the usual blue, underlined (whatever the box's colour).
     static let color = UIColor.link.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
 
+    /// The links to notes in `text` (their ranges and where they go).
+    static func notes(in text: NSAttributedString) -> [(range: NSRange, url: URL)] {
+        var out: [(range: NSRange, url: URL)] = []
+        text.enumerateAttribute(.flowNoteLink, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let url = value as? URL { out.append((range, url)) }
+        }
+        return out
+    }
+
+    /// Every link in `text`: to notes, and web addresses (not inside a link to a note).
+    static func all(in text: NSAttributedString) -> [(range: NSRange, url: URL)] {
+        let notes = notes(in: text)
+        let web = find(in: text.string).filter { w in !notes.contains { NSIntersectionRange($0.range, w.range).length > 0 } }
+        return (notes + web).sorted { $0.range.location < $1.range.location }
+    }
+
     /// The links in `storage` given their look (drawing).
     static func style(_ storage: NSTextStorage) {
-        let links = find(in: storage.string)
+        let links = all(in: storage)
         guard !links.isEmpty else { return }
         storage.beginEditing()
         for link in links {
@@ -154,10 +170,10 @@ final class BoxText: SelectableText {
         return i
     }
 
-    /// The web link at `p` (own space), if any.
+    /// The link at `p` (own space), if any: a web address or a note (`NoteLink.url`).
     func link(at p: CGPoint, slop: CGFloat) -> URL? {
         guard let i = characterIndex(at: p, slop: slop) else { return nil }
-        return TextLinks.find(in: string as String).first { NSLocationInRange(i, $0.range) }?.url
+        return TextLinks.all(in: storage).first { NSLocationInRange(i, $0.range) }?.url
     }
 }
 

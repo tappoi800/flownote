@@ -168,6 +168,9 @@ struct TextRun: Codable, Hashable {
     var align: Int?
     /// Colour: r, g, b in 0...1 (as the pens').
     var c: [Float]
+    /// A link to a note (and a page of it): the run's text is the link (nil: none; boxes written
+    /// before links have none).
+    var l: NoteLink?
 
     var bold: Bool { b ?? false }
     var italic: Bool { i ?? false }
@@ -177,12 +180,38 @@ struct TextRun: Codable, Hashable {
 
     /// The look of a new text box (the text sub bar's settings).
     static var defaultStyle: TextRun {
-        TextRun(t: "", font: nil, size: defaultSize, b: nil, i: nil, align: nil, c: [0, 0, 0])
+        TextRun(t: "", font: nil, size: defaultSize, b: nil, i: nil, align: nil, c: [0, 0, 0], l: nil)
     }
 
     func sameLook(as other: TextRun) -> Bool {
         font == other.font && size == other.size && bold == other.bold && italic == other.italic
-            && (align ?? 0) == (other.align ?? 0) && c == other.c
+            && (align ?? 0) == (other.align ?? 0) && c == other.c && l == other.l
+    }
+}
+
+/// Where a link in a text box goes: a note, by its id (kept when it is renamed or moved), and a
+/// page of it, by the page's id (kept when pages are reordered); nil page: the note's first.
+struct NoteLink: Codable, Hashable {
+    var note: UUID
+    var page: UUID?
+
+    static let scheme = "flownote-note"
+
+    /// As a URL (the text's attribute, and what a tap on it gives).
+    var url: URL {
+        URL(string: "\(Self.scheme)://\(note.uuidString)" + (page.map { "/\($0.uuidString)" } ?? ""))!
+    }
+
+    init(note: UUID, page: UUID?) {
+        self.note = note
+        self.page = page
+    }
+
+    init?(url: URL) {
+        guard url.scheme == Self.scheme, let host = url.host, let note = UUID(uuidString: host) else { return nil }
+        self.note = note
+        let rest = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        page = rest.isEmpty ? nil : UUID(uuidString: rest)
     }
 }
 
@@ -240,8 +269,10 @@ enum PageText {
     static func attributes(_ run: TextRun, scale: CGFloat = 1) -> [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment(run.align)
-        return [.font: font(run, scale: scale), .foregroundColor: color(run.c), .paragraphStyle: style,
-                .flowNoteAlign: run.align ?? 0, .flowNoteFamily: run.font ?? ""]
+        var out: [NSAttributedString.Key: Any] = [.font: font(run, scale: scale), .foregroundColor: color(run.c), .paragraphStyle: style,
+                                                  .flowNoteAlign: run.align ?? 0, .flowNoteFamily: run.font ?? ""]
+        if let link = run.l { out[.flowNoteLink] = link.url }
+        return out
     }
 
     /// Attributed text back to runs (`base`: the look of an empty box's caret).
@@ -272,6 +303,7 @@ enum PageText {
     static func run(_ string: String, _ attributes: [NSAttributedString.Key: Any], scale: CGFloat, base: TextRun) -> TextRun {
         var r = base
         r.t = string
+        r.l = (attributes[.flowNoteLink] as? URL).flatMap(NoteLink.init(url:))
         if let font = attributes[.font] as? UIFont {
             r.size = Float(font.pointSize / max(scale, 0.0001))
             let traits = font.fontDescriptor.symbolicTraits
@@ -373,6 +405,8 @@ extension NSAttributedString.Key {
     /// differ from the one chosen).
     static let flowNoteAlign = NSAttributedString.Key("FlowNoteAlign")
     static let flowNoteFamily = NSAttributedString.Key("FlowNoteFamily")
+    /// A link to a note (`NoteLink.url`): kept in the box's text (`TextRun.l`).
+    static let flowNoteLink = NSAttributedString.Key("FlowNoteLink")
 }
 
 /// Draws a page's text boxes and pictures (pictures first), in a context in page points with y

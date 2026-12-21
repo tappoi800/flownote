@@ -120,6 +120,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         root?.saveSession()
         NoteLibrary.shared.saveAll()
+        // A window put away (or the app to the background): the marked handwriting is read in
+        // the time iOS gives; what is left, later (charging, or the next launch).
+        if UIApplication.shared.applicationState == .background {
+            HandwritingReader.shared.readInBackground()
+            HandwritingReader.scheduleProcessing()
+        } else {
+            HandwritingReader.shared.readSoon("a window was put away")
+        }
     }
 
     func sceneWillResignActive(_ scene: UIScene) {

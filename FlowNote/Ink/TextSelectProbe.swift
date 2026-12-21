@@ -189,7 +189,14 @@ final class TextSelectProbe {
                 meter.start()
             } else {
                 let kind = editor.textSelection.source is BoxText ? "box" : "pdf"
-                print("LOUPE METER \(kind): \(meter.stop())")
+                let line = "LOUPE METER \(kind): \(meter.stop())"
+                print(line)
+                // The app's own output is not in the CI log: the line is kept in a file there.
+                if let dir = ProcessInfo.processInfo.environment["FLOWNOTE_SCREEN_DIR"] {
+                    let url = URL(fileURLWithPath: dir).appendingPathComponent("loupe-meter.txt")
+                    let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                    try? Data((old + line + "\n").utf8).write(to: url)
+                }
             }
         }
         loupeShowing = showing

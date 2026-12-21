@@ -32,7 +32,7 @@ final class PassthroughView: UIView {
 /// `UIEditMenuInteraction`). Positions are recomputed every frame from canvas units with the same
 /// transform the Metal renderer uses. Only the bar and the menu take touches.
 final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
-    enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, element, delete, paste }
+    enum Action { case color(SIMD3<Float>), transform, cut, copy, duplicate, element, link, delete, paste }
 
     let view = PassthroughView()
     var onAction: ((Action) -> Void)?
@@ -92,6 +92,7 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
             case .cut: self.onAction?(.cut)
             case .duplicate: self.onAction?(.duplicate)
             case .element: self.onAction?(.element)
+            case .link: self.onAction?(.link)
             case .delete: self.onAction?(.delete)
             }
         }
@@ -102,13 +103,13 @@ final class SelectionOverlay: NSObject, UIEditMenuInteractionDelegate {
 
     /// The bar's buttons for a selection: all of them, or (transforming) all but "transform".
     static func barItems(for mode: InkSelection.Mode) -> [LassoBarView.Item] {
-        mode == .block ? LassoBarView.Item.allCases.filter { $0 != .transform } : LassoBarView.Item.allCases
+        mode == .block ? LassoBarView.Item.lasso.filter { $0 != .transform } : LassoBarView.Item.lasso
     }
 
     /// A text box alone: its colour, copy, cut, duplicate, delete; pictures: no colour.
     static func barItems(for selection: InkSelection) -> [LassoBarView.Item] {
         if selection.isPicturesOnly { return [.copy, .cut, .duplicate, .delete] }
-        if selection.isTextBox { return [.color, .copy, .cut, .duplicate, .delete] }
+        if selection.isTextBox { return [.color, .copy, .cut, .duplicate, .link, .delete] }
         return barItems(for: selection.mode)
     }
 

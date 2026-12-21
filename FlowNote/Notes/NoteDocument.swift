@@ -573,7 +573,12 @@ final class NoteDocument: NSObject {
         revisions[id, default: 0] += 1
         dirty.insert(id)
         touch()
+        // Its handwriting is read again later (only marked now).
+        if !policy.readOnly { HandwritingReader.shared.mark(note: self.id, pages: [id]) }
     }
+
+    /// Pages changed and not saved yet (their handwriting is read once they are).
+    var hasUnsavedChanges: Bool { !dirty.isEmpty }
 
     private func touch() {
         toc.modified = Date()

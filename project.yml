@@ -4,6 +4,8 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
+  # The app's own words are Japanese: iOS's parts (menus, pickers) speak it too.
+  developmentLanguage: ja
 settings:
   base:
     MARKETING_VERSION: "0.1.0"

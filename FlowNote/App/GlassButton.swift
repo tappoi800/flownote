@@ -6,13 +6,14 @@ import UIKit
 /// pressed).
 final class GlassButton: UIButton {
     enum Kind {
-        case close, back, done
+        case close, back, done, openTab
 
         var symbol: String {
             switch self {
             case .close: return "xmark"
             case .back: return "chevron.left"
             case .done: return "checkmark"
+            case .openTab: return "plus.rectangle.on.rectangle"
             }
         }
 
@@ -21,6 +22,7 @@ final class GlassButton: UIButton {
             case .close: return "閉じる"
             case .back: return "戻る"
             case .done: return "完了"
+            case .openTab: return "タブで開く"
             }
         }
     }
@@ -77,7 +79,7 @@ final class GlassButton: UIButton {
                 config.baseBackgroundColor = fill
             }
             config.baseForegroundColor = .white
-        case .close, .back:
+        case .close, .back, .openTab:
             if !glass { config.baseBackgroundColor = Self.plainFill }
             config.baseForegroundColor = .black
         }

@@ -72,7 +72,10 @@ enum LassoColor: Equatable {
 /// the same without "transform".
 final class LassoBarView: UIView {
     enum Item: String, CaseIterable {
-        case color, transform, copy, cut, duplicate, element, delete
+        case color, transform, copy, cut, duplicate, element, link, delete
+
+        /// The lasso's buttons (a link is only a text box's).
+        static let lasso: [Item] = allCases.filter { $0 != .link }
 
         var icon: String? {
             switch self {
@@ -82,6 +85,7 @@ final class LassoBarView: UIView {
             case .cut: return "lasso-cut"
             case .duplicate: return "page-duplicate"
             case .element: return "lasso-element"
+            case .link: return "text-link"
             case .delete: return "page-trash"
             }
         }
@@ -94,6 +98,7 @@ final class LassoBarView: UIView {
             case .cut: return "カット"
             case .duplicate: return "複製"
             case .element: return "エレメントを作成"
+            case .link: return "リンク"
             case .delete: return "削除"
             }
         }
@@ -101,7 +106,7 @@ final class LassoBarView: UIView {
 
     /// A button pressed (the view it is, for a bubble to point at).
     var onItem: ((Item, UIView) -> Void)?
-    private(set) var items: [Item] = Item.allCases
+    private(set) var items: [Item] = Item.lasso
     private(set) var color: LassoColor = .single(SIMD3(0, 0, 0))
     let colorDot = ColorDotView()
     private let card = UIView()
@@ -140,7 +145,7 @@ final class LassoBarView: UIView {
         }
         buttons[.color] = colorDot
         setIcons()
-        setItems(Item.allCases)
+        setItems(Item.lasso)
         NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changed, object: nil)
     }
 

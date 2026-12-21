@@ -692,6 +692,22 @@ final class NoteLibrary {
         changed()
     }
 
+    /// Whether the note `id` is in "Recently Deleted" (alone, or in a folder deleted with it).
+    func isInTrash(_ id: UUID) -> Bool {
+        let fm = FileManager.default
+        func notes(in folder: URL) -> [URL] {
+            guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+            return items.flatMap { $0.pathExtension == NoteFormat.fileExtension ? [$0] : ($0.hasDirectoryPath ? notes(in: $0) : []) }
+        }
+        for note in notes(in: trash) {
+            guard let data = try? Data(contentsOf: note.appendingPathComponent(NoteFormat.tocFile)),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let text = json["id"] as? String, UUID(uuidString: text) == id else { continue }
+            return true
+        }
+        return false
+    }
+
     /// What is in "Recently Deleted": each note or folder in a folder of its own with
     /// `info.json` ({"deleted": seconds since 1970, "parent": where it was, "kind": "folder"}).
     /// Notes deleted before folders were kept have no "parent" (they go back to the top).

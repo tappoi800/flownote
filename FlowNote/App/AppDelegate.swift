@@ -1,3 +1,4 @@
+import BackgroundTasks
 import UIKit
 
 @main
@@ -11,6 +12,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         PageClipboard.shared.removeIfExpired()
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             PageClipboard.shared.removeIfExpired()
+        }
+        // Handwriting: read while charging unused; marks left from before read soon after launch.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: HandwritingReader.processingTask, using: .main) { task in
+            HandwritingReader.shared.run(task)
+        }
+        // (Not in tests and CI runs: they read when they mean to.)
+        let ciRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") }
+        if !ciRun {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                HandwritingReader.shared.markEveryNoteOnce()
+                HandwritingReader.shared.readSoon("the app opened")
+            }
         }
         return true
     }
