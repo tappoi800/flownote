@@ -880,7 +880,7 @@ jobs:
             -resultBundlePath build/link.xcresult > /tmp/link.log 2>&1 || ok=0
           grep -E "LINK PROBE|LINK TEST|HANDWRITING|GOODNOTES|error:|Executed|Test Case .*failed" /tmp/link.log | cut -c1-700
           ls "$D"
-          [ $ok = 1 ] || { echo "::error::link tests failed"; exit 1; }
+          [ $ok = 1 ] || { tail -40 /tmp/link.log | cut -c1-300; echo "::error::link tests failed"; exit 1; }
 
       - name: Check the stroke shows on screen
         if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
