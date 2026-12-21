@@ -880,7 +880,29 @@ jobs:
             -resultBundlePath build/link.xcresult > /tmp/link.log 2>&1 || ok=0
           grep -E "LINK PROBE|LINK TEST|HANDWRITING|GOODNOTES|error:|Executed|Test Case .*failed" /tmp/link.log | cut -c1-700
           ls "$D"
-          [ $ok = 1 ] || { tail -40 /tmp/link.log | cut -c1-300; echo "::error::link tests failed"; exit 1; }
+          if [ $ok != 1 ]; then
+            grep -E "Test Case .*(started|failed)|Restarting after" /tmp/link.log | tail -8 | cut -c1-300
+            # The crash, as macOS kept it (the simulator's apps report there).
+            R=$(ls -t ~/Library/Logs/DiagnosticReports/FlowNote*.ips ~/Library/Logs/DiagnosticReports/xctest*.ips 2>/dev/null | head -1)
+            if [ -n "$R" ]; then
+              echo "CRASH REPORT $R"
+              python3 - "$R" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read()
+          head, body = text.split("\n", 1)
+          r = json.loads(body)
+          ex = r.get("exception", {}); print("CRASH", ex.get("type"), ex.get("signal"), r.get("termination", {}).get("indicator"))
+          for k in ("asi",):
+              if k in r: print("CRASH info", json.dumps(r[k])[:600])
+          images = r.get("usedImages", [])
+          t = r["threads"][r.get("faultingThread", 0)]
+          for f in t.get("frames", [])[:30]:
+              name = images[f["imageIndex"]].get("name", "?") if f.get("imageIndex", -1) < len(images) else "?"
+              print("CRASH frame", name, f.get("symbol", "?"), f.get("symbolLocation", ""))
+          PY
+            fi
+            echo "::error::link tests failed"; exit 1
+          fi
 
       - name: Check the stroke shows on screen
         if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
