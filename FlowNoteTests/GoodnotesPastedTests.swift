@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import PDFKit
 import UIKit
 import XCTest
@@ -143,7 +144,10 @@ final class GoodnotesPastedTests: XCTestCase {
         let box = try XCTUnwrap(note.ink(0).compactMap(\.e).first)
         let k = 1000 / CGFloat(note.toc.unitWidth)
         XCTAssertEqual(CGFloat(box.x), 300 / perPoint * k, accuracy: 0.01)
-        XCTAssertEqual(CGFloat(box.y), 500 / perPoint * k, accuracy: 0.01)
+        // Raised by as much as TextKit puts the first line lower than the picture did.
+        let lower = GoodnotesElements.firstBaseline(box) - CTFontGetAscent(GoodnotesImport.Overlay.font(nil, size: CGFloat(box.text?.first?.size ?? 0)))
+        XCTAssertGreaterThanOrEqual(lower, 0)
+        XCTAssertEqual(CGFloat(box.y), (500 / perPoint - lower) * k, accuracy: 0.01)
         XCTAssertEqual(CGFloat(box.inset?[0] ?? 0), 10 / perPoint * k, accuracy: 0.01)
         let run = try XCTUnwrap(box.text?.first)
         XCTAssertEqual(run.font, "Helvetica Neue")
@@ -203,6 +207,9 @@ final class GoodnotesPastedTests: XCTestCase {
             return raster(pdf, region: CGRect(x: 0, y: 0, width: 595.28, height: 600), scale: 2)
         }
         let before = try picture(false), after = try picture(true)
+        let made = try XCTUnwrap(GoodnotesElements.textBox(frame: CGRect(x: 0, y: 0, width: 200, height: 40), text: "文字ボックス Text 123",
+                                                         font: nil, fontSize: 12, textColor: nil, fill: nil, inset: 0, inkPerPoint: 1))
+        print("GOODNOTES BASELINE: FlowNote \(GoodnotesElements.firstBaseline(made.element)) Core Text ascent \(CTFontGetAscent(GoodnotesImport.Overlay.font(nil, size: 12))) moved up \(-made.element.y)")
         XCTAssertEqual(before.width, after.width)
         var differ = 0, inked = 0
         var diff = [UInt8](repeating: 255, count: before.pixels.count)

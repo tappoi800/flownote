@@ -116,7 +116,8 @@ final class TextSelectProbe {
                 }
             })
             // Where a tap lands (in the corner, under the home bar, it did not).
-            b.frame = CGRect(x: 20 + CGFloat(40 * k), y: editor.view.bounds.height - 120, width: 30, height: 30)
+            // (x 140 is the zoom button's.)
+            b.frame = CGRect(x: 20 + CGFloat(40 * (k < 3 ? k : k + 1)), y: editor.view.bounds.height - 120, width: 30, height: 30)
             b.accessibilityIdentifier = name
             b.alpha = 0.05
             editor.view.addSubview(b)

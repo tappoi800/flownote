@@ -23,9 +23,24 @@ enum GoodnotesElements {
         if let c = textColor, c.count == 4, c[3] > 0 { color = Array(c.prefix(3)) }
         let run = TextRun(t: text, font: family, size: Float(size), b: nil, i: nil, align: nil, c: color, l: nil)
         let i = Float(inset * k)
-        let element = PageElement(x: Float(frame.minX * k), y: Float(frame.minY * k), w: Float((frame.width + size / 2) * k),
+        var element = PageElement(x: Float(frame.minX * k), y: Float(frame.minY * k), w: Float((frame.width + size / 2) * k),
                                   h: nil, r: nil, image: nil, text: [run], wrap: nil, inset: [i, i, i, i])
+        // The first line where the picture had it: the picture (Core Text) puts its baseline at
+        // the font's ascent; FlowNote's boxes (TextKit) at the tallest font on the line, which
+        // is lower when characters come from another font (Japanese: Hiragino's taller ascent).
+        let lower = firstBaseline(element) - CTFontGetAscent(GoodnotesImport.Overlay.font(family, size: size))
+        element.y -= Float(lower * k)
         return (element, substitute)
+    }
+
+    /// The first line's baseline below the text's top in a FlowNote box (points).
+    static func firstBaseline(_ e: PageElement) -> CGFloat {
+        let (manager, _, storage) = PageText.layout(e, width: PageText.layoutWidth(e))
+        return withExtendedLifetime(storage) {
+            guard storage.length > 0 else { return 0 }
+            let line = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            return line.minY + manager.location(forGlyphAt: 0).y
+        }
     }
 
     /// A picture, at `frame` (points); its file in the note is `NoteImages.file(for: data)`.

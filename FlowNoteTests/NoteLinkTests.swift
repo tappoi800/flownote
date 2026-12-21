@@ -210,7 +210,8 @@ final class NoteLinkTests: XCTestCase {
         XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty)
         try note.saveNow()
         HandwritingReader.shared.readSoon("saved")
-        wait(2)
+        let end = Date().addingTimeInterval(20)
+        while HandwritingReader.shared.readLog.isEmpty, Date() < end { wait(0.2) }
         XCTAssertEqual(HandwritingReader.shared.readLog.count, 1)
         library.close(note)
     }

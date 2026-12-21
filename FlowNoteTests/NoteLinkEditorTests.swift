@@ -85,6 +85,8 @@ final class NoteLinkEditorTests: XCTestCase {
         let onLink = lastCharacter(try box(editor))
         editor.tapForTesting(at: onLink, pencil: true)
         XCTAssertTrue(opened.isEmpty, "a pen tap does not open the link")
+        // Fingers are not heard for 0.5 s after the pen (the palm).
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         editor.tapForTesting(at: onLink, pencil: false)
         XCTAssertEqual(opened, [link], "a finger tap opens it")
         // Another tool: the same.
