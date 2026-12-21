@@ -198,7 +198,8 @@ final class LinkViewerViewController: UIViewController, SizedPanel {
     /// Gone (however it was closed).
     var onClosed: (() -> Void)?
 
-    /// `window`: the window's size (the panel is a little smaller).
+    /// `window`: the window's size inside its safe area (the panel is a little smaller, so the
+    /// note behind shows all round it and a tap there closes it).
     init(note: NoteDocument, page: Int, window: CGSize) {
         self.note = note
         self.page = page

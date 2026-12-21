@@ -296,7 +296,8 @@ final class RootViewController: UIViewController {
             guard case .success(let note) = result else { return }
             guard let self, self.presentedViewController == nil else { return NoteLibrary.shared.close(note) }
             let page = link.page.flatMap { id in note.toc.pages.firstIndex { $0.id == id } } ?? 0
-            let viewer = LinkViewerViewController(note: note, page: page, window: self.view.bounds.size)
+            let viewer = LinkViewerViewController(note: note, page: page,
+                                                  window: self.view.bounds.inset(by: self.view.safeAreaInsets).size)
             viewer.onClosed = { NoteLibrary.shared.close(note) }
             viewer.onOpenInTab = { [weak self, weak viewer] note, shown in
                 guard let self else { return }

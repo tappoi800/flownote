@@ -175,7 +175,8 @@ final class TextSelectProbe {
             parts.append("boxText=\(box.string.replacingOccurrences(of: ";", with: ","))")
         }
         // The link viewer, and the note the window shows.
-        let root = editor.view.window?.rootViewController
+        // The window's (the probe's label is on it: still there when another tab shows).
+        let root = (label.window ?? editor.view.window)?.rootViewController
         if let viewer = root?.presentedViewController as? LinkViewerViewController {
             parts.append("viewer=\(viewer.note.title)@\(viewer.reader.currentPageIndex)")
         } else {
