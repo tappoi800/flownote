@@ -49,20 +49,27 @@ final class GoodnotesPastedTests: XCTestCase {
                                           textBox: "文字ボックス", linesOnTop: [over], onSticky: [onSticky])
         let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], images: [teal], pages: [.init(pdf: nil, size: a4), page]))
 
-        // The report: what was pasted on which page.
-        XCTAssertEqual(report.pasted.map(\.page), [2, 2, 2])
-        XCTAssertEqual(report.pasted.map(\.kind), ["画像", "付箋", "文字ボックス"])
+        // The report: the image and the text box came in as FlowNote's own; the sticky note was pasted.
+        XCTAssertEqual(report.pasted.map(\.page), [2])
+        XCTAssertEqual(report.pasted.map(\.kind), ["付箋"])
+        XCTAssertEqual(report.converted?.map(\.kind), ["画像", "文字ボックス"])
         XCTAssertEqual(report.strokesInPictures, 2, "the line under the sticky note, the one written on it")
         XCTAssertTrue(report.skipped.isEmpty)
-        XCTAssertEqual(ImportResultsViewController.pastedRows(report.pasted), ["2ページ：絵として貼った要素 画像1・付箋1・文字ボックス1"])
+        XCTAssertEqual(ImportResultsViewController.pastedRows(report.pasted), ["2ページ：絵として貼った要素 付箋1"])
 
         // The picture is the page's overlay, kept when the note is opened (not an unused attachment).
         XCTAssertNil(note.toc.pages[0].overlay)
         let overlay = try XCTUnwrap(note.toc.pages[1].overlay)
         XCTAssertTrue(note.toc.attachments.contains { $0.id == overlay.attachment })
         XCTAssertNotNil(note.overlayPage(1))
-        // The line under the sticky note is in the picture; the one over it is ink.
-        XCTAssertEqual(note.ink(1).count, 1)
+        // The line under the sticky note is in the picture; the one over it is ink; the image and
+        // the text box are elements (editable), in their order.
+        XCTAssertEqual(note.ink(1).filter { $0.e == nil }.count, 1)
+        let placed = note.ink(1).compactMap(\.e)
+        XCTAssertEqual(placed.map(\.isImage), [true, false])
+        XCTAssertEqual(placed[1].string, "文字ボックス")
+        XCTAssertEqual(note.toc.pages[1].elements, 2)
+        XCTAssertEqual(note.toc.pages[1].images?.count, 1)
 
         // Exported: everything where it was (page 2, points; 1 point = 1.8333 Goodnotes units).
         let pdf = try XCTUnwrap(PDFDocument(data: NoteExport.pdf(note, pages: [1], width: .original))?.page(at: 0)?.pageRef)
@@ -92,6 +99,7 @@ final class GoodnotesPastedTests: XCTestCase {
         let elements = try JSONDecoder().decode([GoodnotesImport.KeptElement].self,
                                                 from: Data(contentsOf: note.url.appendingPathComponent(GoodnotesImport.elementsFile)))
         XCTAssertEqual(elements.map(\.kind), ["image", "sticky", "textBox"])
+        XCTAssertEqual(elements.map { $0.converted ?? false }, [true, false, true])
         XCTAssertEqual(elements.map(\.page), [2, 2, 2])
         XCTAssertEqual(elements[1].text, "付箋の文字")
         XCTAssertEqual(elements[1].strokes?.count, 1, "the line written on it is kept with it")
@@ -113,6 +121,96 @@ final class GoodnotesPastedTests: XCTestCase {
         XCTAssertNotNil(again.overlayPage(1))
         XCTAssertTrue(FileManager.default.fileExists(atPath: note.url.appendingPathComponent(
             try XCTUnwrap(again.toc.attachments.first { $0.id == overlay.attachment }).file).path))
+    }
+
+    // MARK: Made editable
+
+    private func teal() -> Data {
+        UIGraphicsImageRenderer(size: CGSize(width: 200, height: 160), format: {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return format
+        }()).pngData { context in
+            UIColor(red: 0, green: 0.5, blue: 0.5, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 160))
+        }
+    }
+
+    /// The text box as FlowNote's own: where it was, its size, font, colour, margins.
+    func testTextBoxKeepsItsLook() throws {
+        let page = GoodnotesTestFile.Page(pdf: nil, size: a4, textBox: "文字ボックス")
+        let (note, _) = try build(GoodnotesTestFile.make(pdfs: [], pages: [page]))
+        let box = try XCTUnwrap(note.ink(0).compactMap(\.e).first)
+        let k = 1000 / CGFloat(note.toc.unitWidth)
+        XCTAssertEqual(CGFloat(box.x), 300 / perPoint * k, accuracy: 0.01)
+        XCTAssertEqual(CGFloat(box.y), 500 / perPoint * k, accuracy: 0.01)
+        XCTAssertEqual(CGFloat(box.inset?[0] ?? 0), 10 / perPoint * k, accuracy: 0.01)
+        let run = try XCTUnwrap(box.text?.first)
+        XCTAssertEqual(run.font, "Helvetica Neue")
+        XCTAssertEqual(run.c[0], 0.12, accuracy: 0.001)
+        XCTAssertNil(box.r)
+    }
+
+    /// A note imported before: opened, its text box and image become elements once; the picture
+    /// is drawn without them; reverted, the picture comes back and the elements go.
+    func testNotesFromBeforeAreConvertedOnceAndCanBeReverted() throws {
+        GoodnotesImport.convertsElements = false
+        defer { GoodnotesImport.convertsElements = true }
+        let page = GoodnotesTestFile.Page(pdf: nil, size: a4, image: 0, sticky: "付箋の文字", textBox: "文字ボックス")
+        let folder = root.appendingPathComponent("old.flownote")
+        _ = try GoodnotesImport.build(GoodnotesTestFile.make(pdfs: [], images: [teal()], pages: [page]), name: "前", into: folder)
+        GoodnotesImport.convertsElements = true
+        let oldOverlay = try XCTUnwrap(NoteFileStore.readTOC(at: folder).pages[0].overlay?.attachment)
+        XCTAssertTrue(try NoteFileStore.readTOC(at: folder).pages[0].elements == nil)
+
+        _ = try NoteDocument.saveQueue.sync { try NoteDocument.prepare(folder) }
+        let marker = try XCTUnwrap(GoodnotesUpgrade.marker(folder))
+        XCTAssertEqual(marker.state, "done")
+        XCTAssertEqual(marker.kept, 1, "the sticky note stays a picture")
+        let note = try NoteDocument(url: folder)
+        XCTAssertEqual(note.ink(0).compactMap(\.e).map(\.isImage), [true, false])
+        XCTAssertEqual(note.toc.pages[0].overlay?.attachment, marker.newOverlay)
+        XCTAssertNotEqual(marker.newOverlay, oldOverlay)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(GoodnotesImport.elementsFile).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("imported/goodnotes/before/overlay.pdf").path))
+        // The picture without them: the image's place is paper there now (the element draws it).
+        let picture = try XCTUnwrap(note.overlayPage(0))
+        let raster = raster(picture, region: CGRect(x: 0, y: 0, width: 595.28, height: 400), scale: 3)
+        XCTAssertGreaterThan(raster.rgb(100 / perPoint, 90 / perPoint).first ?? 0, 250, "the image cut out of the picture")
+        XCTAssertEqual(raster.dark(in: CGRect(x: 300 + 10, y: 500 + 10, width: 120, height: 30), perPoint: perPoint), 0,
+                       "the text box's text is not in the picture")
+        // Once: opened again, nothing changes.
+        XCTAssertNil(GoodnotesUpgrade.runIfNeeded(folder))
+
+        try GoodnotesUpgrade.revert(folder)
+        let back = try NoteDocument(url: folder)
+        XCTAssertTrue(back.ink(0).compactMap(\.e).isEmpty)
+        XCTAssertEqual(back.toc.pages[0].overlay?.attachment, oldOverlay)
+        XCTAssertEqual(GoodnotesUpgrade.marker(folder)?.state, "reverted")
+        XCTAssertNil(GoodnotesUpgrade.runIfNeeded(folder), "not converted again")
+    }
+
+    /// Goodnotes' reading of the handwriting comes in for the search, with where each word is.
+    func testGoodnotesHandwritingIsSearched() throws {
+        let word = CGRect(x: 200, y: 300, width: 110, height: 40)
+        let pages = [GoodnotesTestFile.Page(pdf: nil, size: a4,
+                                            lines: [GoodnotesTestFile.Line(points: [CGPoint(x: 200, y: 320), CGPoint(x: 300, y: 320)], width: 3)],
+                                            words: [("微分", word), ("方程式", word.offsetBy(dx: 120, dy: 0))]),
+                     GoodnotesTestFile.Page(pdf: nil, size: a4,
+                                            lines: [GoodnotesTestFile.Line(points: [CGPoint(x: 10, y: 20), CGPoint(x: 90, y: 20)], width: 3)])]
+        let (note, report) = try build(GoodnotesTestFile.make(pdfs: [], pages: pages))
+        XCTAssertEqual(report.handwritingPages, 1)
+        XCTAssertEqual(report.handwritingWords, 2)
+        let hits = NoteSearch.search("方程", toc: note.toc)
+        XCTAssertEqual(hits.map(\.pageIndex), [0])
+        XCTAssertEqual(hits.first?.source, "goodnotes")
+        let rect = try XCTUnwrap(hits.first?.rects.first)
+        XCTAssertEqual(rect.minX, 320 / perPoint, accuracy: 0.5)
+        XCTAssertEqual(rect.minY, 300 / perPoint, accuracy: 0.5)
+        XCTAssertEqual(NoteSearch.search("微分方程式", toc: note.toc).count, 1, "across words")
+        // Not read again (the same ink file); the page without Goodnotes' reading is marked.
+        XCTAssertEqual(HandwritingIndex.shared.page(note.id, note.toc.pages[0].id)?.ink, note.toc.pages[0].ink)
+        XCTAssertEqual(HandwritingReader.shared.marked[note.id], [note.toc.pages[1].id])
     }
 
     // MARK: Lines whose width changes

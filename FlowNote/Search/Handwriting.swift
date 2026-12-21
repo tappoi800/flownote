@@ -161,6 +161,8 @@ final class HandwritingReader {
     static var quiet: TimeInterval = 3
 
     private let queue = DispatchQueue(label: "flownote.handwriting", qos: .utility)
+    /// Writes the marks (never on the main thread: a stroke only changes memory there).
+    private let io = DispatchQueue(label: "flownote.handwriting-marks", qos: .utility)
     private let lock = NSLock()
     /// note id -> page id -> mark number (a page marked again while it is read stays marked).
     private var marks: [UUID: [UUID: Int]] = [:]
@@ -198,24 +200,38 @@ final class HandwritingReader {
         }
     }
 
-    /// Called with the lock held.
+    private var marksWritten = 0
+    /// Called with the lock held: the marks as they are now, written in order off this thread.
     private func saveMarks() {
         let saved = Dictionary(uniqueKeysWithValues: marks.filter { !$0.value.isEmpty }.map { ($0.key.uuidString, $0.value.keys.map(\.uuidString)) })
-        guard let data = try? JSONEncoder().encode(saved) else { return }
-        try? FileManager.default.createDirectory(at: HandwritingIndex.shared.folder, withIntermediateDirectories: true)
-        try? NoteFileStore.atomicWrite(data, to: pendingURL)
+        marksWritten += 1
+        let number = marksWritten, url = pendingURL
+        io.async {
+            // Only the newest (several marks in a row: one write).
+            self.lock.lock()
+            let newest = number == self.marksWritten
+            self.lock.unlock()
+            guard newest, let data = try? JSONEncoder().encode(saved) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? NoteFileStore.atomicWrite(data, to: url)
+        }
     }
+
+    /// Tests: waits until the marks are on disk.
+    func marksWrittenForTesting() { io.sync {} }
 
     /// A page changed: marked to be read (nothing read now).
     func mark(note: UUID, pages: [UUID]) {
         guard !pages.isEmpty else { return }
         lock.lock()
         loadMarks()
+        let known = marks[note].map { Set($0.keys) } ?? []
         for page in pages {
             counter += 1
             marks[note, default: [:]][page] = counter
         }
-        saveMarks()
+        // A page marked again (each stroke on it): the file has it already.
+        if !Set(pages).isSubset(of: known) { saveMarks() }
         lock.unlock()
     }
 
@@ -362,6 +378,7 @@ final class HandwritingReader {
                     self.lock.lock()
                     self.log.append((place.note, pageID, self.why))
                     self.lock.unlock()
+                    print("HANDWRITING READ page \(pageID.uuidString.prefix(8)) (\(reason)): \(read[pageID]?.lines.count ?? -1) lines")
                 }
                 HandwritingIndex.shared.set(read, note: place.note)
                 self.lock.lock()

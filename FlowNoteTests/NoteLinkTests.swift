@@ -172,6 +172,7 @@ final class NoteLinkTests: XCTestCase {
         HandwritingReader.shared.penWentDown()
         note.apply([1: [stroke]], origin: nil)
         XCTAssertEqual(HandwritingReader.shared.marked[note.id], [note.toc.pages[1].id])
+        HandwritingReader.shared.marksWrittenForTesting()
         let saved = try Data(contentsOf: HandwritingIndex.shared.folder.appendingPathComponent("pending.json"))
         XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains(note.toc.pages[1].id.uuidString))
         try note.saveNow()
@@ -182,7 +183,7 @@ final class NoteLinkTests: XCTestCase {
         wait(0.5)
         XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty, "read within the quiet time")
         wait(2.5)
-        XCTAssertEqual(HandwritingReader.shared.readLog.map(\.page), [note.toc.pages[1].id])
+        XCTAssertEqual(HandwritingReader.shared.readLog.map { $0.page }, [note.toc.pages[1].id])
         XCTAssertTrue(HandwritingReader.shared.marked.isEmpty)
         // Read again with nothing changed: nothing to do (the same ink file).
         HandwritingReader.shared.mark(note: note.id, pages: [note.toc.pages[1].id])

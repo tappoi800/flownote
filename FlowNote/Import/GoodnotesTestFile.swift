@@ -29,12 +29,15 @@ enum GoodnotesTestFile {
         /// Lines written on the sticky note, as Goodnotes keeps them: before the sticky note's
         /// record, in page units of when the sticky note was at (100, 300), with offset (-100, -300).
         var onSticky: [Line] = []
+        /// Goodnotes' reading of the handwriting (`search/<id>`): words and where they are
+        /// (Goodnotes units), each with two other readings after the best one.
+        var words: [(text: String, frame: CGRect)] = []
     }
 
     static func make(pdfs: [Data], images: [Data] = [], pages: [Page], title: String = "テスト") -> Data {
         let doc = id()
         var files: [(path: String, data: Data)] = [("schema.pb", Proto().varint(1, 35).data), ("document.info.pb", Data())]
-        var attachmentsIndex = Data(), events = Data(), notesIndex = Data()
+        var attachmentsIndex = Data(), events = Data(), notesIndex = Data(), searchIndex = Data()
         let pdfIDs = pdfs.map { _ in id() }, imageIDs = images.map { _ in id() }
         for (i, pdf) in pdfs.enumerated() { files.append(("attachments/\(pdfIDs[i])", pdf)) }
         for (i, image) in images.enumerated() { files.append(("attachments/\(imageIDs[i])", image)) }
@@ -122,11 +125,30 @@ enum GoodnotesTestFile {
                 notes.append(Proto().message(7, stroke(element, line)).record)
             }
             files.append(("notes/\(notesID)", notes))
+            if !page.words.isEmpty {
+                // Named by the page's notes id; the page's own id inside (`5`).
+                var search = Proto().string(5, pageID)
+                for word in page.words {
+                    let box = Proto().message(1, Proto().float(1, Float(word.frame.minX)).float(2, Float(word.frame.minY)))
+                        .message(2, Proto().float(1, Float(word.frame.width)).float(2, Float(word.frame.height)))
+                    search = search.message(6, Proto().message(1, box).string(3, word.text).string(3, word.text + "?")
+                        .string(3, "?").string(11, "ja_JP"))
+                }
+                files.append(("search/\(notesID)", search.varint(13, 5).data))
+                searchIndex.append(Proto().string(1, notesID).string(2, "search/\(notesID)").record)
+            }
+        }
+        // A PDF's text, as Goodnotes keeps it (a stream of records, not a page's handwriting).
+        if let first = pdfIDs.first {
+            let text = Proto().string(1, "PDF text").varint(2, 1).record
+            files.append(("search/\(first)", text))
+            searchIndex.append(Proto().string(1, first).string(2, "search/\(first)").record)
         }
         for i in Array(stride(from: 1, to: pages.count, by: 2)) + Array(stride(from: 0, to: pages.count, by: 2)) {
             events.append(pageRecords[i])
         }
-        files += [("index.events.pb", events), ("index.notes.pb", notesIndex), ("index.attachments.pb", attachmentsIndex)]
+        files += [("index.events.pb", events), ("index.notes.pb", notesIndex), ("index.attachments.pb", attachmentsIndex),
+                  ("index.search.pb", searchIndex)]
         return Zip.write(files)
     }
 

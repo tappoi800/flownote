@@ -443,6 +443,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                     self.present(UINavigationController(rootViewController: results), animated: true)
                 }
             },
+            revertGoodnotes(entry),
             UIAction(title: "書き出し（.flownotez）", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
                 NoteLibrary.shared.exportArchive(entry.url) { [weak self] result in
                     guard let self else { return }
@@ -458,6 +459,25 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 self?.trash([.note(entry)], from: self, done: {})
             },
         ])
+    }
+
+    /// Goodnotes' text boxes and images, made editable, put back as the pictures they were
+    /// (`GoodnotesUpgrade.revert`); only for a note converted when it was opened, and closed.
+    private func revertGoodnotes(_ entry: NoteLibrary.Entry) -> UIMenuElement {
+        guard GoodnotesUpgrade.marker(entry.url)?.state == "done" else { return UIMenu(options: .displayInline, children: []) }
+        return UIAction(title: "Goodnotesの文字ボックス・画像を絵に戻す", image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in
+            guard let self else { return }
+            guard NoteLibrary.shared.openDocument(at: entry.url) == nil else {
+                return self.alert("ノートを閉じてください", "開いているタブを閉じてから戻してください。")
+            }
+            NoteDocument.saveQueue.async {
+                let result = Result { try GoodnotesUpgrade.revert(entry.url) }
+                DispatchQueue.main.async { [weak self] in
+                    if case .failure(let error) = result { self?.alert("戻せませんでした", error.localizedDescription) }
+                    else { self?.alert("戻しました", "文字ボックスと画像を、取り込んだときの絵に戻しました。") }
+                }
+            }
+        }
     }
 
     private func rename(_ entry: NoteLibrary.Entry) {

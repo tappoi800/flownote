@@ -766,7 +766,7 @@ jobs:
           python3 - <<'PY'
           import json
           r = json.load(open("shots/goodnotes-timing.json"))
-          print(f"GOODNOTES: {r.get('pages')} pages, {r.get('strokes')} lines, {r.get('pasted')} pasted in {r['importSeconds']:.1f}s | while writing: "
+          print(f"GOODNOTES: {r.get('pages')} pages, {r.get('strokes')} lines, {r.get('pasted')} pasted ({r.get('converted')} as FlowNote's own) in {r['importSeconds']:.1f}s | while writing: "
                 f"main dropped {r['afterDropped']} longest {r['afterLongestMs']:.0f}ms ({r['writtenFrames']} frames written) {r.get('error', '')}")
           if r.get("pages") != 120:
               raise SystemExit("::error::Goodnotes: not every page came in")

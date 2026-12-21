@@ -14,7 +14,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             PageClipboard.shared.removeIfExpired()
         }
         // Handwriting: read while charging unused; marks left from before read soon after launch.
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: HandwritingReader.processingTask, using: .main) { task in
+        _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: HandwritingReader.processingTask, using: .main) { task in
             HandwritingReader.shared.run(task)
         }
         // (Not in tests and CI runs: they read when they mean to.)
