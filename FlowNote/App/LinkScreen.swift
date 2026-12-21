@@ -236,6 +236,8 @@ final class LinkViewerViewController: UIViewController, SizedPanel {
         }, for: .touchUpInside)
         view.addSubview(closeButton)
         view.addSubview(tabButton)
+        // The first page and the scroll bar start below the buttons (a little gap under them).
+        reader.topCovered = Self.buttonsBottom + 8
         reader.whenReady { [weak self] in
             guard let self else { return }
             self.reader.showPage(self.page)
@@ -245,10 +247,17 @@ final class LinkViewerViewController: UIViewController, SizedPanel {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         reader.view.frame = view.bounds
-        let side = PagePanelStyle.headerSide, mid: CGFloat = 38
+        let side = PagePanelStyle.headerSide, mid = Self.buttonsMid
         closeButton.frame = CGRect(x: side - 22, y: mid - 22, width: 44, height: 44)
         tabButton.frame = CGRect(x: view.bounds.width - side - 22, y: mid - 22, width: 44, height: 44)
     }
+
+    /// Tests: the × button in window points.
+    var closeButtonFrameInWindow: CGRect { closeButton.convert(closeButton.bounds, to: nil) }
+
+    /// The buttons' middle and bottom (from the panel's top).
+    static let buttonsMid: CGFloat = 38
+    static var buttonsBottom: CGFloat { buttonsMid + 22 }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)

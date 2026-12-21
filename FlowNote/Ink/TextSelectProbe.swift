@@ -179,6 +179,12 @@ final class TextSelectProbe {
         let root = (label.window ?? editor.view.window)?.rootViewController
         if let viewer = root?.presentedViewController as? LinkViewerViewController {
             parts.append("viewer=\(viewer.note.title)@\(viewer.reader.currentPageIndex)")
+            // The viewer's buttons (bottom), scroll bar (top of its run), first page (top): window points.
+            let buttons = max(viewer.tabButton.convert(viewer.tabButton.bounds, to: nil).maxY,
+                              viewer.closeButtonFrameInWindow.maxY)
+            parts.append("vButtons=\(Int(buttons.rounded(.up)));vBar=\(Int(viewer.reader.scrollBarTopForTesting))")
+            parts.append("vPage=\(Int(viewer.reader.firstPageTopForTesting));vOffset=\(Int(viewer.reader.scrollOffsetForTesting))")
+            parts.append("vZoom=\(String(format: "%.2f", viewer.reader.zoomScaleForTesting))")
         } else {
             parts.append("viewer=")
         }

@@ -102,6 +102,46 @@ final class NoteLinkUITests: XCTestCase {
         values = probe(app, "viewer")
         XCTAssertEqual(values["viewer"], "リンク先ノート@1", "at the linked page")
         shot("l5-viewer")
+
+        // The scroll bar and the first page start below the buttons: at the top, part way down,
+        // zoomed in, and turned to landscape. Shots just after a swipe (the scroll bar shows then).
+        let viewerView = app.descendants(matching: .any)["linkViewer"]
+        func checkBelowButtons(_ name: String, atTop: Bool) {
+            let v = probe(app, name)
+            let buttons = Int(v["vButtons"] ?? "") ?? .max, bar = Int(v["vBar"] ?? "") ?? .min
+            print("LINK VIEWER \(name): buttons end \(buttons), scroll bar from \(bar), first page top \(v["vPage"] ?? "?"), offset \(v["vOffset"] ?? "?"), zoom \(v["vZoom"] ?? "?")")
+            XCTAssertGreaterThanOrEqual(bar, buttons, "\(name): the scroll bar runs below the buttons")
+            if atTop {
+                let page = Int(v["vPage"] ?? "") ?? .min
+                XCTAssertGreaterThanOrEqual(page, buttons, "\(name): the first page starts below the buttons")
+            }
+        }
+        func toTop(_ name: String) {
+            for _ in 0..<4 { viewerView.swipeDown(velocity: .fast) }
+            viewerView.swipeDown(velocity: .slow)
+            shot(name)
+            sleep(1)
+            checkBelowButtons(name, atTop: true)
+        }
+        toTop("v1-top")
+        viewerView.swipeUp(velocity: .slow)
+        shot("v2-middle")
+        sleep(1)
+        checkBelowButtons("v2-middle", atTop: false)
+        XCTAssertGreaterThan(Int(probe(app, "middle")["vOffset"] ?? "") ?? .min, -60, "scrolled: the pages pass under the buttons")
+        viewerView.pinch(withScale: 1.8, velocity: 1)
+        sleep(1)
+        toTop("v3-zoomed-top")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        toTop("v4-landscape-top")
+        viewerView.swipeUp(velocity: .slow)
+        shot("v5-landscape-middle")
+        sleep(1)
+        checkBelowButtons("v5-landscape-middle", atTop: false)
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        checkBelowButtons("v6-portrait-again", atTop: false)
         app.buttons["linkViewerClose"].tap()
         sleep(1)
         XCTAssertFalse(app.descendants(matching: .any)["linkViewer"].exists, "× closes it")
