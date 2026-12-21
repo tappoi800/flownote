@@ -167,7 +167,15 @@ final class GoodnotesPastedTests: XCTestCase {
         let oldOverlay = try XCTUnwrap(NoteFileStore.readTOC(at: folder).pages[0].overlay?.attachment)
         XCTAssertTrue(try NoteFileStore.readTOC(at: folder).pages[0].elements == nil)
 
-        _ = try NoteDocument.saveQueue.sync { try NoteDocument.prepare(folder) }
+        // As the app opens a note: in the background (never on the main thread).
+        let prepared = expectation(description: "prepared")
+        var failure: Error?
+        NoteDocument.saveQueue.async {
+            do { _ = try NoteDocument.prepare(folder) } catch { failure = error }
+            prepared.fulfill()
+        }
+        wait(for: [prepared], timeout: 30)
+        if let failure { throw failure }
         let marker = try XCTUnwrap(GoodnotesUpgrade.marker(folder))
         XCTAssertEqual(marker.state, "done")
         XCTAssertEqual(marker.kept, 1, "the sticky note stays a picture")
