@@ -873,7 +873,7 @@ jobs:
           D="$PWD/shots/link"
           mkdir -p "$D"
           ok=1
-          TEST_RUNNER_FLOWNOTE_LINK_DIR="$D" xcodebuild test-without-building -project FlowNote.xcodeproj \
+          TEST_RUNNER_FLOWNOTE_LINK_DIR="$D" TEST_RUNNER_FLOWNOTE_SCREEN_DIR="$D" xcodebuild test-without-building -project FlowNote.xcodeproj \
             -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
             -only-testing:FlowNoteUITests/NoteLinkUITests -only-testing:FlowNoteTests/NoteLinkTests \
             -only-testing:FlowNoteTests/NoteLinkEditorTests -only-testing:FlowNoteTests/GoodnotesPastedTests \

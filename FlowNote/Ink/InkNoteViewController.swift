@@ -4941,6 +4941,8 @@ extension InkNoteViewController {
 
     /// CI: links are only noted, not opened (`-FlowNoteTextSelectProbe YES`, or tests).
     static var notesLinksOnly = UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe")
+    /// Tests: the library a linked note is looked for in.
+    static var linkLibraryForTesting: NoteLibrary?
 
     /// Opens a web link in Safari (the system's browser).
     private func openLink(_ url: URL) {
@@ -4949,8 +4951,9 @@ extension InkNoteViewController {
         textSelectionProbeChanged()
         if let link = NoteLink(url: url) {
             // A note: shown over this one if it is there.
-            if NoteLibrary.shared.url(of: link.note) == nil {
-                showNotice(NoteLibrary.shared.isInTrash(link.note) ? "リンク先のノートはゴミ箱にあります" : "リンク先のノートが見つかりません")
+            let library = Self.linkLibraryForTesting ?? NoteLibrary.shared
+            if library.url(of: link.note) == nil {
+                showNotice(library.isInTrash(link.note) ? "リンク先のノートはゴミ箱にあります" : "リンク先のノートが見つかりません")
                 return
             }
             onNoteLink?(link)

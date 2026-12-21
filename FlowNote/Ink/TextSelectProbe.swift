@@ -95,19 +95,23 @@ final class TextSelectProbe {
                 case "probeCaretOn": TextSelectionView.emptyIsCaret = true
                 case "probeCaretOff": TextSelectionView.emptyIsCaret = false
                 case "probeHoldBox":
-                    // The box held (as a tap with the text tool), then back to the pen.
-                    guard let editor, let e = editor.elementsForTesting.last(where: \.isText) else { return }
-                    editor.setToolForTesting(.text)
-                    editor.tapForTesting(at: e.center, pencil: true)
-                    print("LINK PROBE hold at \(e.center): held \(editor.heldElementForTesting != nil) writing \(editor.isWritingTextForTesting)")
-                    self?.update(editor)
+                    // The box held (as a tap with the text tool). After the finger's tap on this
+                    // button is over (the page sees it too: it would put the box down again).
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard let editor, let e = editor.elementsForTesting.last(where: \.isText) else { return }
+                        editor.setToolForTesting(.text)
+                        editor.tapForTesting(at: e.center, pencil: true)
+                        self?.update(editor)
+                    }
                 case "probePenTapLink":
                     // A pen tap on the note link (iOS's tests cannot use a pencil).
-                    guard let editor, let box = editor.lastBoxTextForTesting,
-                          let r = box.lineRects(box.string.range(of: Self.linkTarget)).first else { return }
-                    editor.setToolForTesting(.pen)
-                    editor.tapForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(box.toCanvas), pencil: true)
-                    self?.update(editor)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard let editor, let box = editor.lastBoxTextForTesting,
+                              let r = box.lineRects(box.string.range(of: Self.linkTarget)).first else { return }
+                        editor.setToolForTesting(.pen)
+                        editor.tapForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(box.toCanvas), pencil: true)
+                        self?.update(editor)
+                    }
                 default: editor?.textSelection.reset()
                 }
             })

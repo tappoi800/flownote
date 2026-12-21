@@ -133,7 +133,9 @@ final class NoteLinkTests: XCTestCase {
         XCTAssertFalse(lines.isEmpty, "Vision read nothing")
         // On the page where the letters are (ink units are points here: unit width 595).
         if let rect = lines.first?.rect {
-            XCTAssertTrue(rect.intersects(CGRect(x: 100, y: 300, width: 420, height: 100)), "\(rect)")
+            // Ink units: 1000 = the page's width (595 points here).
+            let k: CGFloat = 595.0 / 1000
+            XCTAssertTrue(rect.intersects(CGRect(x: 100 * k, y: 300 * k, width: 420 * k, height: 100 * k)), "\(rect)")
         }
     }
 
@@ -182,13 +184,17 @@ final class NoteLinkTests: XCTestCase {
         HandwritingReader.shared.penWentUp()
         wait(0.5)
         XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty, "read within the quiet time")
-        wait(2.5)
+        // Read from then (Vision's first use can take seconds on CI).
+        let end = Date().addingTimeInterval(20)
+        while HandwritingReader.shared.readLog.isEmpty, Date() < end { wait(0.2) }
         XCTAssertEqual(HandwritingReader.shared.readLog.map { $0.page }, [note.toc.pages[1].id])
         XCTAssertTrue(HandwritingReader.shared.marked.isEmpty)
         // Read again with nothing changed: nothing to do (the same ink file).
         HandwritingReader.shared.mark(note: note.id, pages: [note.toc.pages[1].id])
         HandwritingReader.shared.readSoon("again")
-        wait(1.5)
+        let again = Date().addingTimeInterval(10)
+        while !HandwritingReader.shared.marked.isEmpty, Date() < again { wait(0.2) }
+        wait(0.3)
         XCTAssertEqual(HandwritingIndex.shared.page(note.id, note.toc.pages[1].id)?.ink, note.toc.pages[1].ink)
         library.close(note)
     }

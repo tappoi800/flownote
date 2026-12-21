@@ -347,8 +347,9 @@ final class HandwritingReader {
         // Where the notes are, and which have changes not saved yet (read after they are saved).
         let library = self.library
         var places: [(note: UUID, url: URL, pages: [UUID: Int])] = []
+        var unsaved = false
         for job in jobs {
-            if let open = library.openDocument(job.note), open.hasUnsavedChanges { continue }
+            if let open = library.openDocument(job.note), open.hasUnsavedChanges { unsaved = true; continue }
             guard let url = library.url(of: job.note) else { continue }  // in the trash, or not here yet
             places.append((job.note, url, job.pages))
         }
@@ -397,6 +398,8 @@ final class HandwritingReader {
             DispatchQueue.main.async {
                 done?()
                 if heldBack, !ignoringPen { self.readSoon(reason, after: (self.writing ?? 0) + 0.05) }
+                // A note not saved yet: tried again once its autosave has had time.
+                else if unsaved, !ignoringPen { self.readSoon(reason, after: 3) }
             }
         }
     }

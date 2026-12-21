@@ -12,11 +12,13 @@ final class NoteLinkEditorTests: XCTestCase {
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("NoteLinkEditorTests-\(UUID().uuidString)")
         library = NoteLibrary(root: root)
+        InkNoteViewController.linkLibraryForTesting = library
     }
 
     override func tearDownWithError() throws {
         NoteDocument.saveQueue.sync {}
         try? FileManager.default.removeItem(at: root)
+        InkNoteViewController.linkLibraryForTesting = nil
     }
 
     private func openEditor(_ note: NoteDocument) -> (InkNoteViewController, UIWindow) {
@@ -92,6 +94,7 @@ final class NoteLinkEditorTests: XCTestCase {
         editor.setToolForTesting(.pen)
 
         // Saved and read back: the link is kept by ids.
+        editor.syncForTesting()
         note.closeHistory()
         try note.saveNow()
         let again = try NoteFileStore.readInk(at: url, file: try XCTUnwrap(note.toc.pages[0].ink))
