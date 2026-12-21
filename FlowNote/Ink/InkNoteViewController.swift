@@ -718,6 +718,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onInsertScrollStart: ((Bool) -> Void)?
 
     private let scrollView = UIScrollView()
+    /// What covers the top of the pages (the link viewer's buttons; 0 in the editor): the first
+    /// page starts below it and the scroll bar runs below it; scrolled, the pages pass under it.
+    /// Fixed in points: the same at every zoom, size and orientation.
+    var topCovered: CGFloat = 0 {
+        didSet {
+            guard topCovered != oldValue, isViewLoaded else { return }
+            centerContent()
+            if scrollView.contentOffset.y < -topCovered { scrollView.contentOffset.y = -topCovered }
+        }
+    }
     private let contentView = UIView()
     private lazy var renderer: NoteRenderer = {
         guard let renderer = NoteRenderer() else { fatalError("Metal is not available") }
@@ -4942,11 +4952,8 @@ extension InkNoteViewController {
         return text.link(at: CGPoint(x: c.x - frame.minX, y: c.y - frame.minY))
     }
 
-    /// What covers the top of the pages (the link viewer's buttons; 0 in the editor): the first
-    /// page starts below it and the scroll bar runs below it; scrolled, the pages pass under it.
-    /// Fixed in points: the same at every zoom, size and orientation.
     /// Tests: where the scroll bar may run from, and the first page's top (window points), the
-    /// scroll position; and the scroll bar shown for a moment (as when scrolled).
+    /// scroll position.
     var scrollBarTopForTesting: CGFloat {
         let top = scrollView.contentOffset.y + scrollView.safeAreaInsets.top + scrollView.verticalScrollIndicatorInsets.top
         return scrollView.convert(CGPoint(x: 0, y: top), to: nil).y
@@ -4956,14 +4963,6 @@ extension InkNoteViewController {
         return contentView.convert(CGPoint(x: 0, y: first.frame.minY), to: nil).y
     }
     var scrollOffsetForTesting: CGFloat { scrollView.contentOffset.y }
-
-    var topCovered: CGFloat = 0 {
-        didSet {
-            guard topCovered != oldValue, isViewLoaded else { return }
-            centerContent()
-            if scrollView.contentOffset.y < -topCovered { scrollView.contentOffset.y = -topCovered }
-        }
-    }
 
     /// CI: links are only noted, not opened (`-FlowNoteTextSelectProbe YES`, or tests).
     static var notesLinksOnly = UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe")
