@@ -840,7 +840,7 @@ jobs:
                 # The app itself (UIKitApplication:com.tappoi800.flownote[...]), not the test runner.
                 pid=$(xcrun simctl spawn "$UDID" launchctl list | awk '/UIKitApplication:com\.tappoi800\.flownote\[/ {print $1; exit}')
                 echo "profiling $name (pid $pid)"
-                xcrun xctrace record --template 'Time Profiler' --device "$UDID" --attach "$pid" --time-limit 8s \
+                xcrun xctrace record --template 'Time Profiler' --device "$UDID" --attach "$pid" --time-limit 12s \
                   --output "$D/$name.trace" --no-prompt > "$D/$name.log" 2>&1 &
               done
               sleep 0.15

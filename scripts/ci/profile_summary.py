@@ -62,7 +62,8 @@ def main() -> None:
         seen = set()
         for f in frames:
             binary = real(f.find("binary"))
-            if binary is None or binary.get("name") != "FlowNote":
+            # The app (a debug build for the simulator: FlowNote.debug.dylib).
+            if binary is None or not binary.get("name", "").startswith("FlowNote"):
                 continue
             n = f.get("name", "?")[:110]
             if n not in seen:

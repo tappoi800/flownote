@@ -98,7 +98,7 @@ final class TextSelectUITests: XCTestCase {
             let v = probe(app, "\(name) selected")
             guard let e = point(v, "selEnd") else { return XCTFail("\(name): nothing selected") }
             try? Data().write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-\(name)"))
-            sleep(4)  // the profiler attaching
+            sleep(7)  // the profiler attaching (the box's came too late after 4 s)
             // Slowly, so the magnifier shows for about four seconds.
             at(CGPoint(x: e.x + 1, y: e.y)).press(forDuration: 0.3, thenDragTo: at(CGPoint(x: e.x + dx, y: e.y)),
                                                   withVelocity: 50, thenHoldForDuration: 1)
