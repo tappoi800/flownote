@@ -68,8 +68,8 @@ final class FolderZipImporter {
             let outcome: Outcome
             do {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let data = try Self.read(url)
-                outcome = try Self.run(data, name: name, library: library, into: folder) { note, notes in
+                let file = try FileImportBatch.openZip(url)
+                outcome = try Self.run(.file(file), name: name, library: library, into: folder) { note, notes in
                     DispatchQueue.main.async { self.progress(note, notes) }
                 }
             } catch {
@@ -94,21 +94,17 @@ final class FolderZipImporter {
         NotificationCenter.default.post(name: .flowNoteImportChanged, object: nil)
     }
 
-    private static func read(_ url: URL) throws -> Data {
-        var result: Result<Data, Error>?
-        var coordinationError: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinationError) { url in
-            result = Result { try Data(contentsOf: url, options: .mappedIfSafe) }
-        }
-        if let coordinationError { throw coordinationError }
-        return try result!.get()
-    }
-
     /// The work itself, on the calling thread (background; tests). `progress` gets (notes done,
     /// notes in all) as each note is finished.
     static func run(_ data: Data, name: String, library: NoteLibrary, into folder: String,
                     progress: ((Int, Int) -> Void)? = nil) throws -> Outcome {
-        let plan = try FolderArchive.plan(data)
+        try run(.data(data), name: name, library: library, into: folder, progress: progress)
+    }
+
+    /// The same from a zip file read a note at a time (only one note's bytes in memory at once).
+    static func run(_ source: ZipSource, name: String, library: NoteLibrary, into folder: String,
+                    progress: ((Int, Int) -> Void)? = nil) throws -> Outcome {
+        let plan = try FolderArchive.plan(source)
         _ = try library.existingDirectory(folder)
         let staging = try library.makeStaging()
         var keepStaging = false
@@ -128,7 +124,7 @@ final class FolderZipImporter {
             let package = directory.appendingPathComponent("\(title).\(NoteFormat.fileExtension)", isDirectory: true)
             do {
                 try autoreleasepool {
-                    let content = try Zip.content(note.item, in: data)
+                    let content = try source.content(note.item)
                     switch note.kind {
                     case .goodnotes:
                         _ = try GoodnotesImport.build(content, name: title, into: package, device: device)

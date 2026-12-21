@@ -45,7 +45,11 @@ enum FolderArchive {
     }
 
     static func plan(_ data: Data) throws -> Plan {
-        let items = try Zip.index(data)
+        try plan(.data(data))
+    }
+
+    static func plan(_ source: ZipSource) throws -> Plan {
+        let items = try source.index()
         var folders = Set<String>()
         var notes: [Note] = []
         var unsupported = 0
@@ -65,7 +69,7 @@ enum FolderArchive {
                 continue
             }
             if parts.count == 1, last == goodnotesList || last == listFile {
-                for listed in (try? listedFolders(Zip.content(item, in: data))) ?? [] { addFolder(listed) }
+                for listed in (try? listedFolders(source.content(item))) ?? [] { addFolder(listed) }
                 continue
             }
             guard !parts.contains(where: { $0.hasPrefix(".") }) else { continue }

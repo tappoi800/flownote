@@ -36,6 +36,8 @@ final class FileImportBatch {
         let failed: [String]
         /// The notes made (not folders), in the order the files were picked.
         let notes: [URL]
+        /// Each zip of folders: its notes in all, read and not read.
+        var zips: [String] = []
     }
 
     /// What is being read now (main thread).
@@ -51,6 +53,8 @@ final class FileImportBatch {
     private var imported = 0
     private var failed: [String] = []
     private var notes: [URL] = []
+    /// Each zip's notes: in all, read, not read (shown with the result).
+    private var zipNotes: [String] = []
     /// Tests: called on the main thread when a batch has finished.
     var finished: ((Outcome) -> Void)?
 
@@ -68,6 +72,7 @@ final class FileImportBatch {
             imported = 0
             failed = []
             notes = []
+            zipNotes = []
         }
         let jobs = PageImport.groups(urls)
         waiting += jobs
@@ -83,7 +88,7 @@ final class FileImportBatch {
     private func next() {
         guard !waiting.isEmpty else {
             state = nil
-            let result = Outcome(total: count, imported: imported, failed: failed, notes: notes)
+            let result = Outcome(total: count, imported: imported, failed: failed, notes: notes, zips: zipNotes)
             outcome = result
             changed()
             finished?(result)
@@ -193,26 +198,34 @@ final class FileImportBatch {
         }
     }
 
+    /// A zip of folders, read from the file a note at a time (a zip of several GB is never all in
+    /// memory). The screen does not lock meanwhile; the app's own copy of the zip (the picker's)
+    /// is removed afterwards, the user's original never.
     private func importZip(_ url: URL, name: String) {
         let title = url.deletingPathExtension().lastPathComponent
         let target = folder, library = self.library
         let scoped = url.startAccessingSecurityScopedResource()
+        let idle = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
         queue.async {
             let result = Result { () throws -> FolderZipImporter.Outcome in
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let data = try Self.coordinatedRead(url)
-                let plan = try FolderArchive.plan(data)
+                let source = ZipSource.file(try Self.openZip(url))
+                let plan = try FolderArchive.plan(source)
                 if plan.notes.isEmpty && (plan.unsupported > 0 || plan.folders.isEmpty) {
                     throw NoteFileError.io(Self.noReadableFiles)
                 }
-                return try FolderZipImporter.run(data, name: title, library: library, into: target) { note, notes in
+                return try FolderZipImporter.run(source, name: title, library: library, into: target) { note, notes in
                     DispatchQueue.main.async { self.part(note, notes) }
                 }
             }
+            Self.removeOwnCopy(url)
             DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = idle
                 switch result {
                 case .failure(let error): self.done(name, .failure(error))
                 case .success(let outcome):
+                    self.zipNotes.append(Self.zipSummary(name, outcome))
                     self.failed += outcome.failed.map { "\(name)／\($0)" }
                     if let error = outcome.error {
                         self.done(name, .failure(NoteFileError.io(error)))
@@ -224,6 +237,40 @@ final class FileImportBatch {
                 }
             }
         }
+    }
+
+    /// A zip opened for reading a piece at a time, with file coordination (it is only read).
+    static func openZip(_ url: URL) throws -> ZipFile {
+        var result: Result<ZipFile, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinationError) { url in
+            result = Result { try ZipFile(url) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result!.get()
+    }
+
+    /// The picker's copy (`asCopy`: in the app's own temporary folder or Inbox) is removed once
+    /// read; a file anywhere else (the user's own) is left alone.
+    static func removeOwnCopy(_ url: URL) {
+        guard isOwnCopy(url) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    static func isOwnCopy(_ url: URL) -> Bool {
+        func path(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path }
+        let file = path(url)
+        let fm = FileManager.default
+        var own = [path(fm.temporaryDirectory)]
+        if let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            own.append(path(documents.appendingPathComponent("Inbox", isDirectory: true)))
+        }
+        return own.contains { file.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+    }
+
+    /// One zip's line in the result: notes in all, read, and not read.
+    static func zipSummary(_ name: String, _ outcome: FolderZipImporter.Outcome) -> String {
+        "\(name)：ノート\(outcome.total)冊中\(outcome.imported)冊を読み込みました（読み込めなかったもの \(outcome.failed.count)冊）"
     }
 
     /// A picked file's bytes, read off the main thread.
@@ -253,6 +300,7 @@ final class FileImportBatch {
     /// The batch's result for the library's alert: "N件中M件を読み込みました。" and what could not be read.
     static func describe(_ outcome: Outcome) -> String {
         var text = "\(outcome.total)件中\(outcome.imported)件を読み込みました。"
+        if !outcome.zips.isEmpty { text += "\n\n" + outcome.zips.joined(separator: "\n") }
         if !outcome.failed.isEmpty { text += "\n\n読み込めなかったもの：\n" + outcome.failed.joined(separator: "\n") }
         return text
     }
