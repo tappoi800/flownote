@@ -2319,7 +2319,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func showPage(_ index: Int, animated: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         let zoom = scrollView.zoomScale
-        let target = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom))
+        // The page's top just below what covers the top (the link viewer's buttons).
+        let target = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom - topCovered))
         if animated {
             scrollView.setContentOffset(target, animated: true)
         } else {
@@ -2339,7 +2340,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         syncToNote()
         let factor = layoutWidth > 0 ? width / layoutWidth : 1
         let zoom = scrollView.zoomScale
-        let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom)
+        // (Measured from below what covers the top: at the top, it stays at the top.)
+        let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: (scrollView.contentOffset.y + topCovered) / zoom)
 
         let hadLayout = layout != nil
         let oldPageIDs = layoutPageIDs
@@ -2379,7 +2381,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.zoomScale = snappedZoom(min(max(zoom, scrollView.minimumZoomScale), Self.maxZoomFactor))
         centerContent()
         let z = scrollView.zoomScale
-        scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z))
+        scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z - topCovered))
         if let state = pendingViewState {
             pendingViewState = nil
             apply(state)
@@ -2421,8 +2423,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// (the pages and the ink then shake). The render thread reads where the view is, so the
     /// pages, their PDF, the shadows and the ink all follow the same place.
     private func centerContent() {
-        let insets = UIEdgeInsets(top: 0, left: 0, bottom: keyboardInset, right: 0)
+        let insets = UIEdgeInsets(top: topCovered, left: 0, bottom: keyboardInset, right: 0)
         if scrollView.contentInset != insets { scrollView.contentInset = insets }
+        if scrollView.verticalScrollIndicatorInsets.top != topCovered { scrollView.verticalScrollIndicatorInsets.top = topCovered }
         let x = max(scrollView.bounds.width, scrollView.contentSize.width) / 2
         if abs(contentView.center.x - x) > 0.0001 { contentView.center.x = x }
     }
@@ -2695,7 +2698,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let p = pixel
         return CGPoint(
             x: (min(max(offset.x, minX), maxX) / p).rounded() * p,
-            y: (min(max(offset.y, 0), maxY) / p).rounded() * p
+            y: (min(max(offset.y, -topCovered), maxY) / p).rounded() * p
         )
     }
 
@@ -4937,6 +4940,29 @@ extension InkNoteViewController {
         guard let layout, pdfTextsGeneration == layoutGeneration, let i = page(containing: c), let text = pdfTexts[i] else { return nil }
         let frame = layout.pages[i].frame
         return text.link(at: CGPoint(x: c.x - frame.minX, y: c.y - frame.minY))
+    }
+
+    /// What covers the top of the pages (the link viewer's buttons; 0 in the editor): the first
+    /// page starts below it and the scroll bar runs below it; scrolled, the pages pass under it.
+    /// Fixed in points: the same at every zoom, size and orientation.
+    /// Tests: where the scroll bar may run from, and the first page's top (window points), the
+    /// scroll position; and the scroll bar shown for a moment (as when scrolled).
+    var scrollBarTopForTesting: CGFloat {
+        let top = scrollView.contentOffset.y + scrollView.safeAreaInsets.top + scrollView.verticalScrollIndicatorInsets.top
+        return scrollView.convert(CGPoint(x: 0, y: top), to: nil).y
+    }
+    var firstPageTopForTesting: CGFloat {
+        guard let first = layout?.pages.first else { return .nan }
+        return contentView.convert(CGPoint(x: 0, y: first.frame.minY), to: nil).y
+    }
+    var scrollOffsetForTesting: CGFloat { scrollView.contentOffset.y }
+
+    var topCovered: CGFloat = 0 {
+        didSet {
+            guard topCovered != oldValue, isViewLoaded else { return }
+            centerContent()
+            if scrollView.contentOffset.y < -topCovered { scrollView.contentOffset.y = -topCovered }
+        }
     }
 
     /// CI: links are only noted, not opened (`-FlowNoteTextSelectProbe YES`, or tests).

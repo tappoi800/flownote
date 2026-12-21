@@ -878,7 +878,7 @@ jobs:
             -only-testing:FlowNoteUITests/NoteLinkUITests -only-testing:FlowNoteTests/NoteLinkTests \
             -only-testing:FlowNoteTests/NoteLinkEditorTests -only-testing:FlowNoteTests/GoodnotesPastedTests \
             -resultBundlePath build/link.xcresult > /tmp/link.log 2>&1 || ok=0
-          grep -E "LINK PROBE|LINK TEST|HANDWRITING|GOODNOTES|error:|Executed|Test Case .*failed" /tmp/link.log | cut -c1-700
+          grep -E "LINK VIEWER|LINK PROBE|LINK TEST|HANDWRITING|GOODNOTES|error:|Executed|Test Case .*failed" /tmp/link.log | cut -c1-700
           ls "$D"
           if [ $ok != 1 ]; then
             grep -E "Test Case .*(started|failed)|Restarting after" /tmp/link.log | tail -8 | cut -c1-300
