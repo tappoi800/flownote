@@ -88,15 +88,13 @@ final class NoteLinkUITests: XCTestCase {
         shot("l3-pages")
         page.tap()
         sleep(2)
-        values = probe(app, "inserted")
-        XCTAssertTrue((values["boxText"] ?? "").hasSuffix("リンク先ノート（p.2）"), values["boxText"] ?? "")
         shot("l4-inserted")
 
-        // Put down (a tap elsewhere with a finger), then the link tapped with a finger: the viewer.
-        app.buttons["probeReset"].tap()
-        at(try XCTUnwrap(point(values, "blank"))).tap()
+        // Put down, back to the pen; then the link tapped with a finger: the viewer.
+        app.buttons["probePutDown"].tap()
         sleep(1)
         values = probe(app, "put down")
+        XCTAssertTrue((values["boxText"] ?? "").hasSuffix("リンク先ノート（p.2）"), values["boxText"] ?? "")
         let link = try XCTUnwrap(point(values, "noteLink"))
         at(link).tap()
         XCTAssertTrue(app.descendants(matching: .any)["linkViewer"].waitForExistence(timeout: 5), "a finger tap opens the viewer")

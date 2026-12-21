@@ -89,7 +89,7 @@ final class TextSelectProbe {
         zoom.accessibilityIdentifier = "probeZoom"
         // Buttons the test presses: nothing selected told as a caret at the start (as before), and not.
         // And one that lets the text go (as when the page changes), to compare.
-        for (k, name) in ["probeCaretOn", "probeCaretOff", "probeReset", "probeHoldBox", "probePenTapLink"].enumerated() {
+        for (k, name) in ["probeCaretOn", "probeCaretOff", "probeReset", "probeHoldBox", "probePenTapLink", "probePutDown"].enumerated() {
             let b = UIButton(type: .system, primaryAction: UIAction { [weak self, weak editor] _ in
                 switch name {
                 case "probeCaretOn": TextSelectionView.emptyIsCaret = true
@@ -103,6 +103,12 @@ final class TextSelectProbe {
                         editor.tapForTesting(at: e.center, pencil: true)
                         self?.update(editor)
                     }
+                case "probePutDown":
+                    // The held box put down, and the pen again.
+                    guard let editor else { return }
+                    editor.placeSelectionForTesting()
+                    editor.setToolForTesting(.pen)
+                    self?.update(editor)
                 case "probePenTapLink":
                     // A pen tap on the note link (iOS's tests cannot use a pencil).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
