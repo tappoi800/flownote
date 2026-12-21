@@ -136,6 +136,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var whenLaidOut: [() -> Void] = []
     /// The link screen's last choice (tests).
     var linkChosenForTesting: (NoteLink, String)?
+    /// Tests: chooses instead of the link screen.
+    var linkChooserForTesting: ((@escaping (NoteLink, String) -> Void) -> Void)?
 
     /// Runs `block` once the pages are laid out (now if they are).
     func whenReady(_ block: @escaping () -> Void) {
@@ -474,8 +476,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return label
     }()
 
+    /// The last notice shown (tests).
+    private(set) var noticeForTesting: String?
+
     /// A short note at the bottom that goes by itself.
     private func showNotice(_ text: String) {
+        noticeForTesting = text
         let label = noticeLabel
         label.text = text
         let width = label.sizeThatFits(CGSize(width: 600, height: 32)).width + 36
@@ -3570,6 +3576,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// The link screen: a note (and a page of it) chosen, and the text for it.
     private func chooseLink(_ done: @escaping (NoteLink, String) -> Void) {
+        if let chooser = linkChooserForTesting { return chooser(done) }
         guard presentedViewController == nil else { return }
         linkChosenForTesting = nil
         let screen = LinkScreen.make { [weak self] link, title in

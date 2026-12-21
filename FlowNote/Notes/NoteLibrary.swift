@@ -632,6 +632,8 @@ final class NoteLibrary {
             document.save()
             document.stopPresenting()
             openNotes[document.id] = nil
+            // Its handwriting is read once it is saved (the reader waits for the saves).
+            if self === NoteLibrary.shared { HandwritingReader.shared.readSoon("a note was closed", after: 1) }
         }
     }
 

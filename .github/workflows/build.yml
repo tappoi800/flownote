@@ -70,6 +70,7 @@ jobs:
       #   textbox     text boxes and pictures on screen: the frames of their screen tests (shots/textbox)
       #   quick       only the named checks, no launch screenshots or note tests (trying a cause; not for merging)
       #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
+      #   link        links to notes in text boxes: the button, the screen, the viewer, as a tab (shots/link)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
       - name: Which checks
@@ -864,6 +865,20 @@ jobs:
           done
           ls "$D"
           [ $ok = 1 ] || { echo "::error::text selection tests failed"; exit 1; }
+
+      - name: "Links to notes: the button, choosing a note and page, the viewer, a tab (shots/link)"
+        if: contains(format(' {0} ', steps.scope.outputs.checks), ' link ') || contains(format(' {0} ', steps.scope.outputs.checks), ' all ')
+        run: |
+          D="$PWD/shots/link"
+          mkdir -p "$D"
+          ok=1
+          TEST_RUNNER_FLOWNOTE_LINK_DIR="$D" xcodebuild test-without-building -project FlowNote.xcodeproj \
+            -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
+            -only-testing:FlowNoteUITests/NoteLinkUITests \
+            -resultBundlePath build/link.xcresult > /tmp/link.log 2>&1 || ok=0
+          grep -E "LINK PROBE|error:|Executed" /tmp/link.log | cut -c1-700
+          ls "$D"
+          [ $ok = 1 ] || { echo "::error::link tests failed"; exit 1; }
 
       - name: Check the stroke shows on screen
         if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}

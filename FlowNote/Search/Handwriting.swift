@@ -354,6 +354,8 @@ final class HandwritingReader {
         }
         let policy = library.policy
         queue.async {
+            // Saves already asked for are written first (never the ink from before them).
+            NoteDocument.saveQueue.sync {}
             var heldBack = false
             outer: for place in places {
                 guard let toc = try? NoteFileStore.readTOC(at: place.url) else { continue }

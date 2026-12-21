@@ -15,6 +15,8 @@ final class TextSelectProbe {
     static let boxText = "Visit www.example.org/docs now"
     static let boxWord = "Visit"
     static let boxLink = "www.example.org"
+    /// The note a link is made to (`-FlowNoteLinkProbe YES`: made with three pages).
+    static let linkTarget = "リンク先ノート"
 
     private weak var editor: InkNoteViewController?
     private var label: UILabel?
@@ -87,11 +89,23 @@ final class TextSelectProbe {
         zoom.accessibilityIdentifier = "probeZoom"
         // Buttons the test presses: nothing selected told as a caret at the start (as before), and not.
         // And one that lets the text go (as when the page changes), to compare.
-        for (k, name) in ["probeCaretOn", "probeCaretOff", "probeReset"].enumerated() {
-            let b = UIButton(type: .system, primaryAction: UIAction { [weak editor] _ in
+        for (k, name) in ["probeCaretOn", "probeCaretOff", "probeReset", "probeHoldBox", "probePenTapLink"].enumerated() {
+            let b = UIButton(type: .system, primaryAction: UIAction { [weak self, weak editor] _ in
                 switch name {
                 case "probeCaretOn": TextSelectionView.emptyIsCaret = true
                 case "probeCaretOff": TextSelectionView.emptyIsCaret = false
+                case "probeHoldBox":
+                    // The box held (as a tap with the text tool), then back to the pen.
+                    guard let editor, let e = editor.elementsForTesting.last(where: \.isText) else { return }
+                    editor.setToolForTesting(.text)
+                    editor.tapForTesting(at: e.center, pencil: true)
+                case "probePenTapLink":
+                    // A pen tap on the note link (iOS's tests cannot use a pencil).
+                    guard let editor, let box = editor.lastBoxTextForTesting,
+                          let r = box.lineRects(box.string.range(of: Self.linkTarget)).first else { return }
+                    editor.setToolForTesting(.pen)
+                    editor.tapForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(box.toCanvas), pencil: true)
+                    self?.update(editor)
                 default: editor?.textSelection.reset()
                 }
             })
@@ -109,7 +123,8 @@ final class TextSelectProbe {
         label.isAccessibilityElement = true
         label.accessibilityIdentifier = "textSelectProbe"
         label.isUserInteractionEnabled = false
-        editor.view.addSubview(label)
+        // On the window: still read when another tab shows (a link opened as a tab).
+        (editor.view.window ?? editor.view).addSubview(label)
         self.label = label
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
         update(editor)
@@ -142,7 +157,19 @@ final class TextSelectProbe {
         if let box = editor.lastBoxTextForTesting {
             if let s = spot(editor, box, box.string.range(of: Self.boxWord)) { parts.append("boxWord=\(s)") }
             if let s = spot(editor, box, box.string.range(of: Self.boxLink)) { parts.append("boxLink=\(s)") }
+            // A link to a note put in (`-FlowNoteLinkProbe`): its text and where it is.
+            if let s = spot(editor, box, box.string.range(of: Self.linkTarget)) { parts.append("noteLink=\(s)") }
+            parts.append("boxText=\(box.string.replacingOccurrences(of: ";", with: ","))")
         }
+        // The link viewer, and the note the window shows.
+        let root = editor.view.window?.rootViewController
+        if let viewer = root?.presentedViewController as? LinkViewerViewController {
+            parts.append("viewer=\(viewer.note.title)@\(viewer.reader.currentPageIndex)")
+        } else {
+            parts.append("viewer=")
+        }
+        if let shown = (root as? RootViewController)?.shownNoteForTesting { parts.append("tab=\(shown.title)@\(shown.page)") }
+        parts.append("notice=\(editor.noticeForTesting ?? "")")
         let page = editor.pageFrameForTesting(0)
         let blank = window(editor, canvas: CGPoint(x: page.midX, y: page.minY + page.height * 0.8))
         parts.append("blank=\(Int(blank.x)),\(Int(blank.y))")
