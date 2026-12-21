@@ -364,43 +364,144 @@ enum Zip {
 
     /// The zip's table of contents, nothing unpacked: a big zip (read mapped) is then read one
     /// file at a time (`content`). Names are as written (UTF-8); no absolute paths or "..".
+    /// A zip over 4 GB (Zip64) is read too: see `directory` and `items`.
     static func index(_ data: Data) throws -> [Item] {
         try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [Item] in
             let bytes = raw.bindMemory(to: UInt8.self)
-            let n = bytes.count
-            let broken = NoteFileError.io("壊れたzipです")
-            func u16(_ at: Int) throws -> Int {
-                guard at >= 0, at + 2 <= n else { throw broken }
-                return Int(bytes[at]) | Int(bytes[at + 1]) << 8
-            }
-            func u32(_ at: Int) throws -> Int {
-                guard at >= 0, at + 4 <= n else { throw broken }
-                return Int(bytes[at]) | Int(bytes[at + 1]) << 8 | Int(bytes[at + 2]) << 16 | Int(bytes[at + 3]) << 24
-            }
-            var end = -1
-            var i = n - 22
-            while i >= max(0, n - 22 - 65_535) {
-                if try u32(i) == 0x0605_4b50 { end = i; break }
-                i -= 1
-            }
-            guard end >= 0 else { throw NoteFileError.io("zipではありません") }
-            let count = try u16(end + 10)
-            var at = try u32(end + 16)
-            guard count != 0xffff, at != 0xffff_ffff else { throw NoteFileError.io("大きすぎるzip（Zip64）には対応していません") }
-            var items: [Item] = []
-            for _ in 0..<count {
-                guard try u32(at) == 0x0201_4b50 else { throw broken }
-                let nameLength = try u16(at + 28), extraLength = try u16(at + 30), commentLength = try u16(at + 32)
-                guard at + 46 + nameLength <= n else { throw broken }
-                let name = String(decoding: UnsafeBufferPointer(rebasing: bytes[(at + 46)..<(at + 46 + nameLength)]), as: UTF8.self)
-                let parts = name.split(separator: "/")
-                guard !name.hasPrefix("/"), !parts.contains("..") else { throw NoteFileError.io("不正なパスです: \(name)") }
-                items.append(Item(name: name, method: try u16(at + 10), crc: UInt32(try u32(at + 16)), compressed: try u32(at + 20),
-                                  size: try u32(at + 24), local: try u32(at + 42)))
-                at += 46 + nameLength + extraLength + commentLength
-            }
-            return items
+            let end = try endRecord(bytes, base: 0)
+            let found = try directory(bytes, base: 0, end: end) { at, length in try piece(bytes, base: 0, at, length) }
+            return try items(bytes, base: 0, at: found.at, count: found.count)
         }
+    }
+
+    /// The same, from a file read a piece at a time (a zip of several GB: only its end and its
+    /// table of contents are read here).
+    static func index(_ file: ZipFile) throws -> [Item] {
+        let tailLength = min(file.size, 22 + 65_535)
+        let tailStart = file.size - tailLength
+        let tail = try file.read(tailStart, tailLength)
+        let found = try tail.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> (count: Int, at: Int, stop: Int) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let end = try endRecord(bytes, base: tailStart)
+            return try directory(bytes, base: tailStart, end: end) { at, length in try file.read(at, length) }
+        }
+        guard found.at <= found.stop else { throw NoteFileError.io("壊れたzipです") }
+        let central = try file.read(found.at, found.stop - found.at)
+        return try central.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [Item] in
+            try items(raw.bindMemory(to: UInt8.self), base: found.at, at: found.at, count: found.count)
+        }
+    }
+
+    // `bytes` hold the zip from the offset `base` on (all of it: 0); offsets below are the zip's.
+
+    private static func u16(_ bytes: UnsafeBufferPointer<UInt8>, base: Int, _ at: Int) throws -> Int {
+        let i = at - base
+        guard i >= 0, i + 2 <= bytes.count else { throw NoteFileError.io("壊れたzipです") }
+        return Int(bytes[i]) | Int(bytes[i + 1]) << 8
+    }
+
+    private static func u32(_ bytes: UnsafeBufferPointer<UInt8>, base: Int, _ at: Int) throws -> Int {
+        let i = at - base
+        guard i >= 0, i + 4 <= bytes.count else { throw NoteFileError.io("壊れたzipです") }
+        return Int(bytes[i]) | Int(bytes[i + 1]) << 8 | Int(bytes[i + 2]) << 16 | Int(bytes[i + 3]) << 24
+    }
+
+    private static func piece(_ bytes: UnsafeBufferPointer<UInt8>, base: Int, _ at: Int, _ length: Int) throws -> Data {
+        let i = at - base
+        guard i >= 0, length >= 0, i + length <= bytes.count else { throw NoteFileError.io("壊れたzipです") }
+        return Data(UnsafeBufferPointer(rebasing: bytes[i..<(i + length)]))
+    }
+
+    /// Little-endian number of `length` bytes at `at` in `data` (a fresh Data: indices from 0).
+    private static func number(_ data: Data, _ at: Int, _ length: Int) throws -> Int {
+        guard at >= 0, at + length <= data.count else { throw NoteFileError.io("壊れたzipです") }
+        var value: UInt64 = 0
+        for k in (0..<length).reversed() { value = value << 8 | UInt64(data[data.startIndex + at + k]) }
+        guard value <= UInt64(Int.max) else { throw NoteFileError.io("壊れたzipです") }
+        return Int(value)
+    }
+
+    /// End of central directory (searched from the end; it may be followed by a comment).
+    private static func endRecord(_ bytes: UnsafeBufferPointer<UInt8>, base: Int) throws -> Int {
+        let n = base + bytes.count
+        var i = n - 22
+        while i >= max(base, n - 22 - 65_535) {
+            if try u32(bytes, base: base, i) == 0x0605_4b50 { return i }
+            i -= 1
+        }
+        throw NoteFileError.io("zipではありません")
+    }
+
+    /// Where the table of contents starts (`at`), its entries, and where the end records start
+    /// (`stop`). A zip within 4 GB: from the end record, as always. One beyond (its end record
+    /// full: 0xffff entries or 0xffffffff for the place): from the Zip64 end record, found
+    /// through the locator just before the end record.
+    private static func directory(_ bytes: UnsafeBufferPointer<UInt8>, base: Int, end: Int,
+                                  read: (Int, Int) throws -> Data) throws -> (count: Int, at: Int, stop: Int) {
+        let count = try u16(bytes, base: base, end + 10)
+        let at = try u32(bytes, base: base, end + 16)
+        guard count == 0xffff || at == 0xffff_ffff else { return (count, at, end) }
+        let broken = NoteFileError.io("壊れたzipです")
+        // Locator: signature, disk, the Zip64 end record's offset (8 bytes), disks.
+        let locator = try read(end - 20, 20)
+        guard try number(locator, 0, 4) == 0x0706_4b50 else { throw broken }
+        let record = try number(locator, 8, 8)
+        // Zip64 end record: signature, size (8), versions (2 + 2), disks (4 + 4), entries on this
+        // disk (8), entries (8), table size (8), table offset (8).
+        let end64 = try read(record, 56)
+        guard try number(end64, 0, 4) == 0x0606_4b50 else { throw broken }
+        let entries = try number(end64, 32, 8), start = try number(end64, 48, 8)
+        guard start <= record else { throw broken }
+        return (entries, start, record)
+    }
+
+    /// The table's entries, from `at` on.
+    private static func items(_ bytes: UnsafeBufferPointer<UInt8>, base: Int, at first: Int, count: Int) throws -> [Item] {
+        let broken = NoteFileError.io("壊れたzipです")
+        var at = first
+        var items: [Item] = []
+        for _ in 0..<count {
+            guard try u32(bytes, base: base, at) == 0x0201_4b50 else { throw broken }
+            let nameLength = try u16(bytes, base: base, at + 28), extraLength = try u16(bytes, base: base, at + 30)
+            let commentLength = try u16(bytes, base: base, at + 32)
+            guard at - base + 46 + nameLength <= bytes.count else { throw broken }
+            let name = String(decoding: UnsafeBufferPointer(rebasing: bytes[(at - base + 46)..<(at - base + 46 + nameLength)]), as: UTF8.self)
+            let parts = name.split(separator: "/")
+            guard !name.hasPrefix("/"), !parts.contains("..") else { throw NoteFileError.io("不正なパスです: \(name)") }
+            var compressed = try u32(bytes, base: base, at + 20)
+            var size = try u32(bytes, base: base, at + 24)
+            var local = try u32(bytes, base: base, at + 42)
+            if size == 0xffff_ffff || compressed == 0xffff_ffff || local == 0xffff_ffff {
+                // Zip64: the extra field 0x0001 holds, in this order, only those of size,
+                // compressed size and local header offset that are 0xffffffff here.
+                let extra = try piece(bytes, base: base, at + 46 + nameLength, extraLength)
+                var block = 0
+                var found = false
+                while block + 4 <= extra.count {
+                    let id = try number(extra, block, 2), length = try number(extra, block + 2, 2)
+                    guard block + 4 + length <= extra.count else { throw broken }
+                    if id == 0x0001 {
+                        var field = block + 4
+                        func next() throws -> Int {
+                            guard field + 8 <= block + 4 + length else { throw broken }
+                            defer { field += 8 }
+                            return try number(extra, field, 8)
+                        }
+                        if size == 0xffff_ffff { size = try next() }
+                        if compressed == 0xffff_ffff { compressed = try next() }
+                        if local == 0xffff_ffff { local = try next() }
+                        found = true
+                        break
+                    }
+                    block += 4 + length
+                }
+                guard found else { throw broken }
+            }
+            items.append(Item(name: name, method: try u16(bytes, base: base, at + 10), crc: UInt32(try u32(bytes, base: base, at + 16)),
+                              compressed: compressed, size: size, local: local))
+            at += 46 + nameLength + extraLength + commentLength
+        }
+        return items
     }
 
     /// One file of the zip, unpacked and checked.
@@ -417,6 +518,23 @@ enum Zip {
         }
         guard start + item.compressed <= data.count else { throw NoteFileError.io("壊れたzipです") }
         let body = data.subdata(in: (data.startIndex + start)..<(data.startIndex + start + item.compressed))
+        let content: Data
+        switch item.method {
+        case 0: content = body
+        case 8: content = try inflate(body, size: item.size)
+        default: throw NoteFileError.io("対応していない圧縮方式です")
+        }
+        guard crc32(content) == item.crc else { throw NoteFileError.io("zipの中身が壊れています: \(item.name)") }
+        return content
+    }
+
+    /// One file of a zip read from a file: only its own bytes are read.
+    static func content(_ item: Item, in file: ZipFile) throws -> Data {
+        let header = try file.read(item.local, 30)
+        guard header[header.startIndex] == 0x50, header[header.startIndex + 1] == 0x4b,
+              header[header.startIndex + 2] == 3, header[header.startIndex + 3] == 4 else { throw NoteFileError.io("壊れたzipです") }
+        let start = try item.local + 30 + number(header, 26, 2) + number(header, 28, 2)
+        let body = try file.read(start, item.compressed)
         let content: Data
         switch item.method {
         case 0: content = body
@@ -476,5 +594,49 @@ enum Zip {
         }
         guard written == size else { throw NoteFileError.io("zipを展開できません") }
         return out
+    }
+}
+
+/// A zip file read a piece at a time (a folder zip of several GB): never all of it in memory, and
+/// not mapped either (a mapping that big may not fit the app's address space).
+final class ZipFile {
+    private let handle: FileHandle
+    let size: Int
+
+    init(_ url: URL) throws {
+        handle = try FileHandle(forReadingFrom: url)
+        size = Int(try handle.seekToEnd())
+    }
+
+    deinit { try? handle.close() }
+
+    /// `length` bytes from `offset`.
+    func read(_ offset: Int, _ length: Int) throws -> Data {
+        guard offset >= 0, length >= 0, offset <= size - length else { throw NoteFileError.io("壊れたzipです") }
+        if length == 0 { return Data() }
+        try handle.seek(toOffset: UInt64(offset))
+        let data = try handle.read(upToCount: length) ?? Data()
+        guard data.count == length else { throw NoteFileError.io("zipを読み切れませんでした") }
+        return data
+    }
+}
+
+/// A zip in memory (or mapped), or a file read a piece at a time.
+enum ZipSource {
+    case data(Data)
+    case file(ZipFile)
+
+    func index() throws -> [Zip.Item] {
+        switch self {
+        case .data(let data): return try Zip.index(data)
+        case .file(let file): return try Zip.index(file)
+        }
+    }
+
+    func content(_ item: Zip.Item) throws -> Data {
+        switch self {
+        case .data(let data): return try Zip.content(item, in: data)
+        case .file(let file): return try Zip.content(item, in: file)
+        }
     }
 }
