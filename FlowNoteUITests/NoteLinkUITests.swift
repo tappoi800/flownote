@@ -68,7 +68,18 @@ final class NoteLinkUITests: XCTestCase {
         let documents = app.descendants(matching: .any)["place.row.Documents"]
         if documents.waitForExistence(timeout: 5) { documents.tap() }
         let row = app.descendants(matching: .any)["place.row.リンク先ノート"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        func rowsShown() -> String {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'place.'")).allElementsBoundByIndex
+                .map(\.identifier).joined(separator: ", ")
+        }
+        if !row.waitForExistence(timeout: 3) {
+            print("LINK PROBE picker after Documents: \(rowsShown())")
+            shot("l2b-documents")
+            let chevron = app.descendants(matching: .any)["place.chevron.Documents"]
+            if chevron.exists { chevron.tap() }
+        }
+        if !row.waitForExistence(timeout: 3) { print("LINK PROBE picker after the chevron: \(rowsShown())"); shot("l2c-chevron") }
+        XCTAssertTrue(row.exists, "the note in the screen")
         row.tap()
         let page = app.descendants(matching: .any)["linkPage.1"]
         XCTAssertTrue(page.waitForExistence(timeout: 8))

@@ -81,8 +81,12 @@ final class NoteLinkEditorTests: XCTestCase {
         editor.placeSelectionForTesting()
         editor.setToolForTesting(.pen)
 
-        // A finger tap: the note opens, with any tool.
-        let onLink = lastCharacter(try box(editor))
+        // A finger tap: the note opens, with any tool. (Where the link is drawn: the box's text
+        // as the editor lays it out.)
+        let drawn = try XCTUnwrap(editor.lastBoxTextForTesting)
+        let linkRect = try XCTUnwrap(drawn.lineRects(drawn.string.range(of: "リンク先（p.2）")).first)
+        let onLink = CGPoint(x: linkRect.midX, y: linkRect.midY).applying(drawn.toCanvas)
+        print("LINK TEST tap at \(onLink), box \(try box(editor).box), text \(drawn.string)")
         editor.tapForTesting(at: onLink, pencil: false)
         XCTAssertEqual(opened, [link], "a finger tap opens it")
         editor.setToolForTesting(.eraser)
@@ -135,7 +139,9 @@ final class NoteLinkEditorTests: XCTestCase {
         editor.selectionActionForTesting(.link)
         editor.endTextEditingForTesting()
         editor.setToolForTesting(.pen)
-        editor.tapForTesting(at: lastCharacter(try box(editor)), pencil: false)
+        let drawn = try XCTUnwrap(editor.lastBoxTextForTesting)
+        let r = try XCTUnwrap(drawn.lineRects(drawn.string.range(of: "なくなったノート")).first)
+        editor.tapForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(drawn.toCanvas), pencil: false)
         XCTAssertEqual(opened, 0)
         XCTAssertEqual(editor.noticeForTesting, "リンク先のノートが見つかりません")
         withExtendedLifetime(window) {}
