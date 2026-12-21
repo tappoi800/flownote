@@ -99,6 +99,8 @@ final class TextSelectProbe {
                     guard let editor, let e = editor.elementsForTesting.last(where: \.isText) else { return }
                     editor.setToolForTesting(.text)
                     editor.tapForTesting(at: e.center, pencil: true)
+                    print("LINK PROBE hold at \(e.center): held \(editor.heldElementForTesting != nil) writing \(editor.isWritingTextForTesting)")
+                    self?.update(editor)
                 case "probePenTapLink":
                     // A pen tap on the note link (iOS's tests cannot use a pencil).
                     guard let editor, let box = editor.lastBoxTextForTesting,
@@ -170,6 +172,8 @@ final class TextSelectProbe {
         }
         if let shown = (root as? RootViewController)?.shownNoteForTesting { parts.append("tab=\(shown.title)@\(shown.page)") }
         parts.append("notice=\(editor.noticeForTesting ?? "")")
+        parts.append("tool=\(editor.toolForTesting);held=\(editor.heldElementForTesting == nil ? 0 : 1);writing=\(editor.isWritingTextForTesting ? 1 : 0)")
+        parts.append("bar=\(editor.selectionBarItemsForTesting.map(\.rawValue).joined(separator: " "));barShown=\(editor.lassoBarShownForTesting ? 1 : 0)")
         let page = editor.pageFrameForTesting(0)
         let blank = window(editor, canvas: CGPoint(x: page.midX, y: page.minY + page.height * 0.8))
         parts.append("blank=\(Int(blank.x)),\(Int(blank.y))")
@@ -197,6 +201,9 @@ final class TextSelectProbe {
     /// Watches for the magnifier (iOS's own view, found by its class name).
     private func tick() {
         guard let editor else { return }
+        let began = CACurrentMediaTime()
+        // This probe's own time is not the app's: the meter leaves it out.
+        defer { meter.probeTook(CACurrentMediaTime() - began) }
         var found: [String] = []
         for scene in UIApplication.shared.connectedScenes {
             guard let windows = (scene as? UIWindowScene)?.windows else { continue }
@@ -259,6 +266,8 @@ final class LoupeMeter: NSObject {
         times.removeAll()
         busy.removeAll()
         busyNow = 0
+        probeNow = 0
+        probeAll = 0
         started = CACurrentMediaTime()
         TextSelectionView.asked = 0
         TextSelectionView.answering = 0
@@ -277,10 +286,21 @@ final class LoupeMeter: NSObject {
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
+    private var probeNow: CFTimeInterval = 0
+    private var probeAll: CFTimeInterval = 0
+
+    /// The probe's own time on the main thread (left out of the app's).
+    func probeTook(_ t: CFTimeInterval) {
+        guard link != nil else { return }
+        probeNow += t
+        probeAll += t
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
         times.append(link.timestamp)
-        busy.append(busyNow)
+        busy.append(max(busyNow - probeNow, 0))
         busyNow = 0
+        probeNow = 0
     }
 
     func stop() -> String {
@@ -299,7 +319,7 @@ final class LoupeMeter: NSObject {
         let p50 = sortedBusy.isEmpty ? 0 : sortedBusy[sortedBusy.count / 2]
         let p95 = sortedBusy.isEmpty ? 0 : sortedBusy[min(sortedBusy.count - 1, sortedBusy.count * 95 / 100)]
         return "\(ms(seconds))s, display frames \(times.count) (\(ms(Double(times.count) / seconds))/s), gaps over 20ms \(gaps.filter { $0 > 20 }.count), longest gap \(ms(gaps.max() ?? 0))ms; "
-            + "main busy per frame median \(ms(p50))ms p95 \(ms(p95))ms max \(ms(sortedBusy.last ?? 0))ms; "
+            + "main busy per frame (without this probe's \(ms(probeAll * 1000))ms) median \(ms(p50))ms p95 \(ms(p95))ms max \(ms(sortedBusy.last ?? 0))ms; "
             + "selection questions \(TextSelectionView.asked) (\(ms(Double(TextSelectionView.asked) / Double(frames))) per frame), answering \(ms(TextSelectionView.answering * 1000))ms in all (\(ms(TextSelectionView.answering * 1000 / Double(frames)))ms per frame); "
             + "renderer drew \(drawn.count) frames (\(ms(Double(drawn.count) / seconds))/s), its CPU median \(ms(cpu.median))ms max \(ms(cpu.max))ms; "
             + "languages \(Bundle.main.preferredLocalizations) of \(Locale.preferredLanguages.prefix(2))"

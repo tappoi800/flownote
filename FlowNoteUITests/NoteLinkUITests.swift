@@ -50,8 +50,12 @@ final class NoteLinkUITests: XCTestCase {
 
         // The box held: the bar has the link button.
         app.buttons["probeHoldBox"].tap()
-        let linkButton = app.buttons["lasso-link"]
-        XCTAssertTrue(linkButton.waitForExistence(timeout: 5), "the bar's link button")
+        let linkButton = app.descendants(matching: .any)["lasso-link"]
+        let found = linkButton.waitForExistence(timeout: 5)
+        _ = probe(app, "held")
+        shot("l0-held")
+        XCTAssertTrue(found, "the bar's link button")
+        guard found else { return }
         shot("l1-bar")
         linkButton.tap()
 

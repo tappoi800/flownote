@@ -298,6 +298,7 @@ final class TextSelectionView: UIView, UITextInput {
     static var asked = 0
     static var answering: CFTimeInterval = 0
     @inline(__always) private func timed<T>(_ answer: () -> T) -> T {
+        FrameLog.shared.selecting()
         guard Self.measuring else { return answer() }
         let start = CACurrentMediaTime()
         defer {

@@ -875,9 +875,10 @@ jobs:
           ok=1
           TEST_RUNNER_FLOWNOTE_LINK_DIR="$D" xcodebuild test-without-building -project FlowNote.xcodeproj \
             -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/DerivedData \
-            -only-testing:FlowNoteUITests/NoteLinkUITests \
+            -only-testing:FlowNoteUITests/NoteLinkUITests -only-testing:FlowNoteTests/NoteLinkTests \
+            -only-testing:FlowNoteTests/NoteLinkEditorTests -only-testing:FlowNoteTests/GoodnotesPastedTests \
             -resultBundlePath build/link.xcresult > /tmp/link.log 2>&1 || ok=0
-          grep -E "LINK PROBE|error:|Executed" /tmp/link.log | cut -c1-700
+          grep -E "LINK PROBE|HANDWRITING|GOODNOTES|error:|Executed|Test Case .*failed" /tmp/link.log | cut -c1-700
           ls "$D"
           [ $ok = 1 ] || { echo "::error::link tests failed"; exit 1; }
 

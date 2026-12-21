@@ -40,7 +40,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             return "アイコンのテーマ（SVGと theme.json を入れたzip）を読み込みます。読み込んだテーマはアプリの中に保存され、アプリを更新しても残ります。テーマにないアイコンは標準（SF Symbols）で表示します。"
         }
         guard section == Self.developerSection else { return nil }
-        return "記録をオンにすると、ページ追加とスクロールのたびに、前0.5秒から後2秒までの1コマごとの時刻・長さ・止まった時間・処理と描画の時間・スクロール位置と、何が起きたかを記録します（ノートを開き直すと有効になります）。"
+        return "記録をオンにすると、ページ追加・スクロール・文字選択（つまみとルーペ）のたびに、前0.5秒から後2秒までの1コマごとの時刻・長さ・止まった時間・処理と描画の時間・スクロール位置と、何が起きたかを記録します（ノートを開き直すと有効になります）。"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

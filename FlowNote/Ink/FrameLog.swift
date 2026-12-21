@@ -111,6 +111,20 @@ final class FrameLog: NSObject {
         for i in events.indices { events[i].marks.append((now, text)) }
     }
 
+    /// Text being selected (iOS asks the selection while a handle or the magnifier moves): one
+    /// event from 0.5 s before until 1 s after the last question (15 s at most).
+    func selecting() {
+        guard link != nil else { return }
+        let now = CACurrentMediaTime()
+        let name = "文字選択（つまみ・ルーペ）"
+        if let i = events.lastIndex(where: { $0.name == name && $0.end > now }) {
+            events[i].end = min(max(events[i].end, now + 1), events[i].start + 15)
+        } else {
+            begin(name)
+            if let i = events.indices.last { events[i].end = now + 1 }
+        }
+    }
+
     /// An event to record: from 0.5 s before now to 2 s after.
     func begin(_ name: String) {
         guard link != nil else { return }
