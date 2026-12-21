@@ -446,6 +446,10 @@ final class HandwritingReader {
 
     /// Tests: marks and the log forgotten.
     func resetForTesting() {
+        // A read asked for or under way (an earlier test's) finishes first: it logs nothing after.
+        retry?.cancel()
+        retry = nil
+        queue.sync {}
         lock.lock()
         marks.removeAll()
         log.removeAll()
