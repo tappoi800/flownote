@@ -64,7 +64,8 @@ final class LibraryText {
         var added = 0
         for entry in notes {
             guard let id = entry.id else { continue }
-            let modified = entry.modified.timeIntervalSince1970
+            // The note's own date, or its handwriting's when that was read later.
+            let modified = max(entry.modified.timeIntervalSince1970, HandwritingIndex.shared.modified(id))
             if known[id] == modified { continue }
             autoreleasepool {
                 let file = folder.appendingPathComponent("\(id.uuidString).json")
@@ -113,10 +114,15 @@ final class LibraryText {
             files[attachment.id] = SearchIndexer.shared.index(sha256: sha) { try? Data(contentsOf: file) }
         }
         var pages: [String] = []
+        let handwriting = HandwritingIndex.shared.file(toc.id)
         for page in toc.pages {
-            guard page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
-                  let file = files[attachment], number < file.pages.count else { continue }
-            pages.append(file.pages[number].lines.map(\.key).joined())
+            if page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
+               let file = files[attachment], number < file.pages.count {
+                pages.append(file.pages[number].lines.map(\.key).joined())
+            }
+            if let lines = handwriting.pages[page.id.uuidString]?.lines, !lines.isEmpty {
+                pages.append(lines.map(\.key).joined())
+            }
         }
         return pages.joined(separator: "\u{1}")
     }

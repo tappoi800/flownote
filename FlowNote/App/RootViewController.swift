@@ -284,6 +284,34 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// The note a link goes to, only to read, over the tab (`LinkViewerViewController`): at the
+    /// link's page (the first when it has none or the page is gone). Its tab button opens the
+    /// note in a tab of this window (the one showing it, if there is one) at the page shown.
+    /// Tests: the note the window shows and its page.
+    var shownNoteForTesting: (title: String, page: Int)? { editor.map { ($0.note.title, $0.currentPageIndex) } }
+
+    func showLinkedNote(_ link: NoteLink) {
+        guard presentedViewController == nil, let url = NoteLibrary.shared.url(of: link.note) else { return }
+        NoteLibrary.shared.open(url) { [weak self] result in
+            guard case .success(let note) = result else { return }
+            guard let self, self.presentedViewController == nil else { return NoteLibrary.shared.close(note) }
+            let page = link.page.flatMap { id in note.toc.pages.firstIndex { $0.id == id } } ?? 0
+            let viewer = LinkViewerViewController(note: note, page: page,
+                                                  window: self.view.bounds.inset(by: self.view.safeAreaInsets).size)
+            viewer.onClosed = { NoteLibrary.shared.close(note) }
+            viewer.onOpenInTab = { [weak self, weak viewer] note, shown in
+                guard let self else { return }
+                let noteURL = note.url
+                viewer?.dismiss(animated: true) {
+                    self.openNote(at: noteURL) { [weak self] in
+                        self?.editor?.whenReady { self?.editor?.showPage(shown) }
+                    }
+                }
+            }
+            self.present(viewer, animated: true)
+        }
+    }
+
     /// A note sent to this window (a new one) as a user activity: in a new tab. Says so once its
     /// tab is shown (`noteOpenedInWindow`).
     func openNote(id: UUID) {
@@ -627,6 +655,7 @@ final class RootViewController: UIViewController {
                 nav.onClose = { [weak editor] in editor?.sideMenuClosed(.pageList) }
                 self.present(nav, animated: true)
             }
+            editor.onNoteLink = { [weak self] link in self?.showLinkedNote(link) }
             editor.onInsertPDF = { [weak self, weak editor] index in
                 guard let self, let editor else { return }
                 self.pickPDF(into: editor, at: index)
@@ -992,6 +1021,11 @@ final class RootViewController: UIViewController {
     private func openDemoNote() {
         let library = NoteLibrary.shared
         for entry in library.list() where entry.title == "CIデモ" { try? library.delete(entry.url) }
+        // CI (`-FlowNoteLinkProbe YES`): a note of three pages to link to.
+        if UserDefaults.standard.bool(forKey: "FlowNoteLinkProbe") {
+            for entry in library.list() where entry.title == TextSelectProbe.linkTarget { try? library.delete(entry.url) }
+            _ = try? library.createBlank(title: TextSelectProbe.linkTarget, pages: 3)
+        }
         let pdf = (UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe") ? TextSelectProbe.demoPDF() : nil)
             ?? Self.demoPagesPDF(UserDefaults.standard.string(forKey: "FlowNoteDemoTabs")) ?? NoteLibrary.bundledPDF
         guard let pdf, let url = try? library.create(title: "CIデモ", pdf: pdf) else {

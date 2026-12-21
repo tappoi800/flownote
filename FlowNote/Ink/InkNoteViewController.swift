@@ -75,8 +75,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     static let prefetchPages = 2
     static let keepPages = 4
 
-    init(note: NoteDocument, state: NoteViewState? = nil) {
+    /// `viewer`: only read (a note a link goes to): no tools, nothing written.
+    init(note: NoteDocument, state: NoteViewState? = nil, viewer: Bool = false) {
         self.note = note
+        isViewer = viewer
         pendingViewState = state
         super.init(nibName: nil, bundle: nil)
         note.addObserver(self)
@@ -127,6 +129,20 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
     var onSearch: (() -> Void)?
+    /// A finger on a link to a note (it is there: not in the trash, not gone).
+    var onNoteLink: ((NoteLink) -> Void)?
+    /// Only reading (the link viewer).
+    let isViewer: Bool
+    private var whenLaidOut: [() -> Void] = []
+    /// The link screen's last choice (tests).
+    var linkChosenForTesting: (NoteLink, String)?
+    /// Tests: chooses instead of the link screen.
+    var linkChooserForTesting: ((@escaping (NoteLink, String) -> Void) -> Void)?
+
+    /// Runs `block` once the pages are laid out (now if they are).
+    func whenReady(_ block: @escaping () -> Void) {
+        if layout != nil { block() } else { whenLaidOut.append(block) }
+    }
 
     // Search results shown in the note: highlighted on the page, stepped through with ◀︎ ▶︎.
     private var searchHits: [NoteSearch.Hit] = []
@@ -460,8 +476,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         return label
     }()
 
+    /// The last notice shown (tests).
+    private(set) var noticeForTesting: String?
+
     /// A short note at the bottom that goes by itself.
     private func showNotice(_ text: String) {
+        noticeForTesting = text
         let label = noticeLabel
         label.text = text
         let width = label.sizeThatFits(CGSize(width: 600, height: 32)).width + 36
@@ -1544,8 +1564,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         searchButton.addAction(UIAction { [weak self] _ in self?.onSearch?() }, for: .touchUpInside)
         // The iPhone (viewing only) keeps the small floating bar with search; the iPad has the
         // Goodnotes-like tool bar and sub bar (undo and redo in the sub bar).
-        let toolbar = makePanel(viewingOnly ? [searchButton] : [], axis: .horizontal)
-        toolbar.isHidden = !viewingOnly
+        let toolbar = makePanel(viewingOnly && !isViewer ? [searchButton] : [], axis: .horizontal)
+        toolbar.isHidden = !viewingOnly || isViewer
         _ = exportButton
         if usesChrome {
             let subBar = SubBarView(undo: undoButton, redo: redoButton)
@@ -1749,7 +1769,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     /// The note is only viewed here (iPhone): no writing, erasing, lasso, pages or undo.
-    private var viewingOnly: Bool { note.policy.readOnly }
+    private var viewingOnly: Bool { note.policy.readOnly || isViewer }
 
     /// The eraser's size changed (here or in another window): the sub bar shows it.
     @objc private func penSettingsChanged() {
@@ -2021,7 +2041,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// Hands the pages whose strokes changed to the note (one undo step).
     func syncToNote() {
-        guard layout != nil, !isBusy else { return }
+        guard layout != nil, !isBusy, !isViewer else { return }
         var grouped: [Int: [InkStroke]] = [:]
         for stroke in inkView.strokes { grouped[pageIndex(of: stroke), default: []].append(stroke) }
         // Strokes moved onto a page that is not loaded: that page's ink comes in first. If it is
@@ -2097,7 +2117,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Asks for the pages around the visible ones (visible ± `prefetchPages`): ink not in memory is
     /// read and decoded on a background queue, ahead of time. Putting pages into the scene and
     /// dropping far ones happen in `doPageWork`, a little per frame.
+    /// The page in the middle of the screen, as last seen (leaving it reads its handwriting).
+    private var pageForHandwriting: Int?
+
     func updateLoadedPages() {
+        if !isViewer, layout != nil {
+            let page = currentPageIndex
+            if let last = pageForHandwriting, last != page { HandwritingReader.shared.readSoon("left a page") }
+            pageForHandwriting = page
+        }
         guard let layout, let visible = visiblePages() else { return }
         let count = layout.pages.count
         visibleRange = visible
@@ -2355,6 +2383,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if let state = pendingViewState {
             pendingViewState = nil
             apply(state)
+        }
+        if !whenLaidOut.isEmpty {
+            let ready = whenLaidOut
+            whenLaidOut = []
+            ready.forEach { $0() }
         }
         renderer.setNeedsRender()
         requestedPages.removeAll()
@@ -2782,6 +2815,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             liftTimings["handOver"] = (end - handled) * 1000
             liftTimings["total"] = (end - start) * 1000
         }
+        // Handwriting is never read while writing, nor in the seconds after.
+        if phase == .down { HandwritingReader.shared.penWentDown() }
+        if phase == .up || phase == .cancel { HandwritingReader.shared.penWentUp() }
     }
 
     /// Tests: how long lifting the pen took on the main thread, by part (ms).
@@ -3483,6 +3519,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             removeSelection()
         case .element:
             break  // making an element: not yet (the button is there, as Goodnotes)
+        case .link:
+            guard let selection, selection.strokes.count == 1, selection.strokes[0].element?.isText == true else { return }
+            chooseLink { [weak self] link, title in
+                guard let self, let held = self.selection, held === selection else { return }
+                held.appendLink(title, to: link)
+                self.inkView.selection = held.render
+                self.updateHistoryButtons()
+                self.updateOverlay()
+            }
         case .paste:
             overlay.hidePaste()
             guard let point = pasteCanvasPoint, !InkClipboard.shared.isEmpty else { return }
@@ -3514,10 +3559,31 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 selectElement(stroke)
                 selectionAction(.duplicate)
             }
+        case .link:
+            let caret = editor.textView.selectedRange
+            chooseLink { [weak self, weak editor] link, title in
+                guard let self, let editor, self.textEditor === editor else { return }
+                editor.textView.becomeFirstResponder()
+                editor.textView.selectedRange = caret
+                editor.insertLink(title, to: link)
+                self.updateOverlay()
+            }
         case .transform, .element, .paste:
             break
         }
         updateOverlay()
+    }
+
+    /// The link screen: a note (and a page of it) chosen, and the text for it.
+    private func chooseLink(_ done: @escaping (NoteLink, String) -> Void) {
+        if let chooser = linkChooserForTesting { return chooser(done) }
+        guard presentedViewController == nil else { return }
+        linkChosenForTesting = nil
+        let screen = LinkScreen.make { [weak self] link, title in
+            self?.linkChosenForTesting = (link, title)
+            done(link, title)
+        }
+        present(screen, animated: true)
     }
 
     /// The box being written in, as held: rebuilt when the box changes (not while a handle is
@@ -4875,12 +4941,24 @@ extension InkNoteViewController {
 
     /// CI: links are only noted, not opened (`-FlowNoteTextSelectProbe YES`, or tests).
     static var notesLinksOnly = UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe")
+    /// Tests: the library a linked note is looked for in.
+    static var linkLibraryForTesting: NoteLibrary?
 
     /// Opens a web link in Safari (the system's browser).
     private func openLink(_ url: URL) {
         openedLinksForTesting.append(url)
         print("LINK OPENED \(url.absoluteString)")
         textSelectionProbeChanged()
+        if let link = NoteLink(url: url) {
+            // A note: shown over this one if it is there.
+            let library = Self.linkLibraryForTesting ?? NoteLibrary.shared
+            if library.url(of: link.note) == nil {
+                showNotice(library.isInTrash(link.note) ? "リンク先のノートはゴミ箱にあります" : "リンク先のノートが見つかりません")
+                return
+            }
+            onNoteLink?(link)
+            return
+        }
         if Self.notesLinksOnly { return }
         UIApplication.shared.open(url)
     }
@@ -4888,6 +4966,9 @@ extension InkNoteViewController {
     // MARK: Tests
 
     /// The text a finger would select at canvas point `c` (nil: none).
+    /// As the bar's link button.
+    func linkButtonForTesting() { selectionAction(.link) }
+
     func selectableTextForTesting(at c: CGPoint) -> SelectableText? {
         selectableText(atScroll: contentView.convert(c, to: scrollView))
     }

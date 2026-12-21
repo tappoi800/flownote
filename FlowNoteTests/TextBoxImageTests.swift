@@ -121,7 +121,7 @@ final class TextBoxImageTests: XCTestCase {
         editor.tapForTesting(at: written.center, pencil: true)
         XCTAssertFalse(editor.isWritingTextForTesting, "a tap on a box holds it, without the keyboard")
         XCTAssertNotNil(editor.heldElementForTesting)
-        XCTAssertEqual(editor.selectionBarItemsForTesting, [.color, .copy, .cut, .duplicate, .delete])
+        XCTAssertEqual(editor.selectionBarItemsForTesting, [.color, .copy, .cut, .duplicate, .link, .delete])
         // A tap outside while it is held: put down, and a new box written in there.
         editor.tapForTesting(at: elsewhere, pencil: true)
         XCTAssertNil(editor.heldElementForTesting)

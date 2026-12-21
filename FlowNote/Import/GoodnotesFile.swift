@@ -66,8 +66,17 @@ struct GoodnotesFile {
         var id: String? = nil
     }
 
+    /// A word Goodnotes read in the handwriting (its search data, `search/<id>`): the best
+    /// reading and where it is (Goodnotes units).
+    struct Word {
+        let text: String
+        let frame: CGRect
+    }
+
     var title: String = ""
     var pages: [Page] = []
+    /// Page id (upper case) -> the words Goodnotes read in its handwriting.
+    var handwriting: [String: [Word]] = [:]
     /// Attachment id -> file contents (PDFs, images).
     var attachments: [String: Data] = [:]
 
@@ -137,7 +146,29 @@ struct GoodnotesFile {
             pages[index].elements = try elements(contents)
         }
         file.pages = pages
+        file.handwriting = handwritingWords(files)
         return file
+    }
+
+    /// Goodnotes' reading of the handwriting: `index.search.pb` lists `search/<id>` files; one
+    /// for a page's handwriting is a message with the page's id (`5`) and its words (`6`, each
+    /// `{1: {1: {1: x, 2: y}, 2: {1: w, 2: h}}, 3: best reading, 3: other readings...}`). The
+    /// files of a PDF's text are streams of records, not one message with `5`: left out.
+    static func handwritingWords(_ files: [String: Data]) -> [String: [Word]] {
+        var out: [String: [Word]] = [:]
+        for record in (try? ProtoStream.records(files["index.search.pb"] ?? Data())) ?? [] {
+            guard let path = record.string(2), let contents = files[path], let message = try? ProtoMessage(contents),
+                  let page = message.string(5), page.count == 36 else { continue }
+            let words = message.messages(6).compactMap { word -> Word? in
+                guard let text = word.string(3), !text.isEmpty, let box = word.message(1),
+                      let origin = box.message(1), let size = box.message(2) else { return nil }
+                let frame = CGRect(x: CGFloat(origin.float(1) ?? 0), y: CGFloat(origin.float(2) ?? 0),
+                                   width: CGFloat(size.float(1) ?? 0), height: CGFloat(size.float(2) ?? 0))
+                return Word(text: text, frame: frame)
+            }
+            if !words.isEmpty { out[page.uppercased(), default: []] += words }
+        }
+        return out
     }
 
     /// The id of a page's notes file: the page's id plus one, carrying as in a 128-bit number

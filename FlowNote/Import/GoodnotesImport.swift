@@ -41,6 +41,14 @@ enum GoodnotesImport {
         /// Not brought in at all (kept as they were).
         var skipped: [Item]
         var seconds: Double
+        /// Pages that came with Goodnotes' reading of their handwriting, and its words (all with
+        /// their place on the page). Missing in reports from before.
+        var handwritingPages: Int? = nil
+        var handwritingWords: Int? = nil
+        /// Text boxes and images brought in as FlowNote's own (editable), and the fonts this
+        /// iPad did not have ("name → Helvetica Neue"). Missing in reports from before.
+        var converted: [Item]? = nil
+        var fonts: [String]? = nil
     }
 
     /// An element pasted as a picture, with what is needed to make it an editable element later.
@@ -59,7 +67,12 @@ enum GoodnotesImport {
         var footer: String?
         /// Lines written on it (indices of their records in page-N.pb), drawn over it.
         var strokes: [Int]? = nil
+        /// Brought in as FlowNote's own element (not pasted in the picture). Missing: pasted.
+        var converted: Bool? = nil
     }
+
+    /// Tests: false builds notes as before (everything pasted in the picture).
+    static var convertsElements = true
 
     static let reportFile = "imported/goodnotes/report.json"
     static let elementsFile = "imported/goodnotes/elements.json"
@@ -125,6 +138,9 @@ enum GoodnotesImport {
         var pasted: [Report.Item] = []
         var skipped: [Report.Item] = []
         var keptElements: [KeptElement] = []
+        var converted: [Report.Item] = []
+        var fonts = Set<String>()
+        var pictureFiles: [String: Data] = [:]
         var strokeCount = 0
         var strokesInPictures = 0
         var kept: [String: Data] = [:]  // elements' original records, per page
@@ -133,6 +149,12 @@ enum GoodnotesImport {
         var images: [String: CGImage] = [:]
         let overlay = Overlay()
         let inkPerPoint = 1000 / CGFloat(unitWidth)
+        let noteID = UUID()
+        // Goodnotes' reading of the handwriting (page id -> what the search keeps), and the pages
+        // with ink but none: read here later.
+        var handwriting: [UUID: HandwritingIndex.Page] = [:]
+        var toRead: [UUID] = []
+        var handwritingWords = 0
         for (index, page) in file.pages.enumerated() {
             let (size, background, scale) = sizes[index]
             let k = scale * inkPerPoint  // Goodnotes units -> ink units
@@ -182,9 +204,35 @@ enum GoodnotesImport {
                 if frames.contains(where: { $0.key > z && $0.value.intersects(bounds) }) { baked.insert(z) }
             }
 
+            // Text boxes and images become FlowNote's own elements (in their order, under the ink
+            // as FlowNote draws them); lines that were under one stay in the page's picture,
+            // under it, as before. What cannot (a filled box, a sticky note) is pasted as before.
+            var editable: [Int: PageElement] = [:]
+            for (z, element) in elements.enumerated() where frames[z] != nil && convertsElements {
+                switch element {
+                case .image(let item):
+                    if let data = file.attachments[item.attachment],
+                       let made = GoodnotesElements.picture(frame: rect(item.frame, scale), data: data, inkPerPoint: inkPerPoint) {
+                        editable[z] = made.element
+                        pictureFiles[made.file] = data
+                    }
+                case .textBox(let item):
+                    if let frame = frames[z], let text = item.text,
+                       let made = GoodnotesElements.textBox(frame: rect(frame, scale), text: text, font: item.fontName,
+                                                            fontSize: item.fontSize.map { $0 * scale }, textColor: item.textColor,
+                                                            fill: item.fill, inset: item.inset * scale, inkPerPoint: inkPerPoint) {
+                        editable[z] = made.element
+                        if let substitute = made.substitute { fonts.insert("\(substitute) → \(made.element.text?.first?.font ?? "")") }
+                    }
+                default: break
+                }
+            }
+            var placed: [PageElement] = []
             var strokes: [PageStroke] = []
             var overlayPage: Int?
-            if !frames.isEmpty { overlayPage = overlay.begin(size: size, scale: scale) }
+            if !baked.isEmpty || frames.keys.contains(where: { editable[$0] == nil }) {
+                overlayPage = overlay.begin(size: size, scale: scale)
+            }
             for (z, element) in elements.enumerated() {
                 switch element {
                 case .stroke(let stroke):
@@ -196,6 +244,29 @@ enum GoodnotesImport {
                     } else {
                         strokes += convert(stroke, k: k)
                     }
+                case .image(let item) where editable[z] != nil:
+                    let record = keep(item.raw)
+                    keptImages.insert(item.attachment)
+                    placed.append(editable[z]!)
+                    converted.append(.init(page: index + 1, kind: "画像", detail: nil))
+                    keptElements.append(KeptElement(page: index + 1, z: z, kind: "image", frame: points(item.frame, scale),
+                                                    record: record, file: "imported/goodnotes/attachments/\(item.attachment)",
+                                                    converted: true))
+                case .textBox(let item) where editable[z] != nil:
+                    let record = keep(item.raw)
+                    placed.append(editable[z]!)
+                    // Lines written on it: ink over it (they no longer move with it).
+                    var lines: [Int] = []
+                    for written in attached[z] ?? [] {
+                        strokes += convert(written.stroke, k: k)
+                        if let raw = written.stroke.raw { lines.append(keep(raw)) }
+                    }
+                    converted.append(.init(page: index + 1, kind: item.kind, detail: item.text.map { String($0.prefix(40)) }))
+                    keptElements.append(KeptElement(page: index + 1, z: z, kind: "textBox", frame: points(frames[z]!, scale),
+                                                    record: record, file: nil, text: item.text, font: item.fontName,
+                                                    fontSize: item.fontSize.map { Double($0 * scale) }, fill: item.fill,
+                                                    textColor: item.textColor, footer: item.footer,
+                                                    strokes: lines.isEmpty ? nil : lines, converted: true))
                 case .image(let item):
                     let record = keep(item.raw)
                     keptImages.insert(item.attachment)
@@ -239,11 +310,30 @@ enum GoodnotesImport {
             var entry = NotePage(id: id, width: Double(size.width), height: Double(size.height),
                                  background: background ?? .template(TemplateLibrary.builtInPlain.id), ink: nil)
             if let overlayPage { entry.overlay = NoteOverlay(attachment: overlay.id, page: overlayPage) }
-            if !strokes.isEmpty {
+            if !strokes.isEmpty || !placed.isEmpty {
                 let file = NoteFormat.pageInkFile(page: id, revision: 1, device: device)
-                try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(PageInkFile(strokes: strokes)),
+                try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(PageInkFile(strokes: strokes + placed.map(PageStroke.element))),
                                               to: folder.appendingPathComponent(file))
                 entry.ink = file
+            }
+            if !placed.isEmpty {
+                entry.elements = placed.count
+                let pictures = Set(placed.compactMap(\.image)).sorted()
+                entry.images = pictures.isEmpty ? nil : pictures
+            }
+            if let words = file.handwriting[page.id.uppercased()], !words.isEmpty {
+                let lines = words.map { word -> SearchIndex.Line in
+                    let r = CGRect(x: word.frame.minX * scale, y: word.frame.minY * scale,
+                                   width: word.frame.width * scale, height: word.frame.height * scale)
+                    return SearchIndex.Line(text: word.text, key: SearchIndex.normalize(word.text), x: Double(r.minX), y: Double(r.minY),
+                                            w: Double(r.width), h: Double(r.height), source: "goodnotes")
+                }
+                handwritingWords += lines.count
+                // Its ink file: the page is read again only once something is written on it.
+                handwriting[id] = HandwritingIndex.Page(ink: entry.ink, strokes: HandwritingRecognizer.hash(strokes),
+                                                        source: "goodnotes", located: true, lines: lines)
+            } else if entry.ink != nil {
+                toRead.append(id)
             }
             pages.append(entry)
             progress?(index + 1, file.pages.count)
@@ -260,6 +350,12 @@ enum GoodnotesImport {
                 }
             }
         }
+        // The pictures brought in as elements: the note's picture files.
+        for (name, data) in pictureFiles {
+            let url = folder.appendingPathComponent(name)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: url.path) { try NoteFileStore.atomicWrite(data, to: url) }
+        }
         // The pictures: one PDF, a page for each note page that has some.
         if let data = overlay.finish() {
             let entry = NoteAttachment(id: overlay.id, file: NoteFormat.attachmentFile(overlay.id), sha256: NoteDocument.sha256(data))
@@ -268,7 +364,9 @@ enum GoodnotesImport {
         }
         let report = Report(source: name, title: file.title.isEmpty ? name : file.title, pages: pages.count,
                             strokes: strokeCount, pasted: pasted, strokesInPictures: strokesInPictures, skipped: skipped,
-                            seconds: CFAbsoluteTimeGetCurrent() - started)
+                            seconds: CFAbsoluteTimeGetCurrent() - started,
+                            handwritingPages: handwriting.count, handwritingWords: handwritingWords,
+                            converted: converted, fonts: fonts.sorted())
         try fm.createDirectory(at: keepFolder, withIntermediateDirectories: true)
         try NoteFileStore.atomicWrite(JSONEncoder().encode(report), to: folder.appendingPathComponent(reportFile))
         if !keptElements.isEmpty {
@@ -279,10 +377,17 @@ enum GoodnotesImport {
 
         // The table of contents last: the commit point of the note.
         let usesTemplate = pages.contains { $0.background.kind == .template }
-        let toc = NoteTOC(id: UUID(), title: name, created: Date(), modified: Date(), unitWidth: unitWidth, pages: pages,
+        let toc = NoteTOC(id: noteID, title: name, created: Date(), modified: Date(), unitWidth: unitWidth, pages: pages,
                           attachments: attachments, templates: usesTemplate ? [TemplateLibrary.builtInPlain] : [])
         try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: folder.appendingPathComponent(NoteFormat.tocFile))
+        // Kept on this device (a cache, not in the note).
+        HandwritingIndex.shared.set(handwriting, note: noteID)
+        HandwritingReader.shared.mark(note: noteID, pages: toRead)
         return report
+    }
+
+    private static func rect(_ rect: CGRect, _ scale: CGFloat) -> CGRect {
+        CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
     }
 
     private static func points(_ rect: CGRect, _ scale: CGFloat) -> [Double] {

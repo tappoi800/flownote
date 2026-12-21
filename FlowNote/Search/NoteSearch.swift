@@ -49,11 +49,16 @@ enum NoteSearch {
             }
         }
         var hits: [Hit] = []
+        let handwriting = HandwritingIndex.shared.file(toc.id)
         for (index, page) in toc.pages.enumerated() {
-            guard page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
-                  let file = indexes[attachment], number < file.pages.count else { continue }
-            hits += matches(key, in: file.pages[number].lines, noteID: toc.id, pageID: page.id, pageIndex: index)
-            // (Handwriting text, when it exists, will be matched here too, from its own index keyed by page id.)
+            if page.background.kind == .pdf, let attachment = page.background.attachment, let number = page.background.page,
+               let file = indexes[attachment], number < file.pages.count {
+                hits += matches(key, in: file.pages[number].lines, noteID: toc.id, pageID: page.id, pageIndex: index)
+            }
+            // The handwriting read on the page (its own lines: a match never runs into the PDF's).
+            if let lines = handwriting.pages[page.id.uuidString]?.lines, !lines.isEmpty {
+                hits += matches(key, in: lines, noteID: toc.id, pageID: page.id, pageIndex: index)
+            }
         }
         return hits
     }

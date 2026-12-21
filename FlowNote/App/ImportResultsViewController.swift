@@ -40,6 +40,15 @@ final class ImportResultsViewController: UITableViewController {
             summary += "絵として貼った要素は\(pages)ページに\(report.pasted.count)個です（動かせませんが、見た目はGoodnotesのとおりです。"
                 + "元のデータはノートの中に取ってあります）。"
         }
+        if let converted = report.converted, !converted.isEmpty {
+            summary += "文字ボックスと画像\(converted.count)個は、FlowNoteのもの（動かして書き直せます）にしました。"
+        }
+        if let fonts = report.fonts, !fonts.isEmpty {
+            summary += "このiPadにない書体は置き換えました：\(fonts.joined(separator: "、"))。"
+        }
+        if let pages = report.handwritingPages, pages > 0 {
+            summary += "Goodnotesが読んだ手書きの文字（\(pages)ページ）を検索に使います。"
+        }
         if report.strokesInPictures > 0 {
             summary += "絵の下にあった線\(report.strokesInPictures)本は、絵と一緒に貼りました。"
         }

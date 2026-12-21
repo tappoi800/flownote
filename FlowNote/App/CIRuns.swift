@@ -435,7 +435,9 @@ extension RootViewController {
                 if case .imported(let url, let report)? = outcomes.first {
                     row["pages"] = report.pages
                     row["strokes"] = report.strokes
-                    row["pasted"] = report.pasted.count
+                    // Pasted as pictures, or brought in as FlowNote's own (text boxes, images).
+                    row["pasted"] = report.pasted.count + (report.converted?.count ?? 0)
+                    row["converted"] = report.converted?.count ?? 0
                     row["note"] = url.lastPathComponent
                 } else {
                     row["pages"] = 0

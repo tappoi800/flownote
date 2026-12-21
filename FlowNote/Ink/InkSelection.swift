@@ -113,6 +113,20 @@ final class InkSelection {
         revision += 1
     }
 
+    /// A link to a note put at the end of the held text box's text, in the look of its last
+    /// characters.
+    func appendLink(_ title: String, to link: NoteLink) {
+        guard strokes.count == 1, var element = strokes[0].element, element.isText else { return }
+        let runs = (element.text ?? []).filter { !$0.t.isEmpty }
+        var run = runs.last ?? element.text?.last ?? TextRun.defaultStyle
+        run.t = title
+        run.l = link
+        element.text = runs + [run]
+        strokes = [InkStroke(element: element)]
+        colorChanged = true
+        revision += 1
+    }
+
     /// The strokes as they should be put back (transform baked into points and widths).
     func placedStrokes() -> [InkStroke] {
         strokes.map { $0.transformed(transform) }

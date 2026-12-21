@@ -116,6 +116,9 @@ final class NoteDocument: NSObject {
     /// for file coordination); runs on `saveQueue`, so it comes after any save in progress.
     static func prepare(_ url: URL, policy: StoragePolicy = .local) throws -> Opening {
         dispatchPrecondition(condition: .notOnQueue(.main))
+        // A note imported from Goodnotes before: its text boxes and images become editable, once
+        // (only notes on this iPad; see `GoodnotesUpgrade`).
+        if !policy.shared, !policy.readOnly { GoodnotesUpgrade.runIfNeeded(url, device: policy.device) }
         // Coordinated: a note (or part of it) only in the cloud is brought in first; this waits
         // here, in the background, never on the main thread.
         let toc = try OpenTimings.measure("1 open: coordinated table-of-contents read") {
@@ -573,6 +576,8 @@ final class NoteDocument: NSObject {
         revisions[id, default: 0] += 1
         dirty.insert(id)
         touch()
+        // Its handwriting is read again later (only marked now).
+        if !policy.readOnly { HandwritingReader.shared.mark(note: self.id, pages: [id]) }
     }
 
     private func touch() {

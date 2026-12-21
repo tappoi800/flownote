@@ -32,9 +32,25 @@ enum TextLinks {
     /// A link's look: the usual blue, underlined (whatever the box's colour).
     static let color = UIColor.link.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
 
+    /// The links to notes in `text` (their ranges and where they go).
+    static func notes(in text: NSAttributedString) -> [(range: NSRange, url: URL)] {
+        var out: [(range: NSRange, url: URL)] = []
+        text.enumerateAttribute(.flowNoteLink, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let url = value as? URL { out.append((range, url)) }
+        }
+        return out
+    }
+
+    /// Every link in `text`: to notes, and web addresses (not inside a link to a note).
+    static func all(in text: NSAttributedString) -> [(range: NSRange, url: URL)] {
+        let notes = notes(in: text)
+        let web = find(in: text.string).filter { w in !notes.contains { NSIntersectionRange($0.range, w.range).length > 0 } }
+        return (notes + web).sorted { $0.range.location < $1.range.location }
+    }
+
     /// The links in `storage` given their look (drawing).
     static func style(_ storage: NSTextStorage) {
-        let links = find(in: storage.string)
+        let links = all(in: storage)
         guard !links.isEmpty else { return }
         storage.beginEditing()
         for link in links {
@@ -154,10 +170,10 @@ final class BoxText: SelectableText {
         return i
     }
 
-    /// The web link at `p` (own space), if any.
+    /// The link at `p` (own space), if any: a web address or a note (`NoteLink.url`).
     func link(at p: CGPoint, slop: CGFloat) -> URL? {
         guard let i = characterIndex(at: p, slop: slop) else { return nil }
-        return TextLinks.find(in: string as String).first { NSLocationInRange(i, $0.range) }?.url
+        return TextLinks.all(in: storage).first { NSLocationInRange(i, $0.range) }?.url
     }
 }
 
@@ -277,6 +293,20 @@ final class TextSelectionView: UIView, UITextInput {
     var onCopy: ((String) -> Void)?
     /// CI: what the text interaction asked and was told.
     var log: ((String) -> Void)?
+    /// CI: the questions iOS asked, and the time spent answering them (main thread).
+    static var measuring = false
+    static var asked = 0
+    static var answering: CFTimeInterval = 0
+    @inline(__always) private func timed<T>(_ answer: () -> T) -> T {
+        FrameLog.shared.selecting()
+        guard Self.measuring else { return answer() }
+        let start = CACurrentMediaTime()
+        defer {
+            Self.asked += 1
+            Self.answering += CACurrentMediaTime() - start
+        }
+        return answer()
+    }
     private(set) var source: SelectableText?
     /// CI: nothing selected told to iOS as a caret at the text's start (as before), to compare.
     static var emptyIsCaret = false
@@ -568,13 +598,15 @@ final class TextSelectionView: UIView, UITextInput {
     func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection { .leftToRight }
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
-    func firstRect(for range: UITextRange) -> CGRect {
+    func firstRect(for range: UITextRange) -> CGRect { timed { firstRectNow(range) } }
+    private func firstRectNow(_ range: UITextRange) -> CGRect {
         log?("firstRect")
         guard let source, let r = range as? Span else { return .null }
         return source.lineRects(NSRange(location: r.a, length: r.b - r.a)).first.map(scaled) ?? caretRect(for: Position(r.a))
     }
 
-    func caretRect(for position: UITextPosition) -> CGRect {
+    func caretRect(for position: UITextPosition) -> CGRect { timed { caretRectNow(position) } }
+    private func caretRectNow(_ position: UITextPosition) -> CGRect {
         guard let source else { return .null }
         var r = scaled(source.caretRect(index(position)))
         r.size.width = 2
@@ -582,14 +614,16 @@ final class TextSelectionView: UIView, UITextInput {
         return r
     }
 
-    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { timed { rectsAnswer(range) } }
+    private func rectsAnswer(_ range: UITextRange) -> [UITextSelectionRect] {
         log?("rects \((range as? Span).map { "\($0.a)-\($0.b)" } ?? "?")")
         guard let source, let r = range as? Span, r.b > r.a else { return [] }
         let lines = source.lineRects(NSRange(location: r.a, length: r.b - r.a)).map(scaled)
         return lines.enumerated().map { i, rect in SelectionRect(rect, starts: i == 0, ends: i == lines.count - 1) }
     }
 
-    func closestPosition(to point: CGPoint) -> UITextPosition? {
+    func closestPosition(to point: CGPoint) -> UITextPosition? { timed { closestNow(point) } }
+    private func closestNow(_ point: CGPoint) -> UITextPosition? {
         guard let source else { return nil }
         let i = source.closestIndex(own(point))
         log?("closest \(Int(point.x)),\(Int(point.y)) -> \(i)")
@@ -602,7 +636,8 @@ final class TextSelectionView: UIView, UITextInput {
         return Position(min(max(p.i, r.a), r.b))
     }
 
-    func characterRange(at point: CGPoint) -> UITextRange? {
+    func characterRange(at point: CGPoint) -> UITextRange? { timed { characterRangeNow(point) } }
+    private func characterRangeNow(_ point: CGPoint) -> UITextRange? {
         guard let source, let i = source.characterIndex(at: own(point), slop: 6 / max(zoom, 0.0001)) else {
             log?("char at \(Int(point.x)),\(Int(point.y)) none")
             return nil
@@ -611,7 +646,8 @@ final class TextSelectionView: UIView, UITextInput {
         return Span(i, i + 1)
     }
 
-    func text(in range: UITextRange) -> String? {
+    func text(in range: UITextRange) -> String? { timed { textNow(range) } }
+    private func textNow(_ range: UITextRange) -> String? {
         guard let source, let r = range as? Span else {
             log?("text in ? nil")
             return nil
