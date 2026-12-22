@@ -328,6 +328,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func setSearchStrip(shown: Bool) {
         guard shown != searchStripShown else { return }
         searchStripShown = shown
+        layoutPageNumber()
         let strip = searchStrip ?? makeSearchStrip()
         if shown {
             strip.show(query: searchPanel?.query ?? "", count: searchHits.count)
@@ -357,6 +358,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                  width: width, height: max(view.bounds.height - ChromeStyle.toolBarHeight, 0))
         }
         if let strip = searchStrip, searchStripShown { strip.frame = stripFrame(shown: true) }
+        layoutPageNumber()
         let pages = pagesFrame
         for v in [metalView, scrollView, overlay.view] where v.frame != pages { v.frame = pages }
     }
@@ -724,6 +726,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onInsertScrollStart: ((Bool) -> Void)?
 
     private let scrollView = UIScrollView()
+    /// "40 / 79" while the note is scrolled by hand (not in the link viewer).
+    private let pageNumber = PageNumberView()
+
+    /// The note is being left: the page number goes at once (it is not in the picture that fades).
+    func hidePageNumber() { pageNumber.hide() }
+
+    private func layoutPageNumber() {
+        let strip = searchStripShown ? SearchStyle.stripHeight + view.safeAreaInsets.bottom : 0
+        pageNumber.place(left: pagesShift, bottom: view.bounds.height - strip)
+    }
+
     /// What covers the top of the pages (the link viewer's buttons; 0 in the editor): the first
     /// page starts below it and the scroll bar runs below it; scrolled, the pages pass under it.
     /// Fixed in points: the same at every zoom, size and orientation.
@@ -1391,6 +1404,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hidePageNumber()
         FrameLog.shared.stop()
         if selection != nil { commitSelection() }
         syncToNote()
@@ -1547,6 +1561,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - Controls (prototype)
 
     private func setUpControls() {
+        if !isViewer { view.addSubview(pageNumber) }
         toolSwitch.selectedSegmentIndex = 0
         toolSwitch.addTarget(self, action: #selector(toolSwitched), for: .valueChanged)
         toolSwitch.accessibilityIdentifier = "toolSwitch"
@@ -1890,6 +1905,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard layoutWidth > 0 else { return }
         let start = CACurrentMediaTime()
         OpenTimings.measure("add: editor applies the difference") { applyStructureChange() }
+        pageNumber.pagesChanged(page: currentPageIndex, count: note.pageCount)
         FrameLog.shared.mark(String(format: "ページの並びを反映 %.1fms", (CACurrentMediaTime() - start) * 1000))
     }
 
@@ -2426,6 +2442,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        pageNumber.zoomed(scrollView)
         centerContent()
     }
 
@@ -2617,6 +2634,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let x = min(max(scrollView.contentOffset.x, minX), maxX)
             if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
         }
+        if !isViewer { pageNumber.scrolled(scrollView, page: { currentPageIndex }, count: note.pageCount) }
         if textEditor == nil, caretScrollTarget == nil { shrinkKeyboardInset() }
         defer { if Self.scrollProbe { recordScrollProbe() } }
         guard scrollView.isDragging, !viewingOnly, !readingMode else { return }
@@ -2687,6 +2705,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         FrameLog.shared.mark(decelerate ? "指を離した（慣性あり）" : "指を離した")
         if !decelerate {
             snapContentOffset()
+            pageNumber.stopped()
             onViewStateChange?(currentViewState())
         }
     }
@@ -2694,6 +2713,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         FrameLog.shared.mark("スクロール停止")
         snapContentOffset()
+        pageNumber.stopped()
         onViewStateChange?(currentViewState())
     }
 
@@ -3767,6 +3787,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        pageNumber.dragBegan(scrollView)
         caretScrollTarget = nil
         dropPicture("scroll")
         overlay.hidePaste()
