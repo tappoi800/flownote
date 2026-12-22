@@ -357,6 +357,25 @@ final class LargeLibraryTests: XCTestCase {
         XCTAssertTrue(top.titlesForTesting.contains(folderName))
     }
 
+    /// The app's window keeps the keyboard's focus search out of the home screen and notes, not
+    /// out of sheets; a field in it is typed in as always.
+    func testTheWindowIsOnlySearchedForFocusUnderASheet() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = ActivityWindow(windowScene: scene), root = UIViewController(), field = UITextField(frame: CGRect(x: 10, y: 100, width: 200, height: 40))
+        root.view.addSubview(field)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        XCTAssertNil(window.focusItemContainer)
+        XCTAssertTrue(field.becomeFirstResponder())
+        XCTAssertTrue(field.isFirstResponder)
+        field.insertText("講義")
+        XCTAssertEqual(field.text, "講義")
+        root.present(UIViewController(), animated: false)
+        wait(until: { root.presentedViewController != nil })
+        XCTAssertNotNil(window.focusItemContainer)
+    }
+
     // MARK: Covers
 
     func testCoversAreSmallAndKeptUpToALimit() throws {

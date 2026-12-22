@@ -82,4 +82,16 @@ final class ActivityWindow: UIWindow {
         }
         super.sendEvent(event)
     }
+
+    // With a keyboard connected, iPadOS looks for what Tab and the arrow keys could go to: through
+    // every view of the window, again whenever a list scrolls or a screen changes (measured: 60-240
+    // ms on the main thread each time with a long list; asking only the list to stay out did not
+    // help). Nothing in the home screen or a note is chosen that way, so there is nothing to look
+    // for; sheets and questions, which are, are looked through as always. (Typing in a field and
+    // key commands do not go this way.)
+
+    private var isLookedThrough: Bool { rootViewController?.presentedViewController != nil }
+
+    override var focusItemContainer: UIFocusItemContainer? { isLookedThrough ? super.focusItemContainer : nil }
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { isLookedThrough ? super.preferredFocusEnvironments : [] }
 }
