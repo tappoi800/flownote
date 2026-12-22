@@ -37,7 +37,6 @@ final class CoverDrawing {
 
     /// The covers left over, whenever the iPad allows big jobs.
     func drawTheRest() {
-        guard !NoteLibrary.shared.policy.readOnly else { return }
         BackgroundWork.shared.add(.leftCovers, .init(quiet: { HandwritingReader.longQuiet }, allowed: { [weak self] in
             BackgroundWork.shared.mayDoBigJobs() && self?.nextLeft() != nil
         }, run: { [weak self] turn, done in
@@ -48,6 +47,7 @@ final class CoverDrawing {
 
     private func nextLeft() -> NoteLibrary.Entry? {
         let library = NoteLibrary.shared
+        guard !library.policy.readOnly else { return nil }  // (nothing is written when only viewing)
         return library.entries.first { $0.cover == nil && $0.id != nil && !failed.contains($0.key) && library.openDocument(at: $0.url) == nil }
     }
 
@@ -77,7 +77,11 @@ final class CoverDrawing {
     static func drawAll(_ entries: [NoteLibrary.Entry], mayGoOn: () -> Bool) {
         for entry in entries where entry.cover == nil && entry.id != nil {
             guard mayGoOn(), BackgroundWork.isCoolEnough else { return }
-            if autoreleasepool(invoking: { NoteThumbnail.writeMissing(for: entry.url, mayGoOn: mayGoOn) }) { NoteLibrary.shared.coverDrawn(entry.url) }
+            if autoreleasepool(invoking: { NoteThumbnail.writeMissing(for: entry.url, mayGoOn: mayGoOn) }) {
+                NoteLibrary.shared.coverDrawn(entry.url)
+            } else if mayGoOn() {
+                DispatchQueue.main.async { shared.failed.insert(entry.key) }
+            }
         }
     }
 }

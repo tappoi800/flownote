@@ -153,6 +153,7 @@ final class NoteLibrary {
     /// before any note is open. Directories are made (in the background) unless viewing only.
     func use(root: URL, trash: URL, policy: StoragePolicy) {
         precondition(openNotes.isEmpty && opening.isEmpty, "the library moves before any note is open")
+        awaitsPlace = false
         let same = root == self.root && isFresh
         self.root = root
         self.trash = trash
@@ -256,7 +257,10 @@ final class NoteLibrary {
 
     /// The same note whatever form its URL has (a package URL may end with "/" or not).
     static func key(_ url: URL) -> String {
-        url.standardizedFileURL.path
+        // (iCloud's folder is given with "/private" in front or without; the system takes it away
+        // only for files that are there.)
+        let path = url.standardizedFileURL.path
+        return path.hasPrefix("/private/var/") ? String(path.dropFirst(8)) : path
     }
 
     /// The library as it is known (main thread): kept from the last run at first, then as looks at
@@ -274,11 +278,16 @@ final class NoteLibrary {
     /// The kept listing is being read; it is there.
     private var readingKept = false
     private var hasKept = false
+    /// Where the notes are is being found out (`use` says it): nothing is read before.
+    var awaitsPlace = false
 
     /// The listing of the last run: the home screen is there at once. One that is missing, damaged
     /// or of another form is as none.
     private func showKept() {
-        guard let file = keepsListingIn?(policy), !isFresh else { return }
+        guard let file = keepsListingIn?(policy), !isFresh else {
+            if shown { lookWhenShown() }
+            return
+        }
         let root = self.root
         readingKept = true
         let log = LaunchLog.begin("保存した一覧を読む")
@@ -354,7 +363,7 @@ final class NoteLibrary {
     func lookWhenShown() {
         shown = true
         followed = true
-        guard !readingKept else { return }
+        guard !readingKept, !awaitsPlace else { return }  // (`showKept` goes on)
         guard isFresh || hasKept else { return refreshList() }
         want { wanted in for open in self.openNotes.values { if let place = self.place(of: open.document.url) { wanted.notes.insert(place) } } }
     }
@@ -364,13 +373,13 @@ final class NoteLibrary {
     func changed(at urls: [URL]) {
         want { wanted in
             for url in urls {
-                if let folder = self.folderPath(of: url.deletingLastPathComponent()) { wanted.folders.insert(self.knownFolder(folder)) }
+                if let folder = self.folderPath(of: url.deletingLastPathComponent()) { wanted.folders.insert(folder) }
             }
         }
     }
 
     /// This folder's contents changed. Any thread.
-    func changed(in folder: String) { want { $0.folders.insert(self.knownFolder(folder)) } }
+    func changed(in folder: String) { want { $0.folders.insert(folder) } }
 
     /// Notes whose files changed, came or went, each by itself (iCloud's news; a note closed).
     /// Any thread.
@@ -380,12 +389,7 @@ final class NoteLibrary {
     func notesChanged(keys: Set<String>) {
         let top = Self.key(root) + "/"
         let places = keys.compactMap { $0.hasPrefix(top) ? String($0.dropFirst(top.count)) : nil }
-        want { wanted in
-            for place in places {
-                let folder = place.lastIndex(of: "/").map { String(place[..<$0]) } ?? "", known = self.knownFolder(folder)
-                if known == folder { wanted.notes.insert(place) } else { wanted.folders.insert(known) }
-            }
-        }
+        want { $0.notes.formUnion(places) }
     }
 
     /// A cover was drawn: only that note's picture changes in the lists. Any thread.
@@ -395,8 +399,8 @@ final class NoteLibrary {
         want { $0.covers[key] = stamp }
     }
 
-    /// The folder if it is known, else the nearest one above it that is.
-    private func knownFolder(_ path: String) -> String {
+    /// The folder if the listing knows it, else the nearest one above it that it knows.
+    private static func known(_ path: String, _ listing: NoteListing) -> String {
         var path = path
         while !path.isEmpty, listing.folder(path) == nil { path = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? "" }
         return path
@@ -467,7 +471,7 @@ final class NoteLibrary {
         } else if !now.folders.isEmpty || !now.notes.isEmpty {
             looksForTesting.parts += 1
         }
-        let looker = LibraryLooker(root: root, open: openTOCs()), check = self.check
+        let looker = LibraryLooker(root: root, open: openTOCs()), check = self.check, wasFresh = isFresh, top = Self.key(root)
         let log = LaunchLog.begin(all ? "一覧の読み直し（全部）" : now.folders.isEmpty && now.notes.isEmpty ? "表紙を一覧に反映"
             : "一覧の更新（フォルダ\(now.folders.count)、ノート\(now.notes.count)）")
         let work = { [weak self] in
@@ -480,18 +484,25 @@ final class NoteLibrary {
                 }
                 self?.watchFolders(next.folders)
             } else {
+                func folder(of place: String) -> String { place.lastIndex(of: "/").map { String(place[..<$0]) } ?? "" }
+                // (A folder is watched before it is read: nothing that comes meanwhile is missed.)
+                let watch = { (path: String) in
+                    if !path.isEmpty { self?.watchFolder(root.appendingPathComponent(path, isDirectory: true), isTop: false) }
+                }
                 var found = LibraryLooker.Found()
-                for path in now.folders where found.folders[path] == nil { looker.look(in: path, into: &found) { base.folder($0) != nil } }
-                var partly = Set<String>()
-                for place in now.notes {
-                    let url = root.appendingPathComponent(place, isDirectory: true), key = Self.key(url)
-                    let folder = place.lastIndex(of: "/").map { String(place[..<$0]) } ?? ""
-                    guard found.folders[folder] == nil else { continue }
-                    found.notes[key] = .some(looker.note(url, folder: folder))
-                    partly.insert(folder)
+                // Folders not known yet are found from the nearest one that is.
+                let unknown = now.notes.map(folder).filter { Self.known($0, base) != $0 }
+                for path in Set(now.folders.union(unknown).map { Self.known($0, base) }) where found.folders[path] == nil {
+                    looker.look(in: path, into: &found, entering: watch) { base.folder($0) != nil }
+                }
+                var partly = Set(now.covers.keys.compactMap { base.entry(at: $0)?.folder })
+                for place in now.notes where found.folders[folder(of: place)] == nil {
+                    let url = root.appendingPathComponent(place, isDirectory: true)
+                    found.notes[top + "/" + place] = .some(looker.note(url, folder: folder(of: place)))
+                    partly.insert(folder(of: place))
                 }
                 next = base.changed(by: found).with(covers: now.covers)
-                check?.forget(Set(found.folders.keys), whole: true)
+                check?.putIn(found)
                 check?.forget(partly, whole: false)
                 if !found.folders.isEmpty { self?.watchFolders(next.folders) }
             }
@@ -509,6 +520,7 @@ final class NoteLibrary {
                 if all { self.isFresh = true }
                 let onlyCovers = !all && now.folders.isEmpty && now.notes.isEmpty
                 self.put(next, same: same, covers: onlyCovers ? Set(now.covers.keys) : nil)
+                if all, !wasFresh { NotificationCenter.default.post(name: .flowNoteLibraryChecked, object: self) }
                 served.forEach { $0(self.listing.entries) }
                 self.lookSoon()
             }

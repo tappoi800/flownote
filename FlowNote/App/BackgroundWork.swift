@@ -76,7 +76,7 @@ final class BackgroundWork {
     private var notBefore: [Kind: CFTimeInterval] = [:]
     /// Taken away while their turn was under way.
     private var removed = Set<Kind>()
-    private var current: (kind: Kind, turn: Turn)?
+    private var current: (kind: Kind, turn: Turn, job: Job)?
     private let lock = NSLock()
     /// The turn under way, for `interrupt` (any thread).
     private var running: Turn?
@@ -91,7 +91,11 @@ final class BackgroundWork {
         let center = NotificationCenter.default
         for name in [UIDevice.batteryStateDidChangeNotification, UIApplication.didBecomeActiveNotification,
                      ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look() })
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // (Unplugged, hot...: what needed it stops.)
+                if let now = self?.current, !now.job.allowed() { now.turn.stop() }
+                self?.look()
+            })
         }
         // (If no screen ever says so.)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.screenShown() }
@@ -170,7 +174,7 @@ final class BackgroundWork {
 
     private func start(_ kind: Kind, _ job: Job) {
         let turn = Turn(kind.name)
-        current = (kind, turn)
+        current = (kind, turn, job)
         lock.lock()
         running = turn
         lock.unlock()

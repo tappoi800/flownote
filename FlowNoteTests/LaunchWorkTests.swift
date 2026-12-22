@@ -137,6 +137,54 @@ final class LaunchWorkTests: XCTestCase {
         }
     }
 
+    /// Folders renamed, moved and deleted here while the check is left off half way: nothing of
+    /// their old places comes back at its end.
+    func testChangesWhileTheCheckIsLeftOffAreNotUndone() throws {
+        try makeLibrary()
+        for stopAfter in [2, 5, 8, 11, 14, 17] {
+            let next = startAgain()
+            // Left off after so many files.
+            let check = LibraryCheck(), looker = LibraryLooker(root: root, open: [:])
+            var asked = 0
+            guard !check.go(looker, entering: { _ in }, { asked += 1; return asked <= stopAfter }) else { continue }
+            let folder = next.folders.contains { $0.path == "物理" } ? "物理" : "力学", other = folder == "物理" ? "力学" : "物理"
+            try FileManager.default.moveItem(at: root.appendingPathComponent(folder), to: root.appendingPathComponent(other))
+            var look = LibraryLooker.Found()
+            looker.look(in: "", into: &look, known: { $0 != other && next.folder($0) != nil })
+            let base = next.listing.changed(by: look)
+            check.putIn(look)
+            while !check.go(looker, entering: { _ in }, { true }) {}
+            let truth = NoteLibrary.scanAll(root: root, open: [:], thumbnails: true), end = base.changed(by: check.found)
+            XCTAssertEqual(end.folders.map(\.path), truth.folders.map(\.path), "\(stopAfter)")
+            XCTAssertEqual(end.entries.map(\.key), truth.entries.map(\.key), "\(stopAfter)")
+            refresh(library)
+        }
+    }
+
+    /// Nothing is read before it is known where the notes are; then the kept library is shown.
+    func testNothingIsReadBeforeThePlaceIsKnown() throws {
+        try makeLibrary()
+        library.listing.keep(in: kept, root: root)
+        let file = kept!, next = NoteLibrary(root: root, keepsListingIn: { _ in file })
+        next.awaitsPlace = true
+        next.lookWhenShown()
+        pause(0.4)
+        XCTAssertTrue(next.entries.isEmpty)
+        next.use(root: root, trash: next.trash, policy: .local)
+        wait(until: { !next.entries.isEmpty })
+        pause(0.4)
+        XCTAssertEqual(next.looksForTesting.whole, 0)
+        // Nothing kept: read at once, as it is shown.
+        try FileManager.default.removeItem(at: kept)
+        let bare = NoteLibrary(root: root, keepsListingIn: { _ in file })
+        bare.awaitsPlace = true
+        bare.lookWhenShown()
+        bare.use(root: root, trash: bare.trash, policy: .local)
+        wait(until: { !bare.entries.isEmpty })
+        XCTAssertEqual(bare.looksForTesting.whole, 1)
+        assertRight(bare)
+    }
+
     // MARK: Single changes
 
     /// Each change here (and in the Files app, in a folder watched) looks only at where it was.
@@ -192,6 +240,7 @@ final class LaunchWorkTests: XCTestCase {
         XCTAssertEqual(CloudWatcher.firstNews(last, kept: [:], listed: Set(keys)), [])
         // On their way up: no news.
         XCTAssertEqual(CloudWatcher.firstNews(last.mapValues { _ in item(1, uploading: true) }, kept: last, listed: Set(keys)), [])
+        XCTAssertEqual(CloudWatcher.firstNews(last, kept: last, listed: Set(keys), unread: ["/n/8.flownote"]), ["/n/8.flownote"], "it may have arrived")
         XCTAssertEqual(CloudWatcher.firstNews([:], kept: last, listed: Set(keys)), [], "iCloud not ready is not a library emptied")
 
         var now = last

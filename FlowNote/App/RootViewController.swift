@@ -234,6 +234,7 @@ final class RootViewController: UIViewController {
             // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
             // The library shows meanwhile, without being remembered as this window's tabs.
             restoringSession = true
+            NoteLibrary.shared.awaitsPlace = CloudStorage.shared.location == nil
             showRemembered()
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
@@ -1201,7 +1202,10 @@ final class RootViewController: UIViewController {
         }
         if gone.isEmpty { refresh() } else { dropTabs(gone) }
         guard looksAgain else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.followLibrary() }
+        // (Everything is read once more before a tab goes for good.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            library.refreshList { [weak self] _ in self?.followLibrary() }
+        }
     }
 
     // MARK: - CI

@@ -357,10 +357,11 @@ final class CloudWatcher: NSObject {
     /// iCloud's first word in a run, against what was kept of its last one and the notes the
     /// library knows (by `NoteLibrary.key`): the notes to look at — new here, gone, or changed since.
     /// Hearing of a note that is known and as it was is no news.
-    static func firstNews(_ now: [String: Item], kept: [String: Item], listed: Set<String>) -> Set<String> {
+    /// `unread`: known only by their names (not on this device when they were looked at).
+    static func firstNews(_ now: [String: Item], kept: [String: Item], listed: Set<String>, unread: Set<String> = []) -> Set<String> {
         // (Nothing at all: iCloud is not ready, not a library emptied.)
         guard !now.isEmpty else { return [] }
-        var news = Set<String>()
+        var news = unread
         for (key, item) in now {
             if let old = kept[key] {
                 if item.here != old.here || item.changed != old.changed || item.size != old.size || !listed.contains(key) { news.insert(key) }
@@ -412,6 +413,7 @@ final class CloudWatcher: NSObject {
         }
         guard hasAnswer else { return done(false) }
         let library = NoteLibrary.shared, listed = Set(library.entries.map(\.key)), root = library.root
+        let unread = Set(library.entries.filter { $0.id == nil }.map(\.key))
         queue.addOperation { [weak self] in
             guard let self else { return DispatchQueue.main.async { done(true) } }
             var (next, items) = self.gathering ?? (0, [:])
@@ -428,7 +430,7 @@ final class CloudWatcher: NSObject {
             self.gathering = nil
             self.isGathered = true
             self.known = items
-            let news = Self.firstNews(items, kept: Self.kept(root), listed: listed)
+            let news = Self.firstNews(items, kept: Self.kept(root), listed: listed, unread: unread)
             Self.keep(items, root)
             query.enableUpdates()
             DispatchQueue.main.async {

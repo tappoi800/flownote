@@ -99,15 +99,17 @@ struct LibraryLooker {
         var isEmpty: Bool { folders.isEmpty && notes.isEmpty && gone.isEmpty }
     }
 
-    /// A folder, and everything in those of its folders `known` does not know yet.
-    func look(in path: String, into found: inout Found, known: (String) -> Bool) {
+    /// A folder, and everything in those of its folders `known` does not know yet. `entering`: a
+    /// folder is about to be read.
+    func look(in path: String, into found: inout Found, entering: (String) -> Void = { _ in }, known: (String) -> Bool) {
+        entering(path)
         guard let reader = Reader(path, self), reader.read() else {
             found.gone.insert(path)
             return
         }
         found.folders[path] = reader.look
         for folder in reader.look.folders where !known(folder.path) && found.folders[folder.path] == nil {
-            look(in: folder.path, into: &found, known: known)
+            look(in: folder.path, into: &found, entering: entering, known: known)
         }
     }
 }
@@ -137,6 +139,25 @@ final class LibraryCheck {
             waiting += reader.look.folders.map(\.path).filter { found.folders[$0] == nil }
             self.reader = nil
         }
+    }
+
+    /// A look by itself found this meanwhile: what the check found of the same folders is old, and
+    /// folders that are not there any more go with everything in them.
+    func putIn(_ look: LibraryLooker.Found) {
+        func isGone(_ path: String) -> Bool {
+            if look.gone.contains(where: { !$0.isEmpty && (path == $0 || path.hasPrefix($0 + "/")) }) { return true }
+            for (above, now) in look.folders where !path.isEmpty && path != above && (above.isEmpty || path.hasPrefix(above + "/")) {
+                // Its folder directly in the one looked at.
+                let rest = path.dropFirst(above.isEmpty ? 0 : above.count + 1)
+                let child = (above.isEmpty ? "" : above + "/") + (rest.firstIndex(of: "/").map { rest[..<$0] } ?? rest)
+                if !now.folders.contains(where: { $0.path == child }) { return true }
+            }
+            return false
+        }
+        for path in Array(found.folders.keys) where isGone(path) { found.folders[path] = nil }
+        waiting.removeAll(where: isGone)
+        if let path = reader?.path, isGone(path) { reader = nil }
+        forget(Set(look.folders.keys), whole: true)
     }
 
     /// These folders were looked at by themselves meanwhile (`whole`), or notes in them: what was

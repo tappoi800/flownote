@@ -225,6 +225,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     /// Covers came: only those notes' rows.
     private func coversChanged(_ keys: Set<String>) {
+        guard onScreen else { return }  // (seen as different when it is shown again)
         var rows: [IndexPath] = []
         for (i, item) in items.enumerated() {
             guard case .note(var entry) = item, keys.contains(entry.key), let now = NoteLibrary.shared.listing.entry(at: entry.key) else { continue }
@@ -232,7 +233,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             items[i] = .note(entry)
             rows.append(IndexPath(item: i, section: 0))
         }
-        guard onScreen, !rows.isEmpty else { return }
+        guard !rows.isEmpty else { return }
         changesForTesting.single += rows.count
         collectionView.reconfigureItems(at: rows)
     }

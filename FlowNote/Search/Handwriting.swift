@@ -268,8 +268,9 @@ final class HandwritingReader {
     private var log: [(note: UUID, page: UUID, why: String)] = []
     var readLog: [(note: UUID, page: UUID, why: String)] { locked { log } }
 
-    /// The next marking of every note goes on from here.
-    private var markedUpTo = 0
+    /// The notes already gone through by `markEveryNoteOnce` in this run.
+    private var markedNotes = Set<UUID>()
+    private var observer: NSObjectProtocol?
 
     init() {
         UserActivity.shared.whenBusy { [weak self] in self?.interrupt() }
@@ -285,6 +286,11 @@ final class HandwritingReader {
     /// whenever the iPad allows it. (Not in tests and CI runs that read when they mean to.)
     func begin() {
         UIDevice.current.isBatteryMonitoringEnabled = true
+        // (Notes that could not be read before may be there now.)
+        observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.locked { self?.leftDone = false }
+            BackgroundWork.shared.look()
+        }
         BackgroundWork.shared.add(.marks, .init(quiet: { 2 }, run: { [weak self] turn, done in
             guard let self else { return done(true) }
             self.io.async {
@@ -300,7 +306,7 @@ final class HandwritingReader {
     /// The pages written in this run, once everything has been still for 3 seconds.
     private func askToReadWritten() {
         guard Thread.isMainThread else { return DispatchQueue.main.async { self.askToReadWritten() } }
-        guard !BackgroundWork.shared.has(.writtenHandwriting) else { return }
+        guard !BackgroundWork.shared.has(.writtenHandwriting) else { return BackgroundWork.shared.look() }
         BackgroundWork.shared.add(.writtenHandwriting, .init(quiet: { Self.quiet }, allowed: { [weak self] in
             self.map { reader in reader.locked { !reader.written.isEmpty } } ?? false
         }, run: { [weak self] turn, done in
@@ -596,6 +602,7 @@ final class HandwritingReader {
             }
             switch autoreleasepool(invoking: { readPage(page, note: note, url: url, toc: toc, policy: policy, reading) }) {
             case .stopped: break loop
+            case .later: continue
             case .read(let entry): read[id] = entry
             case .same: break
             }
@@ -617,6 +624,8 @@ final class HandwritingReader {
         case same
         /// Stopped before it was done: the page stays marked.
         case stopped
+        /// Its ink is only in iCloud now: not waited for, the page stays marked.
+        case later
     }
 
     private func readPage(_ page: NotePage, note: UUID, url: URL, toc: NoteTOC, policy: StoragePolicy, _ reading: HandwritingReading) -> PageResult {
@@ -625,6 +634,9 @@ final class HandwritingReader {
         guard let file = page.ink else {
             return .read(HandwritingIndex.Page(ink: nil, strokes: "", source: "ink", located: true, lines: []))
         }
+        if policy.shared, reading.kind == .left,
+           let here = try? url.appendingPathComponent(file).resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+           here == .notDownloaded { return .later }
         guard let ink = try? NoteFileStore.readInk(at: url, file: file, policy: policy) else { return .same }
         let strokes = ink.filter { $0.e == nil }
         let hash = HandwritingRecognizer.hash(strokes)
@@ -644,22 +656,25 @@ final class HandwritingReader {
         let key = "FlowNoteHandwritingMarkedAll1"
         guard !UserDefaults.standard.bool(forKey: key) else { return done(true) }
         guard library.isFresh else { return done(false) }  // once the library was looked over
-        let entries = library.entries.sorted { $0.key < $1.key }
+        let entries = library.entries
         queue.async {
-            var next = self.locked { self.markedUpTo }
-            while next < entries.count, turn.mayGoOn {
-                let entry = entries[next]
-                next += 1
-                guard let id = entry.id, let toc = try? NoteFileStore.readTOC(at: entry.url) else { continue }
+            var ended = true
+            for entry in entries {
+                guard let id = entry.id, !self.markedNotes.contains(id) else { continue }
+                guard turn.mayGoOn else {
+                    ended = false
+                    break
+                }
+                self.markedNotes.insert(id)  // (only here, on `queue`)
+                guard let toc = try? NoteFileStore.readTOC(at: entry.url) else { continue }
                 let pages = toc.pages.filter { page in
                     guard let ink = page.ink else { return false }
                     return HandwritingIndex.shared.page(id, page.id)?.ink != ink
                 }.map(\.id)
                 self.mark(note: id, pages: pages, written: false)
             }
-            self.locked { self.markedUpTo = next }
             // (Marked on storage first.)
-            let ended = next >= entries.count && self.io.sync(execute: { () -> Bool in
+            ended = ended && self.io.sync(execute: { () -> Bool in
                 self.load()
                 return self.writeLeft()
             })
