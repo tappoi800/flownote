@@ -317,22 +317,11 @@ extension CloudStorage {
 // MARK: - Watching iCloud Drive
 
 /// Watches FlowNote's iCloud Drive folder: notes another device added, changed, renamed or
-/// deleted, and how far each note is synced (shown small in the library). The query's results
-/// are gone through on a background queue; the main thread only gets the outcome.
-///
-/// The sync states come from iCloud's metadata, which is not always right (reported for
-/// iOS 18.4 and later): they are only shown, never used to decide whether a file is there.
+/// deleted. What iCloud says of each note is gone through on a background queue; it only decides
+/// which notes' files are looked at again, never whether a file is there.
 final class CloudWatcher: NSObject {
     static let shared = CloudWatcher()
 
-    enum State: Equatable {
-        case synced
-        case syncing
-        case cloudOnly
-    }
-
-    /// Per note (`NoteLibrary.key` of its URL). Main thread.
-    private(set) var states: [String: State] = [:]
     private var query: NSMetadataQuery?
     private let queue: OperationQueue = {
         let queue = OperationQueue()
@@ -344,10 +333,13 @@ final class CloudWatcher: NSObject {
     private var tokens: [NSObjectProtocol] = []
     /// What iCloud last said of each note (the query's queue).
     private var known: [String: Item] = [:]
+    /// The first word on every note was gone through (the query's queue).
+    private var isGathered = false
+    /// The first going through, where it was left off (a touch), by place in the query's results.
+    private var gathering: (next: Int, items: [String: Item])?
 
-    /// What decides whether the library must be read again.
-    struct Item: Equatable {
-        var state: State
+    /// What decides whether a note is looked at again.
+    struct Item: Codable, Equatable {
         /// The files on this device: iCloud's word for how new they are, when they changed, their size.
         var here: String?
         var changed: Date?
@@ -358,81 +350,167 @@ final class CloudWatcher: NSObject {
         /// changes nothing here: with thousands of notes on their way up that comes all the time.)
         func isNews(after old: Item?) -> Bool {
             guard let old else { return true }
-            if here != old.here || changed != old.changed || size != old.size { return true }
-            return self != old && !uploading && !old.uploading
+            return here != old.here || changed != old.changed || size != old.size
         }
     }
 
-    /// Main thread (starting a query returns at once; the gathering runs elsewhere).
+    /// iCloud's first word in a run, against what was kept of its last one and the notes the
+    /// library knows (by `NoteLibrary.key`): the notes to look at — new here, gone, or changed since.
+    /// Hearing of a note that is known and as it was is no news.
+    static func firstNews(_ now: [String: Item], kept: [String: Item], listed: Set<String>) -> Set<String> {
+        // (Nothing at all: iCloud is not ready, not a library emptied.)
+        guard !now.isEmpty else { return [] }
+        var news = Set<String>()
+        for (key, item) in now {
+            if let old = kept[key] {
+                if item.here != old.here || item.changed != old.changed || item.size != old.size || !listed.contains(key) { news.insert(key) }
+            } else if !listed.contains(key) {
+                news.insert(key)
+            }
+        }
+        // Known, and iCloud does not have it: moved or deleted elsewhere (or only not sent yet).
+        news.formUnion(listed.subtracting(now.keys))
+        return news
+    }
+
+    /// Main thread, when the notes' place is known: iCloud is asked once the first screen is there
+    /// and still (the notes on this device are shown meanwhile, and a note opened is looked at by
+    /// itself).
     func start() {
         guard query == nil else { return }
+        BackgroundWork.shared.add(.cloudCheck, .init(quiet: { 2 }, allowed: { [weak self] in self.map { $0.query == nil || $0.hasAnswer } ?? false }, run: { [weak self] turn, done in
+            guard let self else { return done(true) }
+            self.goOnGathering(turn, done)
+        }))
+    }
+
+    /// The query is made; it says when its first gathering is over.
+    private func ask() {
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
         query.predicate = NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*.\(NoteFormat.fileExtension)")
         query.operationQueue = queue
-        for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
-            tokens.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: queue) { [weak self] note in
-                self?.gathered(query, note.userInfo ?? [:], all: name == .NSMetadataQueryDidFinishGathering)
-            })
-        }
+        tokens.append(NotificationCenter.default.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: query, queue: queue) { [weak self] _ in
+            query.disableUpdates()  // (until all of it was gone through)
+            DispatchQueue.main.async { self?.hasAnswer = true }
+        })
+        tokens.append(NotificationCenter.default.addObserver(forName: .NSMetadataQueryDidUpdate, object: query, queue: queue) { [weak self] note in
+            self?.updated(query, note.userInfo ?? [:])
+        })
         self.query = query
         query.start()
     }
+    private var hasAnswer = false {
+        didSet { BackgroundWork.shared.look() }
+    }
 
-    /// Background (the query's queue).
-    private func gathered(_ query: NSMetadataQuery, _ info: [AnyHashable: Any], all: Bool) {
+    /// iCloud's first word on every note, a note at a time; a touch leaves it off, and it goes on.
+    private func goOnGathering(_ turn: BackgroundWork.Turn, _ done: @escaping (Bool) -> Void) {
+        guard let query else {
+            ask()
+            return done(false)
+        }
+        guard hasAnswer else { return done(false) }
+        let library = NoteLibrary.shared, listed = Set(library.entries.map(\.key)), root = library.root
+        queue.addOperation { [weak self] in
+            guard let self else { return DispatchQueue.main.async { done(true) } }
+            var (next, items) = self.gathering ?? (0, [:])
+            while next < query.resultCount, turn.mayGoOn {
+                if let item = query.result(at: next) as? NSMetadataItem, let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
+                    items[NoteLibrary.key(url)] = Self.item(item)
+                }
+                next += 1
+            }
+            guard next >= query.resultCount else {
+                self.gathering = (next, items)
+                return DispatchQueue.main.async { done(false) }
+            }
+            self.gathering = nil
+            self.isGathered = true
+            self.known = items
+            let news = Self.firstNews(items, kept: Self.kept(root), listed: listed)
+            Self.keep(items, root)
+            query.enableUpdates()
+            DispatchQueue.main.async {
+                self.tell(news)
+                done(true)
+            }
+        }
+    }
+
+    /// iCloud has news of some notes (the query's queue).
+    private func updated(_ query: NSMetadataQuery, _ info: [AnyHashable: Any]) {
+        guard isGathered else { return }
         query.disableUpdates()
         defer { query.enableUpdates() }
         func items(_ key: String) -> [NSMetadataItem] { info[key] as? [NSMetadataItem] ?? [] }
         func place(_ item: NSMetadataItem) -> URL? { item.value(forAttribute: NSMetadataItemURLKey) as? URL }
-        // All of them the first time, then only the ones iCloud has news of.
-        let changed = items(NSMetadataQueryUpdateChangedItemsKey)
-        let looked = all ? query.results.compactMap { $0 as? NSMetadataItem } : items(NSMetadataQueryUpdateAddedItemsKey) + changed
-        var news = false
-        var now = all ? [:] : known
-        for item in looked {
+        var news = Set<String>()
+        for item in items(NSMetadataQueryUpdateAddedItemsKey) + items(NSMetadataQueryUpdateChangedItemsKey) {
             guard let url = place(item) else { continue }
             let key = NoteLibrary.key(url), told = Self.item(item)
-            if told.isNews(after: known[key]) { news = true }
-            now[key] = told
+            if told.isNews(after: known[key]) { news.insert(key) }
+            known[key] = told
         }
         for item in items(NSMetadataQueryUpdateRemovedItemsKey) {
-            if let url = place(item), now.removeValue(forKey: NoteLibrary.key(url)) != nil { news = true }
+            if let url = place(item), known.removeValue(forKey: NoteLibrary.key(url)) != nil { news.insert(NoteLibrary.key(url)) }
         }
         // A note renamed comes as a changed one with another place: its old place goes.
-        if news, !all, now.count != query.resultCount {
+        if !news.isEmpty, known.count != query.resultCount {
             let there = Set(query.results.compactMap { ($0 as? NSMetadataItem).flatMap(place).map(NoteLibrary.key) })
-            now = now.filter { there.contains($0.key) }
-        }
-        if all, now.count != known.count { news = true }
-        known = now
-        let states = now.mapValues(\.state)
-        let changedURLs = changed.compactMap(place)
-        DispatchQueue.main.async {
-            self.states = states
-            // Open notes another device changed: they look at storage again (in the background).
-            if !NoteLibrary.shared.openNotes.isEmpty {
-                for url in changedURLs { NoteLibrary.shared.openDocument(at: url)?.storageChanged() }
+            for key in known.keys where !there.contains(key) {
+                known[key] = nil
+                news.insert(key)
             }
-            // (Read once for news that comes one after another.)
-            if news { NoteLibrary.shared.changed() }
+        }
+        guard !news.isEmpty else { return }
+        keepSoon()
+        DispatchQueue.main.async { self.tell(news) }
+    }
+
+    /// Main thread: only these notes are looked at; the open ones among them look at storage again
+    /// (in the background).
+    private func tell(_ news: Set<String>) {
+        guard !news.isEmpty else { return }
+        let library = NoteLibrary.shared
+        for open in library.openNotes.values where news.contains(NoteLibrary.key(open.document.url)) { open.document.storageChanged() }
+        library.notesChanged(keys: news)
+    }
+
+    // MARK: Kept between runs (Library/Caches; it can be deleted)
+
+    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LibraryCloud.json")
+
+    static func keep(_ items: [String: Item], _ root: URL, in file: URL = file) {
+        let top = NoteLibrary.key(root) + "/"
+        let places = Dictionary(items.compactMap { key, item in key.hasPrefix(top) ? (String(key.dropFirst(top.count)), item) : nil }, uniquingKeysWith: { a, _ in a })
+        if let data = try? JSONEncoder().encode(places) { try? data.write(to: file, options: .atomic) }
+    }
+
+    static func kept(_ root: URL, in file: URL = file) -> [String: Item] {
+        guard let data = try? Data(contentsOf: file), let places = try? JSONDecoder().decode([String: Item].self, from: data) else { return [:] }
+        let top = NoteLibrary.key(root) + "/"
+        return Dictionary(places.map { (top + $0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private var keepAsked = false
+    /// On the query's queue: a little later, once for news that comes one after another.
+    private func keepSoon() {
+        guard !keepAsked else { return }
+        keepAsked = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { [weak self] in
+            self?.queue.addOperation {
+                guard let self else { return }
+                self.keepAsked = false
+                Self.keep(self.known, NoteLibrary.shared.root)
+            }
         }
     }
 
     private static func item(_ item: NSMetadataItem) -> Item {
-        Item(state: state(of: item), here: item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String,
-             changed: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date,
-             size: (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value,
-             uploading: item.value(forAttribute: NSMetadataUbiquitousItemIsUploadingKey) as? Bool ?? false)
-    }
-
-    private static func state(of item: NSMetadataItem) -> State {
-        let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
-        let uploading = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadingKey) as? Bool ?? false
-        let downloading = item.value(forAttribute: NSMetadataUbiquitousItemIsDownloadingKey) as? Bool ?? false
-        let uploaded = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? true
-        if status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded, !downloading { return .cloudOnly }
-        if uploading || downloading || !uploaded { return .syncing }
-        return .synced
+        let values = item.values(forAttributes: [NSMetadataUbiquitousItemDownloadingStatusKey, NSMetadataItemFSContentChangeDateKey, NSMetadataItemFSSizeKey,
+                                                 NSMetadataUbiquitousItemIsUploadingKey]) ?? [:]
+        return Item(here: values[NSMetadataUbiquitousItemDownloadingStatusKey] as? String, changed: values[NSMetadataItemFSContentChangeDateKey] as? Date,
+                    size: (values[NSMetadataItemFSSizeKey] as? NSNumber)?.int64Value, uploading: values[NSMetadataUbiquitousItemIsUploadingKey] as? Bool ?? false)
     }
 }

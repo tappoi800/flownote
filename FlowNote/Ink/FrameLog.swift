@@ -1,6 +1,8 @@
 import QuartzCore
 import UIKit
 
+/// (The first 20 seconds of the app are recorded too: `LaunchLog`.)
+///
 /// Developer frame log (Settings > tap the version 5 times > フレームを記録).
 ///
 /// For each page add, scroll and pen-down it keeps every frame from 0.5 s before to 2 s after.
@@ -199,6 +201,11 @@ final class FrameLog: NSObject {
         }
         for mark in marks { text += String(format: "%8.1f  ← %@\n", (mark.0 - event.start) * 1000, mark.1) }
         text += "\n"
+        append(text)
+    }
+
+    /// Adds to the file (in the background).
+    func append(_ text: String) {
         guard let data = text.data(using: .utf8) else { return }
         // Written in the background: the log must not hold the main thread up itself.
         let url = fileURL
@@ -252,7 +259,7 @@ final class FrameLog: NSObject {
     }
 
     /// Heat and Low Power Mode (either can make iPadOS slow the screen down).
-    private static var deviceState: String {
+    static var deviceState: String {
         let heat: String
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: heat = "平常"

@@ -71,16 +71,16 @@ extension NoteLibrary {
     /// Removes the shortcuts to notes deleted for good.
     func removeShortcuts(to ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        for file in shortcutFiles() where ids.contains(file.note) {
-            try? FileManager.default.removeItem(at: file.url)
-        }
+        let gone = shortcutFiles().filter { ids.contains($0.note) }.map(\.url)
+        gone.forEach { try? FileManager.default.removeItem(at: $0) }
+        if !gone.isEmpty { changed(at: gone) }
     }
 
     /// Puts a shortcut to note `id` in `folder`, now.
     @discardableResult
     func makeShortcut(to id: UUID, in folder: String) throws -> URL {
         let url = try NoteShortcut.write(note: id, in: existingDirectory(folder))
-        changed()
+        changed(at: [url])
         return url
     }
 
@@ -90,7 +90,7 @@ extension NoteLibrary {
         let directory = try existingDirectory(folder)
         let target = directory.appendingPathComponent(link.lastPathComponent)
         if Self.key(target) != Self.key(link) { try moveItem(link, to: target) }
-        changed()
+        changed(at: [link, target])
         return target
     }
 
@@ -102,7 +102,7 @@ extension NoteLibrary {
             do { try FileManager.default.removeItem(at: url) } catch { removeError = error }
         }
         if let error = coordinationError ?? removeError { throw error }
-        changed()
+        changed(at: [link])
     }
 
     // MARK: - Copying into a folder
@@ -112,7 +112,7 @@ extension NoteLibrary {
     @discardableResult
     func copyNote(_ url: URL, into folder: String) throws -> URL {
         let target = try duplicate(url, into: existingDirectory(folder))
-        changed()
+        changed(at: [target])
         return target
     }
 
@@ -151,7 +151,7 @@ extension NoteLibrary {
             do { try fm.moveItem(at: copy, to: to) } catch { readError = error }
         }
         if let error = coordinationError ?? readError { throw error }
-        changed()
+        changed(at: [target])
         return target
     }
 

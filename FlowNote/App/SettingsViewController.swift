@@ -119,6 +119,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             content.secondaryText = "\(info?["CFBundleShortVersionString"] ?? "") (\(info?["CFBundleVersion"] ?? ""))"
         } else if indexPath.row == 0 {
             content.text = "フレームを記録"
+            content.secondaryText = "次にアプリを開いたときから、開いて20秒間も記録します"
             let toggle = UISwitch()
             toggle.isOn = UserDefaults.standard.bool(forKey: FrameLog.defaultsKey)
             toggle.addAction(UIAction { action in
@@ -177,7 +178,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         case 1:
             let file = FrameLog.shared.flushedFileURL()
             guard FileManager.default.fileExists(atPath: file.path) else {
-                let alert = UIAlertController(title: "ログはまだありません", message: "記録をオンにして、ノートを開き直してから試してください。",
+                let alert = UIAlertController(title: "ログはまだありません", message: "記録をオンにして、アプリを開き直し、20秒以上たってから試してください。",
                                               preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 return present(alert, animated: true)

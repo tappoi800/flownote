@@ -25,8 +25,6 @@ final class LibraryText {
     private let queue = DispatchQueue(label: "flownote.library-text", qos: .utility)
     private let lock = NSLock()
     private var texts: [UUID: (modified: Double, text: NSString)] = [:]
-    private var updating = false
-    private var again: [NoteLibrary.Entry]?
     /// The library is being followed (the home search was opened once).
     private(set) var following = false
     /// Seconds the last full `update` took (CI).
@@ -36,20 +34,17 @@ final class LibraryText {
         self.folder = folder
     }
 
-    /// Reads (or makes) the text of these notes in the background; others are forgotten.
-    /// Calls made while one runs are merged into one more run after it.
+    /// Reads (or makes) the text of these notes in the background; others are forgotten. At once
+    /// while the home search is on screen (or `done` is given, once all is read); else as one of
+    /// `BackgroundWork`'s jobs. Asked again meanwhile: the notes given last.
     func update(_ entries: [NoteLibrary.Entry], done: (() -> Void)? = nil) {
         following = true
-        lock.lock()
-        if updating {
-            again = entries
-            lock.unlock()
-            if let done { queue.async { DispatchQueue.main.async(execute: done) } }
-            return
+        queue.async {
+            self.rest = entries.filter { $0.id != nil && !$0.isShortcut }[...]
+            self.forget(others: self.rest)
+            self.goOn { done != nil || self.isWaitedFor }
+            if let done { DispatchQueue.main.async(execute: done) }
         }
-        updating = true
-        lock.unlock()
-        queue.async { self.run(entries, done: done) }
     }
 
     /// One note's text again (its handwriting was read): the other notes are not looked at.
@@ -61,8 +56,8 @@ final class LibraryText {
         }
     }
 
-    /// The home search is on screen: its text is made at once (else only while nothing is
-    /// touched or moves: taking the text out of thousands of PDFs takes a while).
+    /// The home search is on screen: its text is made at once (else a job for when nothing is
+    /// touched: taking the text out of thousands of PDFs takes a while).
     var isWaitedFor: Bool {
         get {
             lock.lock()
@@ -71,11 +66,47 @@ final class LibraryText {
         }
         set {
             lock.lock()
+            let begins = newValue && !waitedFor
             waitedFor = newValue
             lock.unlock()
+            if begins { queue.async { self.goOn { self.isWaitedFor } } }
         }
     }
     private var waitedFor = false
+    /// The notes still to be looked at (on `queue`).
+    private var rest: ArraySlice<NoteLibrary.Entry> = []
+
+    /// On `queue`: note after note while `mayGoOn`; what is left becomes a job.
+    private func goOn(_ mayGoOn: () -> Bool) {
+        guard !rest.isEmpty else { return }
+        let start = Date()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var added = 0
+        while let entry = rest.first, mayGoOn() {
+            rest = rest.dropFirst()
+            guard let id = entry.id, read(entry, id) else { continue }
+            added += 1
+            if added % 20 == 0 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) } }
+        }
+        lastUpdateSeconds = Date().timeIntervalSince(start)
+        let left = !rest.isEmpty
+        DispatchQueue.main.async {
+            if added > 0 { NotificationCenter.default.post(name: Self.updated, object: self) }
+            if left { self.askForJob() }
+        }
+    }
+
+    private func askForJob() {
+        guard !BackgroundWork.shared.has(.searchText) else { return }
+        BackgroundWork.shared.add(.searchText, .init(quiet: { 2 }, run: { [weak self] turn, done in
+            guard let self else { return done(true) }
+            self.queue.async {
+                self.goOn { turn.mayGoOn || self.isWaitedFor }
+                let ended = self.rest.isEmpty
+                DispatchQueue.main.async { done(ended) }
+            }
+        }))
+    }
 
     /// On `queue`: this note's text, if it changed since it was last read. False: nothing new.
     private func read(_ entry: NoteLibrary.Entry, _ id: UUID) -> Bool {
@@ -89,9 +120,9 @@ final class LibraryText {
             let file = folder.appendingPathComponent("\(id.uuidString).json")
             var item = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Item.self, from: $0) }
             if item?.modified != modified {
-                while !isWaitedFor, UserActivity.shared.idle < 1 { Thread.sleep(forTimeInterval: 0.25) }
                 guard let toc = try? NoteFileStore.readTOC(at: entry.url) else { return false }
                 item = Item(modified: modified, text: Self.text(of: toc, note: entry.url))
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 if let item, let data = try? JSONEncoder().encode(item) { try? data.write(to: file, options: .atomic) }
             }
             guard let item else { return false }
@@ -102,38 +133,16 @@ final class LibraryText {
         }
     }
 
-    private func run(_ entries: [NoteLibrary.Entry], done: (() -> Void)?) {
-        let start = Date()
-        let notes = entries.filter { $0.id != nil && !$0.isShortcut }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let wanted = Set(notes.compactMap(\.id))
+    /// On `queue`: the texts (and files) of notes not among these go.
+    private func forget(others entries: ArraySlice<NoteLibrary.Entry>) {
+        let wanted = Set(entries.compactMap(\.id))
         lock.lock()
         texts = texts.filter { wanted.contains($0.key) }
         lock.unlock()
-        var added = 0
-        for entry in notes {
-            guard let id = entry.id, read(entry, id) else { continue }
-            added += 1
-            if added % 20 == 0 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) } }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".json") {
+            guard let id = UUID(uuidString: String(name.dropLast(5))), !wanted.contains(id) else { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
-        // Files of notes that are gone.
-        if let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
-            for name in files where name.hasSuffix(".json") {
-                guard let id = UUID(uuidString: String(name.dropLast(5))), !wanted.contains(id) else { continue }
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
-            }
-        }
-        lastUpdateSeconds = Date().timeIntervalSince(start)
-        lock.lock()
-        let next = again
-        again = nil
-        if next == nil { updating = false }
-        lock.unlock()
-        DispatchQueue.main.async {
-            if added > 0 { NotificationCenter.default.post(name: Self.updated, object: self) }
-            done?()
-        }
-        if let next { run(next, done: nil) }
     }
 
     /// A note's text: each page's PDF lines (keys) joined, pages apart (a match never runs from

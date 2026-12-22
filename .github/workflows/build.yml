@@ -1161,8 +1161,21 @@ jobs:
           wait $REC 2>/dev/null || true
           cp "$DATA/Documents/fade-record.json" "shots/fade-record.json" || echo "::warning::no fade record info"
           if [ -f shots/fade-record.json ] && [ -f shots/fade-record.mov ]; then
-            swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
+            FADE_FRAMES=build/fade-home swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
           fi
+          # The same note's tab, the only one, closed by its button: the same fade.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-close-record.mov &
+          REC=$!
+          sleep 2
+          run_app "fade-close-record" -FlowNoteFadeRecord YES -FlowNoteFadeRecordClose YES
+          kill -INT $REC 2>/dev/null || true
+          wait $REC 2>/dev/null || true
+          if [ -f shots/fade-close-record.mov ]; then
+            FADE_FRAMES=build/fade-close swift scripts/ci/fade_video.swift shots/fade-close-record.mov "$DATA/Documents/fade-record.json" shots/fade-close-video.json > /dev/null || echo "::warning::the closing fade was not measured"
+          fi
+          python3 -m venv build/venv-fade
+          build/venv-fade/bin/pip install --quiet pillow==11.0.0
+          build/venv-fade/bin/python scripts/ci/fade_compare.py build/fade-home build/fade-close shots/fade-home-close.png || echo "::error::closing the last tab does not look as the home button"
           # The home screen → a note (with text), recorded and measured the same way.
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-open-record.mov &
           REC=$!
@@ -1295,7 +1308,7 @@ jobs:
           f = "shots/fade-timing.json"
           if os.path.exists(f):
               rows = json.load(open(f))
-              for action in ["open", "openOff", "home"]:
+              for action in ["open", "openOff", "home", "closeLast"]:
                   xs = [r for r in rows if r["action"] == action]
                   if not xs: continue
                   print(f"FADE FRAMES {action}: notes {xs[0]['libraryNotes']}, frame {xs[0]['frameMs']:.1f}ms, faded {[r['faded'] for r in xs]}, "
@@ -1317,8 +1330,8 @@ jobs:
                           print(f"FADE OPEN round {r['round']}: ms/note/asked " + ", ".join(f"{a:.0f}/{s:.2f}/{opened(a):.2f}" for a, s in pairs))
                           off = [(a, round(s, 2)) for a, s in pairs if abs(s - opened(a)) > 0.05]
                           if off: print(f"::error::the open fade is off the values asked for: {off}")
-                  if action == "home":
-                      if not all(r["faded"] for r in xs): print("::error::the home fade did not run")
+                  if action in ("home", "closeLast"):
+                      if not all(r["faded"] for r in xs): print(f"::error::the {action} fade did not run")
                       T = [0, 17, 33, 50, 67, 100, 133, 167, 200, 233, 267, 300, 317]
                       O = [1, 1, 0.91, 0.85, 0.77, 0.63, 0.49, 0.36, 0.23, 0.13, 0.05, 0.01, 0]
                       def table(ms):
@@ -1328,7 +1341,7 @@ jobs:
                           return 0.0
                       for r in xs:
                           pairs = [(a, s) for a, s in zip(r.get("shownAt", []), r["shown"]) if a >= 0]
-                          print(f"FADE HOME round {r['round']}: ms/shown/Goodnotes " + ", ".join(f"{a:.0f}/{s:.2f}/{table(a):.2f}" for a, s in pairs))
+                          print(f"FADE {action} round {r['round']}: ms/shown/Goodnotes " + ", ".join(f"{a:.0f}/{s:.2f}/{table(a):.2f}" for a, s in pairs))
                           off = [(a, s) for a, s in pairs if abs(s - table(a)) > 0.05]
                           if off: print(f"::error::the home fade is off the Goodnotes values: {off}")
                       if any(r["shown"] and r["shown"][0] < 0.95 for r in xs): print("::error::the home fade's first frame is not the note as it was")
@@ -1400,10 +1413,10 @@ jobs:
           fi
 
       - name: "A library of 1570 notes: the tests of the library, the lists, the search and handwriting"
-        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
+        if: (contains(format(' {0} ', steps.scope.outputs.checks), ' large ') || contains(format(' {0} ', steps.scope.outputs.checks), ' launch ')) && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
         run: |
           ONLY=""
-          for t in LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
+          for t in LaunchWorkTests TabSessionStoreTests ContentFadeTests PenHookTests StrokeHandoffTests LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
                    ShareImportTests CloudStorageTests NoteStorageTests NoteDataTests SearchTests SyncTests NewItemTests GoodnotesPastedTests; do
             ONLY="$ONLY -only-testing:FlowNoteTests/$t"
           done
@@ -1557,6 +1570,14 @@ jobs:
           mkdir -p shots
           cp "$DATA/Documents/large-first20.json" shots/ || echo "::error::no measurements"
           python3 scripts/ci/large_summary.py --first20 shots/large-first20.json
+          # With 「フレームを記録」 on: the record of the start is written, with no names in it.
+          run_app logged 60 -FlowNoteLargeTiming "first20-logged-home-scroll" -FlowNoteFrameLog YES
+          sleep 4
+          LOG="$DATA/Library/Application Support/FlowNote-frame-log.txt"
+          cp "$LOG" shots/launch-log.txt || echo "::error::no record of the start"
+          sed -n '/起動の記録/,/^$/p' shots/launch-log.txt | cut -c1-260 | sed 's/^/LAUNCH LOG /' | head -90
+          grep -c "起動の記録" shots/launch-log.txt || echo "::error::no record of the start"
+          if grep -qE "講義|演習|レポート|過去問|小テスト|電気電子|第[0-9]+回" shots/launch-log.txt; then echo "::error::the record has notes' names"; exit 1; fi
 
       - name: Upload screenshots
         if: ${{ always() }}

@@ -7,6 +7,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        LaunchLog.startIfEnabled()
         // Pages copied 24 hours ago or more are thrown away (also checked whenever they are
         // looked at, and when the app comes back).
         PageClipboard.shared.removeIfExpired()
@@ -22,12 +23,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") && !$0.hasPrefix("-FlowNoteLarge")
                 && !$0.hasPrefix("-FlowNoteRunToken") && !$0.hasPrefix("-FlowNoteHomeLayout") }
         if !ciRun {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                UserActivity.shared.whenSettled {
-                    HandwritingReader.shared.begin()
-                    HandwritingReader.shared.markEveryNoteOnce()
-                }
-            }
+            HandwritingReader.shared.begin()
+            CoverDrawing.shared.drawTheRest()
         }
         return true
     }

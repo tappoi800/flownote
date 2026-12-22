@@ -257,7 +257,7 @@ final class NoteLinkTests: XCTestCase {
         // Charging: once nothing was touched for the longer time.
         reader.mayReadLeft = { true }
         UserActivity.shared.moved()
-        reader.lookAgain()
+        BackgroundWork.shared.look()
         wait(0.6)
         XCTAssertEqual(reader.readLog.count, 1, "touched a moment ago")
         wait(until: { self.reader.marked.isEmpty })

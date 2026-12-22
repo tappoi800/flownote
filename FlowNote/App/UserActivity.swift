@@ -56,19 +56,6 @@ final class UserActivity {
         // (A finger down for two minutes with nothing coming from it: not there any more.)
         return touching && since < 120 ? 0 : since
     }
-
-    /// Runs `body` on the main thread once the start of the app is over: a screen is there and
-    /// nothing was touched or moved for `seconds`.
-    func whenSettled(_ seconds: TimeInterval = 2, _ body: @escaping () -> Void) {
-        let left = seconds - idle
-        guard left > 0 else { return body() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + left + 0.05) { self.whenSettled(seconds, body) }
-    }
-
-    /// Background work only: waits until everything has been still for `seconds`.
-    func waitUntilStill(_ seconds: TimeInterval) {
-        while idle < seconds { Thread.sleep(forTimeInterval: 0.25) }
-    }
 }
 
 /// The app's windows: every touch and key passes here first.
