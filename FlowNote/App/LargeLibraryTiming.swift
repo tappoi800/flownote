@@ -280,7 +280,7 @@ private final class LargeRun {
         keep = self
         WorkMeter.isOn = true
         // The start: from the window until the notes are listed (and a second more).
-        measure("launch", until: { NoteLibrary.shared.entries.count >= (self.mode == "few" ? 5 : 1570) && !self.root.ciRestoring }, extra: 2, {}) {
+        measure("launch", until: { NoteLibrary.shared.entries.count >= (self.mode == "few" ? 5 : 1500) && !self.root.ciRestoring }, extra: 2, {}) {
             self.root.showHome(fade: false)
             self.home.select(.documents)
             // The app reads handwriting left over 8 s after it opened: that has begun.

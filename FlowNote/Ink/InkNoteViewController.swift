@@ -2274,6 +2274,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - View state (tabs remember where they were)
 
     func currentViewState() -> NoteViewState {
+        // Not laid out yet: still where it is going to be (not at the top).
+        if let pendingViewState { return pendingViewState }
         let width = max(scrollView.contentSize.width, 1)
         var state = NoteViewState(zoom: Double(scrollView.zoomScale),
                                   x: Double(scrollView.contentOffset.x / width),
