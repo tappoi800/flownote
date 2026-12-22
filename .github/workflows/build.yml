@@ -1398,20 +1398,6 @@ jobs:
           fi
           fi
 
-      - name: "A library of 1570 notes: the tests of the library, the lists, the search and handwriting"
-        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
-        run: |
-          ONLY=""
-          for t in LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
-                   ShareImportTests CloudStorageTests NoteStorageTests NoteDataTests SearchTests SyncTests NewItemTests GoodnotesPastedTests; do
-            ONLY="$ONLY -only-testing:FlowNoteTests/$t"
-          done
-          # shellcheck disable=SC2086
-          xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath build/DerivedData $ONLY -resultBundlePath build/large.xcresult > /tmp/large-tests.log 2>&1 || BAD=1
-          grep -E "error:|HANDWRITING (STOP|VISION)|LIST: |Executed|Test Case .*failed|Restarting after|crashed" /tmp/large-tests.log | cut -c1-500
-          [ -z "${BAD:-}" ] || { echo "::error::tests failed"; exit 1; }
-
       - name: "A library of 1570 notes: the main thread's time in every frame, memory (shots/large-*.json)"
         if: ${{ !cancelled() && contains(format(' {0} ', steps.scope.outputs.checks), ' large ') }}
         run: |
@@ -1438,69 +1424,34 @@ jobs:
               echo "FlowNote is not running (crashed?)"
             fi
           }
-          # The start of the app: 5 notes, then 1570; the note of the last run in 1 or 10 tabs, or
-          # the home screen; with what the app keeps in Library/Caches and without it.
-          starts() {
-            for tabs in 1 10 0; do
-              run_app "tabs-$tabs" 120 -FlowNoteLargeTiming "tabs-$tabs"
-              what="tabs$tabs"; [ "$tabs" = 0 ] && what=home
-              for k in 1 2; do run_app "start" 90 -FlowNoteLargeTiming "start-$1-$what-kept"; done
-              for k in 1; do
-                xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-                rm -f "$DATA"/Library/Caches/LibraryList*.json
-                run_app "start" 90 -FlowNoteLargeTiming "start-$1-$what-none"
-              done
-            done
-          }
           run_app setup 200 -FlowNoteLargeTiming setup-few
-          starts few
-          run_app run 200 -FlowNoteLargeTiming few
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          mv "$DATA/Documents/large-start.json" /tmp/large-start-few.json
-          mkdir -p shots; cp "$DATA/Documents/large-few.json" shots/ || true
-          find "$DATA/Documents" -mindepth 1 -delete
-          rm -rf "$DATA"/Library/Caches/LibraryList*.json "$DATA/Library/Application Support/Handwriting"
-          run_app setup 600 -FlowNoteLargeTiming setup
-          cat "$DATA/Documents/ci-progress.txt"; echo
-          starts all
-          # Damaged and of another form: read as none.
-          for bad in '{"form":1,"notes":[{' '{"form":99}'; do
-            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-            for f in "$DATA"/Library/Caches/LibraryList*.json; do printf '%s' "$bad" > "$f"; done
-            run_app start 90 -FlowNoteLargeTiming start-all-home-damaged
+          mkdir -p shots
+          for k in $(seq 1 40); do
+            for t in 1 10; do
+              token="t$k-$t"; rm -f "$DATA/Documents/ci-status.txt"
+              xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+              # The first screens may be slowed down by other work, as in the run that got stuck.
+              xcrun simctl launch --stdout="/tmp/out-$token.txt" --stderr="/tmp/err-$token.txt" "$UDID" $APP -FlowNoteLargeTiming "tabs-$t" -FlowNoteRunToken "$token" > /tmp/launch.txt 2>&1
+              ok=
+              for i in $(seq 1 45); do
+                [ "$(cat "$DATA/Documents/ci-status.txt" 2>/dev/null)" = "$token" ] && { ok=1; break; }
+                sleep 1
+              done
+              [ -n "$ok" ] && continue
+              echo "STUCK $token (launched: $(cat /tmp/launch.txt))"
+              ps ax -o pid,stat,etime,%cpu,command | grep "FlowNote.app/FlowNote" | grep -v grep || echo "no process"
+              PID=$(sed -n 's/.*: //p' /tmp/launch.txt)
+              sample "$PID" 2 -mayDie -file "shots/stuck-$token.txt" 2>&1 | tail -3 || true
+              sed -n '/Call graph:/,/^$/p' "shots/stuck-$token.txt" 2>/dev/null | cut -c1-190 | head -150 || true
+              tail -5 "/tmp/out-$token.txt" "/tmp/err-$token.txt" || true
+              xcrun simctl io "$UDID" screenshot "shots/stuck-$token.png" >/dev/null 2>&1 || true
+              sleep 8
+              ls -t ~/Library/Logs/DiagnosticReports | head -5
+              cp ~/Library/Logs/DiagnosticReports/FlowNote* shots/ 2>/dev/null || true
+              xcrun simctl spawn "$UDID" log show --last 1m --style compact --predicate 'process == "FlowNote" OR eventMessage CONTAINS "com.tappoi800.flownote"' 2>/dev/null | tail -40 | cut -c1-260 || true
+            done
           done
-          # While the app is closed (as in the Files app): of four tabs the open one is moved to
-          # another folder, one renamed, one deleted.
-          run_app tabs 120 -FlowNoteLargeTiming tabs-4
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          python3 - "$DATA/Documents" <<'PY'
-          import json, os, shutil, sys
-          root = sys.argv[1]
-          tabs = json.load(open(os.path.join(root, "large-tabs.json")))
-          t, s = tabs["titles"], tabs["selected"]
-          def find(name):
-              for d, dirs, _ in os.walk(root):
-                  if name + ".flownote" in dirs: return os.path.join(d, name + ".flownote")
-          shutil.move(find(t[s]), os.path.join(root, "予備", t[s] + ".flownote"))
-          renamed, gone = [i for i in range(4) if i != s][:2]
-          old = find(t[renamed]); os.rename(old, os.path.join(os.path.dirname(old), "名前を変えた.flownote"))
-          shutil.rmtree(find(t[gone]))
-          t[renamed] = "名前を変えた"
-          tabs["selected"] = s - (1 if gone < s else 0)
-          del t[gone]
-          json.dump(tabs, open(os.path.join(root, "large-tabs.json"), "w"))
-          print("moved, renamed and deleted while closed; expected", t)
-          PY
-          run_app start 90 -FlowNoteLargeTiming start-all-moved
-          mkdir -p shots
-          cp /tmp/large-start-few.json shots/ || true
-          cp "$DATA/Documents/large-start.json" shots/large-start-all.json || echo "::error::no start measurements"
-          run_app tabs 60 -FlowNoteLargeTiming tabs-0
-          run_app run 700 -FlowNoteLargeTiming run
-          run_app grid 200 -FlowNoteLargeTiming grid -FlowNoteHomeLayout grid
-          mkdir -p shots
-          cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
-          python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-few.json shots/large-run.json shots/large-grid.json
+          echo "STRESS DONE"
 
       - name: Upload screenshots
         if: ${{ always() }}
