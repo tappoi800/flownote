@@ -11,6 +11,7 @@ import UIKit
 ///   written in, back home, the library changing while the list scrolls; then all of it again
 ///   after the home search was opened once. For each: the main thread's time in every frame, the
 ///   frames that came late, memory, and whether handwriting was being read.
+/// - `few`: the same steps once with 5 notes (what 1570 are compared with).
 /// - `grid`: the list steps in the grid (with `-FlowNoteHomeLayout grid`).
 ///
 /// - `setup-few`: 5 notes instead of 1570 (what the start is compared with).
@@ -279,11 +280,11 @@ private final class LargeRun {
         keep = self
         WorkMeter.isOn = true
         // The start: from the window until the notes are listed (and a second more).
-        measure("launch", until: { NoteLibrary.shared.entries.count >= 1570 && !self.root.ciRestoring }, extra: 2, {}) {
+        measure("launch", until: { NoteLibrary.shared.entries.count >= (self.mode == "few" ? 5 : 1570) && !self.root.ciRestoring }, extra: 2, {}) {
             self.root.showHome(fade: false)
             self.home.select(.documents)
             // The app reads handwriting left over 8 s after it opened: that has begun.
-            self.after(6) { self.run(self.steps(""), then: self.mode == "grid" ? self.finish : self.searchOnce) }
+            self.after(6) { self.run(self.steps(""), then: self.mode == "run" ? self.searchOnce : self.finish) }
         }
     }
 
@@ -395,8 +396,8 @@ private final class LargeRun {
 
     private func openNote(_ folder: String, _ index: Int) {
         let notes = NoteLibrary.shared.entries.filter { $0.folder == folder }.sorted { $0.title < $1.title }
-        guard notes.indices.contains(index) else { return }
-        root.openNote(at: notes[index].url)
+        guard !notes.isEmpty else { return }
+        root.openNote(at: notes[index % notes.count].url)
     }
 
     private func scrollNote(_ frames: Int) {

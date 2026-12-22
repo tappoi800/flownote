@@ -1454,8 +1454,10 @@ jobs:
           }
           run_app setup 200 -FlowNoteLargeTiming setup-few
           starts few
+          run_app run 200 -FlowNoteLargeTiming few
           xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
           mv "$DATA/Documents/large-start.json" /tmp/large-start-few.json
+          mkdir -p shots; cp "$DATA/Documents/large-few.json" shots/ || true
           find "$DATA/Documents" -mindepth 1 -delete
           rm -rf "$DATA"/Library/Caches/LibraryList*.json "$DATA/Library/Application Support/Handwriting"
           run_app setup 600 -FlowNoteLargeTiming setup
@@ -1498,7 +1500,7 @@ jobs:
           run_app grid 200 -FlowNoteLargeTiming grid -FlowNoteHomeLayout grid
           mkdir -p shots
           cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
-          python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-run.json shots/large-grid.json
+          python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-few.json shots/large-run.json shots/large-grid.json
 
       - name: Upload screenshots
         if: ${{ always() }}
