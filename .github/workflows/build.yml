@@ -1440,14 +1440,19 @@ jobs:
           }
           run_app setup 600 -FlowNoteLargeTiming setup
           mkdir -p shots
-          for how in home folder; do
-            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-            xcrun simctl launch "$UDID" $APP -FlowNoteLargeTiming "profile-$how" >/dev/null
-            sleep 9
-            PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1)
-            sample "$PID" 12 1 -mayDie -file "shots/sample-$how.txt" >/dev/null 2>&1 || true
-            wc -l "shots/sample-$how.txt"
+          run_app warm 200 -FlowNoteLargeTiming grid
+          for v in none list view window none list view window; do
+            run_app "$v" 200 -FlowNoteLargeTiming grid -FlowNoteFocus "$v"
+            cp "$DATA/Documents/large-grid.json" "shots/large-$v.json"
+            echo "VARIANT $v"
+            python3 scripts/ci/large_summary.py --start --steps "shots/large-$v.json"
           done
+          xcrun simctl terminate "$UDID" $APP || true
+          sleep 3
+          xcrun simctl launch "$UDID" $APP -FlowNoteLargeTiming profile-folder -FlowNoteFocus window
+          sleep 12
+          PID=$(xcrun simctl spawn "$UDID" launchctl list | awk '/UIKitApplication:com\.tappoi800\.flownote\[/ {print $1; exit}')
+          sample "$PID" 12 1 -mayDie -file shots/sample-folder.txt || true
 
       - name: Upload screenshots
         if: ${{ always() }}

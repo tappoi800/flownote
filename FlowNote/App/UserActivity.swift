@@ -72,7 +72,16 @@ final class UserActivity {
 }
 
 /// The app's windows: every touch and key passes here first.
+enum FocusTrial { static let how = UserDefaults.standard.string(forKey: "FlowNoteFocus") ?? "none" }
+
+final class UnfocusedView: UIView {
+    override var focusItemContainer: UIFocusItemContainer? { FocusTrial.how == "view" ? nil : super.focusItemContainer }
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { FocusTrial.how == "view" ? [] : super.preferredFocusEnvironments }
+}
+
 final class ActivityWindow: UIWindow {
+    override var focusItemContainer: UIFocusItemContainer? { FocusTrial.how == "window" ? nil : super.focusItemContainer }
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { FocusTrial.how == "window" ? [] : super.preferredFocusEnvironments }
     override func sendEvent(_ event: UIEvent) {
         if event.type == .touches {
             let down = event.allTouches?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false

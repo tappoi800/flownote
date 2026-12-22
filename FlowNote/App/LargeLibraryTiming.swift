@@ -295,13 +295,8 @@ private final class LargeRun {
         after(7) {
             self.root.showHome(fade: false)
             func again() {
-                if self.mode.hasSuffix("home") {
-                    self.scrollList(110)
-                    self.after(2, again)
-                } else {
-                    self.openFolder("電気電子")
-                    self.after(1.2) { self.stack?.popViewController(animated: true); self.after(1.2, again) }
-                }
+                self.openFolder("電気電子")
+                self.after(1.2) { self.stack?.popViewController(animated: true); self.after(1.2, again) }
             }
             again()
         }
@@ -372,6 +367,11 @@ private final class LargeRun {
             if meter.frames.count % 10 == 0 { memory = max(memory, MainThreadMeter.memoryMB()) }
         }
         meter.start()
+        // A tap starts every step but the still one.
+        if !name.hasSuffix("idle"), name != "launch" {
+            UserActivity.shared.touched(down: true)
+            UserActivity.shared.touched(down: false)
+        }
         action()
         func check() {
             guard until() else { return after(0.05, check) }

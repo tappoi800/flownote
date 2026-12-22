@@ -64,6 +64,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private var narrow: Bool { traitCollection.horizontalSizeClass == .compact }
     private var canChange: Bool { !CloudStorage.viewingOnly }
 
+    override func loadView() { view = UnfocusedView() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -75,6 +77,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
+        print("FOCUS default allowsFocus \(collectionView.allowsFocus)")
+        if FocusTrial.how != "none" { collectionView.allowsFocus = false }
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
         collectionView.dragInteractionEnabled = canChange
