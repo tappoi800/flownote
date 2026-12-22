@@ -1413,7 +1413,7 @@ jobs:
           [ -z "${BAD:-}" ] || { echo "::error::tests failed"; exit 1; }
 
       - name: "A library of 1570 notes: the main thread's time in every frame, memory (shots/large-*.json)"
-        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ')
+        if: ${{ !cancelled() && contains(format(' {0} ', steps.scope.outputs.checks), ' large ') }}
         run: |
           set -eu
           APP=com.tappoi800.flownote

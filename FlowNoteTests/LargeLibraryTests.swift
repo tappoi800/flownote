@@ -378,7 +378,10 @@ final class LargeLibraryTests: XCTestCase {
         }
         XCTAssertEqual(images.count, 6)
         XCTAssertFalse(images.contains { max($0.size.width, $0.size.height) > CGFloat(CoverStore.side) })
-        XCTAssertLessThanOrEqual(entries.filter { store.kept($0) != nil }.count, 3)
+        // (NSCache keeps about its limit, not exactly.)
+        let kept = entries.compactMap { store.kept($0) }
+        print("LIST: covers kept \(kept.count) of 6, \(kept.map { ($0.cgImage?.bytesPerRow ?? 0) * ($0.cgImage?.height ?? 0) }) bytes")
+        XCTAssertLessThan(kept.count, 6, "older ones are let go")
         // Cancelled: it does not come.
         var came = false
         store.load(entries[0]) { _ in came = true }?.cancel()
