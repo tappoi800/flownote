@@ -47,7 +47,7 @@ jobs:
   build:
     name: Build, launch, screenshot
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -1438,13 +1438,67 @@ jobs:
               echo "FlowNote is not running (crashed?)"
             fi
           }
+          # The start of the app: 5 notes, then 1570; the note of the last run in 1 or 10 tabs, or
+          # the home screen; with what the app keeps in Library/Caches and without it.
+          starts() {
+            for tabs in 1 10 0; do
+              run_app "tabs-$tabs" 120 -FlowNoteLargeTiming "tabs-$tabs"
+              what="tabs$tabs"; [ "$tabs" = 0 ] && what=home
+              for k in 1 2; do run_app "start" 90 -FlowNoteLargeTiming "start-$1-$what-kept"; done
+              for k in 1; do
+                xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+                rm -f "$DATA"/Library/Caches/LibraryList*.json
+                run_app "start" 90 -FlowNoteLargeTiming "start-$1-$what-none"
+              done
+            done
+          }
+          run_app setup 200 -FlowNoteLargeTiming setup-few
+          starts few
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          mv "$DATA/Documents/large-start.json" /tmp/large-start-few.json
+          find "$DATA/Documents" -mindepth 1 -delete
+          rm -rf "$DATA"/Library/Caches/LibraryList*.json "$DATA/Library/Application Support/Handwriting"
           run_app setup 600 -FlowNoteLargeTiming setup
           cat "$DATA/Documents/ci-progress.txt"; echo
+          starts all
+          # Damaged and of another form: read as none.
+          for bad in '{"form":1,"notes":[{' '{"form":99}'; do
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            for f in "$DATA"/Library/Caches/LibraryList*.json; do printf '%s' "$bad" > "$f"; done
+            run_app start 90 -FlowNoteLargeTiming start-all-home-damaged
+          done
+          # While the app is closed (as in the Files app): of four tabs the open one is moved to
+          # another folder, one renamed, one deleted.
+          run_app tabs 120 -FlowNoteLargeTiming tabs-4
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          python3 - "$DATA/Documents" <<'PY'
+          import json, os, shutil, sys
+          root = sys.argv[1]
+          tabs = json.load(open(os.path.join(root, "large-tabs.json")))
+          t, s = tabs["titles"], tabs["selected"]
+          def find(name):
+              for d, dirs, _ in os.walk(root):
+                  if name + ".flownote" in dirs: return os.path.join(d, name + ".flownote")
+          shutil.move(find(t[s]), os.path.join(root, "予備", t[s] + ".flownote"))
+          renamed, gone = [i for i in range(4) if i != s][:2]
+          old = find(t[renamed]); os.rename(old, os.path.join(os.path.dirname(old), "名前を変えた.flownote"))
+          shutil.rmtree(find(t[gone]))
+          t[renamed] = "名前を変えた"
+          tabs["selected"] = s - (1 if gone < s else 0)
+          del t[gone]
+          json.dump(tabs, open(os.path.join(root, "large-tabs.json"), "w"))
+          print("moved, renamed and deleted while closed; expected", t)
+          PY
+          run_app start 90 -FlowNoteLargeTiming start-all-moved
+          mkdir -p shots
+          cp /tmp/large-start-few.json shots/ || true
+          cp "$DATA/Documents/large-start.json" shots/large-start-all.json || echo "::error::no start measurements"
+          run_app tabs 60 -FlowNoteLargeTiming tabs-0
           run_app run 700 -FlowNoteLargeTiming run
           run_app grid 200 -FlowNoteLargeTiming grid -FlowNoteHomeLayout grid
           mkdir -p shots
           cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
-          python3 scripts/ci/large_summary.py shots/large-run.json shots/large-grid.json
+          python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-run.json shots/large-grid.json
 
       - name: Upload screenshots
         if: ${{ always() }}

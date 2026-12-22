@@ -22,8 +22,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") && !$0.hasPrefix("-FlowNoteLarge")
                 && !$0.hasPrefix("-FlowNoteRunToken") && !$0.hasPrefix("-FlowNoteHomeLayout") }
         if !ciRun {
-            HandwritingReader.shared.begin()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { HandwritingReader.shared.markEveryNoteOnce() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                UserActivity.shared.whenSettled {
+                    HandwritingReader.shared.begin()
+                    HandwritingReader.shared.markEveryNoteOnce()
+                }
+            }
         }
         return true
     }

@@ -8,7 +8,41 @@ import os
 import sys
 
 bad = False
-for path in sys.argv[1:]:
+args = sys.argv[1:]
+cut = args.index("--steps")
+starts, steps = args[1:cut], args[cut + 1:]
+
+
+def start_rows(path):
+    """The start of the app (large-start-*.json): times from the app's process, by case."""
+    global bad
+    groups = {}
+    for r in json.load(open(path)):
+        groups.setdefault(r["name"], []).append(r)
+    for name, rs in groups.items():
+        def middle(key):
+            values = sorted(r[key] for r in rs)
+            return values[len(values) // 2]
+
+        print(f"START {name}: home {middle('homeMs'):.0f} ms, note {middle('noteMs'):.0f} ms, spinner {middle('spinnerMs'):.0f} ms "
+              f"(first screen {middle('firstScreenMs'):.0f} ms; home each {[round(r['homeMs']) for r in rs]}, note each {[round(r['noteMs']) for r in rs]}, "
+              f"spinner each {[round(r['spinnerMs']) for r in rs]}; main thread's longest frame {max(r['cpu'][2] for r in rs):.0f} ms)")
+        for r in rs:
+            left, now = r["left"], r["now"]
+            same = left["titles"] == now["titles"] and left["selected"] == now["selected"] and left["page"] == now["page"] \
+                and abs(left["y"] - now["y"]) <= 1
+            if not same:
+                bad = True
+                print(f"::error::START {name}: the tabs are not as they were left: {left} -> {now}")
+
+
+for path in starts:
+    if os.path.exists(path):
+        start_rows(path)
+    else:
+        bad = True
+        print(f"::error::{path} is missing")
+for path in steps:
     if not os.path.exists(path):
         print(f"::error::{path} is missing")
         continue

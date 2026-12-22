@@ -146,6 +146,127 @@ final class LargeLibraryTests: XCTestCase {
         }
     }
 
+    // MARK: Kept between runs
+
+    func testTheListingIsKeptBetweenRuns() throws {
+        try library.createFolder(named: "化学")
+        try library.createFolder(named: "有機", in: "化学")
+        let inside = try library.createBlank(title: "講義 第2回", pages: 2, in: "化学/有機")
+        try library.createBlank(title: "予定", pages: 1)
+        refresh()
+        try library.makeShortcut(to: try XCTUnwrap(library.id(of: inside)), in: "")
+        refresh()
+        let file = root.deletingLastPathComponent().appendingPathComponent("kept-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        library.listing.keep(in: file, root: library.root)
+        let kept = try XCTUnwrap(NoteListing(kept: file, root: library.root))
+        XCTAssertTrue(kept.shows(sameAs: NoteListing(entries: library.entries, folders: library.folders.sorted { $0.path < $1.path },
+                                                     shortcuts: library.shortcuts)) || kept.shows(sameAs: library.listing))
+        XCTAssertEqual(kept.entry(at: NoteLibrary.key(inside))?.pageCount, 2)
+        XCTAssertEqual(kept.shortcuts(in: "").map(\.title), ["講義 第2回"])
+        // The app's own folder has another path after an update: the same notes there.
+        let elsewhere = URL(fileURLWithPath: "/another/Documents")
+        XCTAssertEqual(NoteListing(kept: file, root: elsewhere)?.notes(in: "化学/有機").first?.key, "/another/Documents/化学/有機/講義 第2回.flownote")
+        // Damaged, of another form, missing: as none.
+        try Data("{\"form\":1,\"notes\":[{".utf8).write(to: file)
+        XCTAssertNil(NoteListing(kept: file, root: library.root))
+        try Data("{\"form\":2,\"notes\":[],\"folders\":[],\"shortcuts\":[]}".utf8).write(to: file)
+        XCTAssertNil(NoteListing(kept: file, root: library.root))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(NoteListing(kept: file, root: library.root))
+    }
+
+    /// Each window gets its own tabs back, in order, with only the shown one's note opened; tabs
+    /// remembered by an earlier build (ids only) come back too; notes moved or deleted meanwhile.
+    func testWindowsGetTheirTabsBack() throws {
+        let shared = NoteLibrary.shared
+        let store = TabSessionStore(defaults: .standard), last = UserDefaults.standard.data(forKey: TabSessionStore.lastKey)
+        let windows = ["窓試験-1", "窓試験-2", "窓試験-3"]
+        defer {
+            for entry in shared.list() where entry.title.hasPrefix("窓試験") { try? shared.delete(entry.url) }
+            try? FileManager.default.removeItem(at: shared.root.appendingPathComponent("窓試験の棚"))
+            windows.forEach(store.forget)
+            UserDefaults.standard.set(last, forKey: TabSessionStore.lastKey)
+        }
+        try? FileManager.default.removeItem(at: shared.root.appendingPathComponent("窓試験の棚"))
+        try shared.createFolder(named: "窓試験の棚")
+        let urls = try (1...5).map { try shared.createBlank(title: "窓試験\($0)", pages: 3) }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        var made: [UIWindow] = []
+        func window(_ id: String) -> RootViewController {
+            let root = RootViewController(sessionID: id)
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+            window.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+            window.rootViewController = root
+            window.isHidden = false
+            made.append(window)
+            return root
+        }
+        func close(_ root: RootViewController) {
+            // As the app being closed: what it had open is let go, its memory stays.
+            root.view.window?.isHidden = true
+            root.view.window?.rootViewController = nil
+        }
+        func open(_ root: RootViewController, _ url: URL) {
+            let opened = expectation(description: url.lastPathComponent)
+            root.openNote(at: url, newTab: true) { opened.fulfill() }
+            wait(for: [opened], timeout: 20)
+        }
+        let one = window(windows[0]), two = window(windows[1])
+        wait(until: { !one.ciRestoring && !two.ciRestoring })
+        for i in [0, 1, 2] { open(one, urls[i]) }
+        for i in [3, 1] { open(two, urls[i]) }
+        one.ciSelect(1)
+        one.saveSession()
+        two.saveSession()
+        close(one)
+        close(two)
+
+        // The next run: each its own.
+        let again = window(windows[0]), other = window(windows[1])
+        XCTAssertEqual(again.ciTabs.titles, ["窓試験1", "窓試験2", "窓試験3"], "the names at once")
+        wait(until: { again.ciTabs.selected != nil && other.ciTabs.selected != nil })
+        XCTAssertEqual(again.ciTabs.titles, ["窓試験1", "窓試験2", "窓試験3"])
+        XCTAssertEqual(again.ciTabs.selected, 1)
+        XCTAssertEqual(again.ciOpenNote?.title, "窓試験2")
+        XCTAssertEqual(again.ciOpenedTabs, 1, "only the one shown")
+        XCTAssertEqual(other.ciTabs.titles, ["窓試験4", "窓試験2"])
+        XCTAssertEqual(other.ciTabs.selected, 1)
+        // Another tab chosen: its note is opened then.
+        again.ciSelect(2)
+        wait(until: { again.ciTabs.selected == 2 })
+        XCTAssertEqual(again.ciOpenNote?.title, "窓試験3")
+        XCTAssertEqual(again.ciOpenedTabs, 2)
+        again.ciSelect(1)
+        again.saveSession()
+        close(again)
+        close(other)
+
+        // Tabs of a build before (only ids), the chosen note moved, another one deleted.
+        let data = try XCTUnwrap(store.load(window: windows[0], firstWindow: false))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["tabs"] = (json["tabs"] as? [[String: Any]])?.map { tab in tab.filter { $0.key != "place" && $0.key != "title" } }
+        store.save(try JSONSerialization.data(withJSONObject: json), window: windows[2])
+        let place = "窓試験の棚/" + urls[1].lastPathComponent
+        NoteDocument.saveQueue.sync {}
+        for document in shared.openNotes.values.map(\.document) where document.title.hasPrefix("窓試験") {
+            while shared.openDocument(document.id) != nil { shared.close(document) }
+        }
+        NoteDocument.saveQueue.sync {}
+        try FileManager.default.moveItem(at: urls[1], to: shared.root.appendingPathComponent(place))
+        try FileManager.default.removeItem(at: urls[0])
+        for id in [windows[0], windows[2]] {
+            let root = window(id)
+            wait(until: { root.ciTabs.selected != nil && root.ciTabs.titles.count == 2 }, atMost: 20)
+            XCTAssertEqual(root.ciTabs.titles, ["窓試験2", "窓試験3"], id)
+            XCTAssertEqual(root.ciTabs.selected, 0, id)
+            XCTAssertEqual((root.ciOpenNote?.url).flatMap(shared.place(of:)), place, id)
+            root.ciCloseAllTabs()
+            close(root)
+        }
+        withExtendedLifetime(made) {}
+    }
+
     // MARK: What a list changes
 
     func testListChangesMakeTheNewListOfTheOld() {

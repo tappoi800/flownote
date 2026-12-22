@@ -22,7 +22,10 @@ extension Notification.Name {
 final class NoteLibrary {
     static let shared = NoteLibrary(root: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
                                     trash: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                                        .appendingPathComponent("Recently Deleted"))
+                                        .appendingPathComponent("Recently Deleted"), keepsListingIn: { policy in
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(policy.shared ? "LibraryListing-iCloud.json" : "LibraryListing-iPad.json")
+    })
     static let trashDays: Double = 30
 
     struct Entry: Equatable {
@@ -55,7 +58,8 @@ final class NoteLibrary {
         /// The same in every list.
         static func == (a: Entry, b: Entry) -> Bool {
             a.key == b.key && a.id == b.id && a.title == b.title && a.modified == b.modified && a.created == b.created
-                && a.pageCount == b.pageCount && a.cover == b.cover && a.folder == b.folder && a.link == b.link
+                && a.pageCount == b.pageCount && a.cover == b.cover && a.folder == b.folder
+                && a.link?.lastPathComponent == b.link?.lastPathComponent
         }
     }
 
@@ -76,7 +80,7 @@ final class NoteLibrary {
         var key: String { knownKey ?? NoteLibrary.key(url) }
 
         static func == (a: Folder, b: Folder) -> Bool {
-            a.path == b.path && a.url == b.url && a.created == b.created && a.modified == b.modified
+            a.key == b.key && a.path == b.path && a.created == b.created && a.modified == b.modified
         }
     }
 
@@ -101,17 +105,15 @@ final class NoteLibrary {
     private var folderWatchers: [String: DispatchSourceFileSystemObject] = [:]
     private var observers: [NSObjectProtocol] = []
 
-    init(root: URL, trash: URL? = nil, policy: StoragePolicy = .local) {
+    init(root: URL, trash: URL? = nil, policy: StoragePolicy = .local, keepsListingIn: ((StoragePolicy) -> URL)? = nil) {
         self.root = root
+        self.keepsListingIn = keepsListingIn
         self.trash = trash ?? root.deletingLastPathComponent().appendingPathComponent("\(root.lastPathComponent)-Recently Deleted")
         self.policy = policy
         if !policy.readOnly {
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
-            Self.listQueue.async { [weak self] in
-                self?.purgeTrash()
-                Self.removeStaging(in: root, keeping: self)
-            }
+            tidy(root)
         }
         watch()
         let center = NotificationCenter.default
@@ -129,14 +131,29 @@ final class NoteLibrary {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
+    /// Old deleted notes and half-made imports go, once the start of the app is over.
+    private func tidy(_ root: URL) {
+        Self.housekeeping.async { [weak self] in
+            UserActivity.shared.waitUntilStill(2)
+            self?.purgeTrash()
+            Self.removeStaging(in: root, keeping: self)
+        }
+    }
+    private static let housekeeping = DispatchQueue(label: "flownote.library-tidying", qos: .utility)
+
     /// Moves the library to another place (iCloud Drive once it is known to be there): only
     /// before any note is open. Directories are made (in the background) unless viewing only.
     func use(root: URL, trash: URL, policy: StoragePolicy) {
         precondition(openNotes.isEmpty && opening.isEmpty, "the library moves before any note is open")
+        let same = root == self.root && isFresh
         self.root = root
         self.trash = trash
         self.policy = policy
-        listing = .empty
+        if !same {
+            listing = .empty
+            isFresh = false
+        }
+        showKept()
         watcher?.cancel()
         watcher = nil
         Self.listQueue.async {
@@ -148,10 +165,7 @@ final class NoteLibrary {
                 try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
             }
-            Self.listQueue.async { [weak self] in
-                self?.purgeTrash()
-                Self.removeStaging(in: root, keeping: self)
-            }
+            tidy(root)
         }
         NoteDocument.saveQueue.async { DispatchQueue.main.async { self.watch() } }
         changed()
@@ -292,6 +306,47 @@ final class NoteLibrary {
 
     /// The library as last read (main thread). `refreshList` reads it again.
     private(set) var listing = NoteListing.empty
+    /// `listing` was read from the notes in this run (not only kept from the last one).
+    private(set) var isFresh = false
+    /// Where the listing is kept between runs (nil: not kept). The app's library: in
+    /// Library/Caches, apart for iCloud Drive and this iPad; never in the notes' folder.
+    var keepsListingIn: ((StoragePolicy) -> URL)?
+    private var keepAsked = false
+
+    /// The listing of the last run, until the notes were looked at again: the home screen is
+    /// there at once. One that is missing, damaged or of another form is as none.
+    private func showKept() {
+        guard let file = keepsListingIn?(policy), !isFresh else { return }
+        let root = self.root
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let kept = NoteListing(kept: file, root: root) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.root == root, !self.isFresh, self.listing.entries.isEmpty else { return }
+                self.listing = kept
+                NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
+            }
+        }
+    }
+
+    /// The listing as it is now goes to its file, a little later (changes in a row: once).
+    private func keepListing() {
+        guard keepsListingIn != nil, !keepAsked else { return }
+        keepAsked = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self else { return }
+            self.keepAsked = false
+            guard self.isFresh, let file = self.keepsListingIn?(self.policy) else { return }
+            let now = self.listing, root = self.root
+            Self.housekeeping.async { now.keep(in: file, root: root) }
+        }
+    }
+
+    /// A note's place in the library ("化学/講義.flownote"; nil: not in it), and back.
+    func place(of url: URL) -> String? {
+        folderPath(of: url).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    func url(at place: String) -> URL { root.appendingPathComponent(place, isDirectory: true) }
+
     /// The notes as last read, in every folder.
     var entries: [Entry] { listing.entries }
     /// The folders as last read, with `entries`.
@@ -314,7 +369,8 @@ final class NoteLibrary {
 
     /// Reads the list in the background (only the notes whose files changed); `done` gets it on
     /// the main thread. Requests made while a read is running are answered by the next read.
-    func refreshList(_ done: (([Entry]) -> Void)? = nil) {
+    /// `quietly`: nobody waits for it (at a low priority).
+    func refreshList(quietly: Bool = false, _ done: (([Entry]) -> Void)? = nil) {
         followed = true
         if let done { listWaiters.append(done) }
         guard !reading else {
@@ -348,6 +404,8 @@ final class NoteLibrary {
                     self.listWaiters = served + self.listWaiters
                     return self.refreshList()
                 }
+                if !self.isFresh || !same { self.keepListing() }
+                self.isFresh = true
                 if !same {
                     self.listing = next
                     WorkMeter.measure("the lists told") { NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil) }
@@ -363,7 +421,7 @@ final class NoteLibrary {
             }
         }
         // Someone waits for it: at once; else (a change while a note is open) out of the way.
-        if served.isEmpty, !openNotes.isEmpty {
+        if quietly || (served.isEmpty && !openNotes.isEmpty) {
             Self.listQueue.async(execute: work)
         } else {
             Self.listQueue.async(qos: .userInitiated, flags: .enforceQoS, execute: work)

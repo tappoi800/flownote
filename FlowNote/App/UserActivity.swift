@@ -8,7 +8,8 @@ final class UserActivity {
     static let shared = UserActivity()
 
     private let lock = NSLock()
-    private var last: CFTimeInterval = -.greatestFiniteMagnitude
+    /// (The start of the app counts as something moving: the first screen comes first.)
+    private var last: CFTimeInterval = CACurrentMediaTime()
     private var touching = false
     /// Called at once whenever something is touched or moves (on that thread; must be quick).
     private var onBusy: [() -> Void] = []
@@ -54,6 +55,14 @@ final class UserActivity {
         let since = CACurrentMediaTime() - last
         // (A finger down for two minutes with nothing coming from it: not there any more.)
         return touching && since < 120 ? 0 : since
+    }
+
+    /// Runs `body` on the main thread once the start of the app is over: a screen is there and
+    /// nothing was touched or moved for `seconds`.
+    func whenSettled(_ seconds: TimeInterval = 2, _ body: @escaping () -> Void) {
+        let left = seconds - idle
+        guard left > 0 else { return body() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + left + 0.05) { self.whenSettled(seconds, body) }
     }
 
     /// Background work only: waits until everything has been still for `seconds`.

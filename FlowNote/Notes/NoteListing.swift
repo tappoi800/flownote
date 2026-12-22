@@ -71,6 +71,85 @@ final class NoteListing {
     }
 }
 
+/// The listing kept between runs (Library/Caches): a cache, by places in the library (the app's
+/// own folder has another path after an update). Anything wrong with it: read as none.
+extension NoteListing {
+    private static let form = 1
+
+    private struct Kept: Codable {
+        struct Note: Codable {
+            var place: String
+            var id: UUID?
+            var created: Date
+            var modified: Date
+            var pages: Int
+            var cover: Int64?
+        }
+        struct Folder: Codable {
+            var place: String
+            var created: Date
+            var modified: Date
+        }
+        struct Shortcut: Codable {
+            var place: String
+            var note: UUID
+        }
+        var form: Int
+        var notes: [Note]
+        var folders: [Folder]
+        var shortcuts: [Shortcut]
+    }
+
+    /// Off the main thread.
+    func keep(in file: URL, root: URL) {
+        let top = NoteLibrary.key(root) + "/"
+        func place(_ key: String) -> String? { key.hasPrefix(top) ? String(key.dropFirst(top.count)) : nil }
+        let kept = Kept(form: Self.form, notes: entries.compactMap { entry in
+            place(entry.key).map { Kept.Note(place: $0, id: entry.id, created: entry.created, modified: entry.modified, pages: entry.pageCount, cover: entry.cover) }
+        }, folders: folders.map { Kept.Folder(place: $0.path, created: $0.created, modified: $0.modified) }, shortcuts: shortcuts.compactMap { entry in
+            guard let id = entry.id, let link = entry.link, let place = place(NoteLibrary.key(link)) else { return nil }
+            return Kept.Shortcut(place: place, note: id)
+        })
+        if let data = try? JSONEncoder().encode(kept) { try? data.write(to: file, options: .atomic) }
+    }
+
+    /// nil: nothing usable is kept. Off the main thread.
+    convenience init?(kept file: URL, root: URL) {
+        struct Head: Decodable { var form: Int }
+        guard let data = try? Data(contentsOf: file), (try? JSONDecoder().decode(Head.self, from: data))?.form == Self.form,
+              let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        let top = NoteLibrary.key(root)
+        func parts(_ place: String) -> (folder: String, name: String) {
+            guard let cut = place.lastIndex(of: "/") else { return ("", place) }
+            return (String(place[..<cut]), String(place[place.index(after: cut)...]))
+        }
+        let ending = ".\(NoteFormat.fileExtension)"
+        let entries = kept.notes.compactMap { note -> NoteLibrary.Entry? in
+            let (folder, name) = parts(note.place)
+            guard name.hasSuffix(ending) else { return nil }
+            var entry = NoteLibrary.Entry(url: root.appendingPathComponent(note.place, isDirectory: true), id: note.id,
+                                          title: String(name.dropLast(ending.count)), created: note.created, modified: note.modified,
+                                          pageCount: note.pages, cover: note.cover, folder: folder)
+            entry.knownKey = top + "/" + note.place
+            return entry
+        }
+        let folders = kept.folders.map { folder -> NoteLibrary.Folder in
+            let (parent, name) = parts(folder.place)
+            return NoteLibrary.Folder(url: root.appendingPathComponent(folder.place, isDirectory: true), path: folder.place, name: name,
+                                      parent: parent, created: folder.created, modified: folder.modified, knownKey: top + "/" + folder.place)
+        }
+        let byID = Dictionary(entries.compactMap { entry in entry.id.map { ($0, entry) } }, uniquingKeysWith: { a, _ in a })
+        let shortcuts = kept.shortcuts.compactMap { shortcut -> NoteLibrary.Entry? in
+            guard var entry = byID[shortcut.note] else { return nil }
+            entry.folder = parts(shortcut.place).folder
+            entry.link = root.appendingPathComponent(shortcut.place, isDirectory: false)
+            entry.knownLinkKey = top + "/" + shortcut.place
+            return entry
+        }
+        self.init(entries: entries, folders: folders, shortcuts: shortcuts)
+    }
+}
+
 /// What the lists need from each note's table of contents, kept by file (its number, size and
 /// date on storage): only a table of contents that changed is read again; a note renamed or moved
 /// keeps its file. Kept in Library/Caches too, so the next start reads only what changed; it can

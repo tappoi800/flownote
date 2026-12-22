@@ -13,6 +13,13 @@ import UIKit
 ///   frames that came late, memory, and whether handwriting was being read.
 /// - `grid`: the list steps in the grid (with `-FlowNoteHomeLayout grid`).
 ///
+/// - `setup-few`: 5 notes instead of 1570 (what the start is compared with).
+/// - `tabs-<n>`: n notes opened as tabs, the middle one chosen and scrolled (`tabs-0`: the home
+///   screen left open); what was there is written to large-tabs.json for the next start.
+/// - `start-<name>`: only the start: from the app's process until the home screen's rows, or the
+///   note of the last run (its ink drawn, the main thread free), are there; how long a spinner
+///   showed; and whether the tabs are as they were left. Added to large-start.json.
+///
 /// Written to Documents/large-<mode>.json after every step.
 extension RootViewController {
     static let largeFolders: [(name: String, notes: Int)] = [
@@ -22,9 +29,13 @@ extension RootViewController {
     static let largePages = 26
 
     func runLargeTiming(_ mode: String) {
-        if mode == "setup" {
+        if mode.hasPrefix("tabs-") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.leaveTabs(Int(mode.dropFirst(5)) ?? 1) }
+        } else if mode.hasPrefix("start-") {
+            StartRun(self, String(mode.dropFirst(6))).start()
+        } else if mode.hasPrefix("setup") {
             DispatchQueue.global(qos: .userInitiated).async {
-                do { try Self.makeLargeLibrary() } catch { Self.largeNote("setup failed: \(error)") }
+                do { try Self.makeLargeLibrary(few: mode == "setup-few") } catch { Self.largeNote("setup failed: \(error)") }
                 DispatchQueue.main.async { self.finishCIRun() }
             }
         } else {
@@ -39,7 +50,8 @@ extension RootViewController {
 
     /// Eight notes made as the app makes them (a PDF of text, ink on every page, a cover), copied
     /// as files under new ids, names and dates; put in place a folder at a time.
-    private static func makeLargeLibrary() throws {
+    private static func makeLargeLibrary(few: Bool) throws {
+        let folders = few ? [("電気電子", 3), ("数学", 1)] : largeFolders.map { ($0.name, $0.notes) }, atTop = few ? 1 : largeAtTop
         let fm = FileManager.default
         let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let work = fm.temporaryDirectory.appendingPathComponent("large-\(UUID().uuidString)")
@@ -84,16 +96,16 @@ extension RootViewController {
                 if number % 100 == 0 { largeNote("made \(number) notes") }
             }
         }
-        for (name, count) in largeFolders {
+        for (name, count) in folders {
             let folder = work.appendingPathComponent(name)
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             try makeNotes(count, in: folder, name)
         }
         let top = work.appendingPathComponent("top")
         try fm.createDirectory(at: top, withIntermediateDirectories: true)
-        try makeNotes(largeAtTop, in: top, "メモ")
+        try makeNotes(atTop, in: top, "メモ")
         largeNote("moving in")
-        for (name, _) in largeFolders { try fm.moveItem(at: work.appendingPathComponent(name), to: documents.appendingPathComponent(name)) }
+        for (name, _) in folders { try fm.moveItem(at: work.appendingPathComponent(name), to: documents.appendingPathComponent(name)) }
         for name in try fm.contentsOfDirectory(atPath: top.path) {
             try fm.moveItem(at: top.appendingPathComponent(name), to: documents.appendingPathComponent(name))
         }
@@ -114,6 +126,131 @@ extension RootViewController {
             }
             return PageStroke(p: p, w: 2, c: [0, 0, 0.6])
         }
+    }
+}
+
+extension RootViewController {
+    /// The titles and the open one now, and where it is.
+    private func tabsNow() -> [String: Any] {
+        ["titles": ciTabs.titles, "selected": ciTabs.selected ?? -1, "page": ciEditor?.currentPageIndex ?? -1,
+         "y": Double((ciEditor?.currentViewState().y ?? 0).rounded())]
+    }
+
+    fileprivate func leaveTabs(_ count: Int) {
+        guard !ciRestoring else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.leaveTabs(count) }
+            return
+        }
+        ciCloseAllTabs()
+        NoteLibrary.shared.refreshList { entries in
+            let notes = entries.sorted { ($0.folder, $0.title) < ($1.folder, $1.title) }
+            let chosen = (0..<count).map { notes[$0 * max(1, notes.count / max(count, 1)) % notes.count] }
+            func open(_ i: Int) {
+                guard i < chosen.count else { return choose() }
+                self.openNote(at: chosen[i].url, newTab: true) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { open(i + 1) } }
+            }
+            func choose() {
+                if count > 0 { self.ciSelect(count / 2) } else { self.showHome(fade: false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    for _ in 0..<40 where count > 0 { self.ciEditor?.scrollBy(120) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.saveSession()
+                        self.write(self.tabsNow(), "large-tabs.json")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.finishCIRun() }
+                    }
+                }
+            }
+            open(0)
+        }
+    }
+
+    fileprivate func write(_ value: Any, _ name: String) {
+        if let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: ciDocuments.appendingPathComponent(name))
+        }
+    }
+
+    fileprivate func startReport(_ name: String, _ row: [String: Any]) {
+        var row = row
+        row["name"] = name
+        row["now"] = tabsNow()
+        row["library"] = NoteLibrary.shared.entries.count
+        let left = (try? Data(contentsOf: ciDocuments.appendingPathComponent("large-tabs.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        row["left"] = left ?? [:]
+        let file = ciDocuments.appendingPathComponent("large-start.json")
+        var rows = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+        rows.append(row)
+        write(rows, "large-start.json")
+    }
+}
+
+/// The start of the app, looked at in every frame from the first screen on.
+private final class StartRun {
+    private let root: RootViewController
+    private let name: String
+    private var keep: StartRun?
+    private var home: Double?, note: Double?, spinner = 0.0, lastFrame = CACurrentMediaTime(), asked = false
+    private let meter = MainThreadMeter()
+
+    init(_ root: RootViewController, _ name: String) {
+        self.root = root
+        self.name = name
+    }
+
+    /// Milliseconds since iOS made the app's process.
+    private static func sinceProcess() -> Double {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return -1 }
+        let made = info.kp_proc.p_starttime
+        return (Date().timeIntervalSince1970 - Double(made.tv_sec) - Double(made.tv_usec) / 1_000_000) * 1000
+    }
+
+    func start() {
+        keep = self
+        let first = Self.sinceProcess()
+        let end = CACurrentMediaTime() + 60
+        meter.start()
+        DisplayLinkLoop { done in
+            let now = CACurrentMediaTime()
+            if self.spins { self.spinner += (now - self.lastFrame) * 1000 }
+            self.lastFrame = now
+            if self.home == nil, self.showsRows { self.home = Self.sinceProcess() }
+            if !self.asked, self.root.ciEditor != nil {
+                self.asked = true
+                self.root.whenFirstFrameDrawn {
+                    // Free for a touch: the next turn of the main thread.
+                    DispatchQueue.main.async { self.note = Self.sinceProcess() }
+                }
+            }
+            done = now > end || (self.name.contains("home") ? self.home != nil : self.note != nil)
+            guard done else { return }
+            // A moment more: the rest of the start (the library looked at, the tabs following it).
+            DispatchQueue.main.asyncAfter(deadline: .now() + (self.name.contains("moved") ? 8 : 4)) {
+                var row = self.meter.stop()
+                row["firstScreenMs"] = first
+                row["homeMs"] = self.home ?? -1
+                row["noteMs"] = self.note ?? -1
+                row["spinnerMs"] = self.spinner
+                self.root.startReport(self.name, row)
+                self.root.finishCIRun()
+                self.keep = nil
+            }
+        }.start()
+    }
+
+    /// Rows of notes or folders on the home screen, in the window.
+    private var showsRows: Bool {
+        guard let list = root.homeScreen.viewIfLoaded.flatMap({ _ in root.homeScreen.stack(of: .documents)?.topViewController?.viewIfLoaded })?
+            .subviews.compactMap({ $0 as? UICollectionView }).first else { return false }
+        return list.window != nil && !list.visibleCells.isEmpty
+    }
+
+    private var spins: Bool {
+        func look(_ view: UIView) -> Bool {
+            view.subviews.contains { ($0 as? UIActivityIndicatorView)?.isAnimating == true }
+        }
+        return (root.view.window.map(look) ?? false) || look(root.view)
     }
 }
 
