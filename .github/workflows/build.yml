@@ -72,6 +72,7 @@ jobs:
       #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
       #   large       1570 notes with 40,820 pages of handwriting still to read: the main thread's time in
       #               every frame, memory, reading while in use (built optimised; not part of "all")
+      #   launch      the 20 seconds after the app opens with 1570 notes, with and without covers (optimised; not in "all")
       #   link        links to notes in text boxes: the button, the screen, the viewer, as a tab (shots/link)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
@@ -158,7 +159,7 @@ jobs:
       - name: Build app and UI tests for the simulator
         env:
           # `large` measures the main thread's work: optimised as the app on TestFlight is.
-          OPTIMISED: ${{ contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && 'SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES GCC_OPTIMIZATION_LEVEL=s' || '' }}
+          OPTIMISED: ${{ (contains(format(' {0} ', steps.scope.outputs.checks), ' large ') || contains(format(' {0} ', steps.scope.outputs.checks), ' launch ')) && 'SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES GCC_OPTIMIZATION_LEVEL=s' || '' }}
         run: |
           # shellcheck disable=SC2086
           xcodebuild build-for-testing $OPTIMISED -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -configuration Debug                      -derivedDataPath build/DerivedData
@@ -1507,6 +1508,55 @@ jobs:
           mkdir -p shots
           cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
           python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-few.json shots/large-run.json shots/large-grid.json
+
+      - name: "The 20 seconds after the app opens: 1570 notes, with every cover and with none (shots/large-first20.json)"
+        if: ${{ !cancelled() && contains(format(' {0} ', steps.scope.outputs.checks), ' launch ') }}
+        run: |
+          set -eu
+          APP=com.tappoi800.flownote
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          xcrun simctl uninstall "$UDID" $APP || true
+          xcrun simctl install "$UDID" build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
+          DATA=$(xcrun simctl get_app_container "$UDID" $APP data)
+          run_app() {
+            token="$1-$RANDOM"; limit="$2"; shift 2
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            PID=$(xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" | sed 's/.*: //')
+            for i in $(seq 1 "$limit"); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::warning::'$*' did not finish in $limit s: $(cat "$DATA/Documents/ci-progress.txt" 2>/dev/null)"
+            ps ax -o pid,stat,etime,%cpu,command | grep "FlowNote" | grep -v grep | cut -c1-200 || true
+            if kill -0 "$PID" 2>/dev/null; then
+              sample "$PID" 2 -mayDie -file /tmp/large.txt 2>&1 | tail -3 || true
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/large.txt | cut -c1-180 | head -120 || true
+            else
+              echo "FlowNote ($PID) is not running: crashed, or ended by the simulator"
+              sleep 5
+            fi
+            ls -lt ~/Library/Logs/DiagnosticReports | head -6 || true
+            mkdir -p shots; cp ~/Library/Logs/DiagnosticReports/FlowNote* shots/ 2>/dev/null || true
+            xcrun simctl io "$UDID" screenshot "shots/stuck-$token.png" >/dev/null 2>&1 || true
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.tappoi800.flownote" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "kill")' 2>/dev/null | tail -25 | cut -c1-300 || true
+          }
+          run_app setup 600 -FlowNoteLargeTiming setup
+          for covers in all none; do
+            run_app tabs 120 -FlowNoteLargeTiming tabs-0
+            if [ $covers = none ]; then
+              xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+              find "$DATA/Documents" -name thumbnail.png -delete
+            fi
+            run_app settle 60 -FlowNoteLargeTiming settle
+            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-home"; done
+            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-home-scroll"; done
+            run_app tabs 120 -FlowNoteLargeTiming tabs-1
+            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-note-scroll"; done
+          done
+          mkdir -p shots
+          cp "$DATA/Documents/large-first20.json" shots/ || echo "::error::no measurements"
+          python3 scripts/ci/large_summary.py --first20 shots/large-first20.json
 
       - name: Upload screenshots
         if: ${{ always() }}
