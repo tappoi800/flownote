@@ -1542,17 +1542,30 @@ jobs:
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.tappoi800.flownote" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "kill")' 2>/dev/null | tail -25 | cut -c1-300 || true
           }
           run_app setup 600 -FlowNoteLargeTiming setup
-          for covers in all none; do
-            run_app tabs 120 -FlowNoteLargeTiming tabs-0
-            if [ $covers = none ]; then
+          # (Without covers: none before every start, and the library kept from the last run knows of none.)
+          first() {
+            if [ "$1" = none ]; then
               xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
               find "$DATA/Documents" -name thumbnail.png -delete
+              python3 - "$DATA/Library/Caches/LibraryListing-iPad.json" <<'PY'
+          import json, sys
+          try:
+              r = json.load(open(sys.argv[1]))
+              for n in r["notes"]: n.pop("cover", None)
+              json.dump(r, open(sys.argv[1], "w"), ensure_ascii=False)
+          except FileNotFoundError:
+              print("no listing kept yet")
+          PY
             fi
+            run_app first 60 -FlowNoteLargeTiming "first20-$1-$2"
+          }
+          for covers in all none; do
+            run_app tabs 120 -FlowNoteLargeTiming tabs-0
             run_app settle 60 -FlowNoteLargeTiming settle
-            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-home"; done
-            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-home-scroll"; done
+            for k in 1 2; do first $covers home; done
+            for k in 1 2; do first $covers home-scroll; done
             run_app tabs 120 -FlowNoteLargeTiming tabs-1
-            for k in 1 2; do run_app first 60 -FlowNoteLargeTiming "first20-$covers-note-scroll"; done
+            for k in 1 2; do first $covers note-scroll; done
           done
           mkdir -p shots
           cp "$DATA/Documents/large-first20.json" shots/ || echo "::error::no measurements"
