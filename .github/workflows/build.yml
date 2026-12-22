@@ -1425,18 +1425,24 @@ jobs:
             token="$1-$RANDOM"; limit="$2"; shift 2
             xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
             rm -f "$DATA/Documents/ci-status.txt"
-            xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" >/dev/null
+            PID=$(xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" | sed 's/.*: //')
             for i in $(seq 1 "$limit"); do
               if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
               sleep 1
             done
             echo "::warning::'$*' did not finish in $limit s: $(cat "$DATA/Documents/ci-progress.txt" 2>/dev/null)"
-            if PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1); then
-              sample "$PID" 2 -mayDie -file /tmp/large.txt >/dev/null 2>&1 || true
+            ps ax -o pid,stat,etime,%cpu,command | grep "FlowNote" | grep -v grep | cut -c1-200 || true
+            if kill -0 "$PID" 2>/dev/null; then
+              sample "$PID" 2 -mayDie -file /tmp/large.txt 2>&1 | tail -3 || true
               sed -n '/Call graph:/,/Total number in stack/p' /tmp/large.txt | cut -c1-180 | head -120 || true
             else
-              echo "FlowNote is not running (crashed?)"
+              echo "FlowNote ($PID) is not running: crashed, or ended by the simulator"
+              sleep 5
             fi
+            ls -lt ~/Library/Logs/DiagnosticReports | head -6 || true
+            mkdir -p shots; cp ~/Library/Logs/DiagnosticReports/FlowNote* shots/ 2>/dev/null || true
+            xcrun simctl io "$UDID" screenshot "shots/stuck-$token.png" >/dev/null 2>&1 || true
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.tappoi800.flownote" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "kill")' 2>/dev/null | tail -25 | cut -c1-300 || true
           }
           # The start of the app: 5 notes, then 1570; the note of the last run in 1 or 10 tabs, or
           # the home screen; with what the app keeps in Library/Caches and without it.

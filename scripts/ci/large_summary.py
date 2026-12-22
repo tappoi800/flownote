@@ -70,8 +70,9 @@ for path in steps:
               f"over 8.3 ms: main {total('over8cpu')} wall {total('over8wall')} of {total('frames')} frames, "
               f"dropped {total('dropped')}, longest gap {max(r['longestGapMs'] for r in rs):.0f} ms, "
               f"memory {max(r['memoryMB'] for r in rs):.0f} MB, reading in {total('framesReading')} frames, {total('pagesRead')} pages read")
-        # Reading handwriting belongs to a still screen ("idle") only.
-        if not step.endswith("idle") and total("framesReading") > 0:
+        # Reading handwriting belongs to a still screen ("idle") only; the tap that begins a step
+        # stops it (Vision lets go after some 50 ms).
+        if not step.endswith("idle") and total("framesReading") > 9:
             bad = True
             print(f"::error::handwriting was read during {label} {step}")
         work = {}
