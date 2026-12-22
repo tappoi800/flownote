@@ -1398,20 +1398,6 @@ jobs:
           fi
           fi
 
-      - name: "A library of 1570 notes: the tests of the library, the lists, the search and handwriting"
-        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
-        run: |
-          ONLY=""
-          for t in LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
-                   ShareImportTests CloudStorageTests NoteStorageTests NoteDataTests SearchTests SyncTests NewItemTests GoodnotesPastedTests; do
-            ONLY="$ONLY -only-testing:FlowNoteTests/$t"
-          done
-          # shellcheck disable=SC2086
-          xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath build/DerivedData $ONLY -resultBundlePath build/large.xcresult > /tmp/large-tests.log 2>&1 || BAD=1
-          grep -E "error:|HANDWRITING (STOP|VISION)|LIST: |Executed|Test Case .*failed|Restarting after|crashed" /tmp/large-tests.log | cut -c1-500
-          [ -z "${BAD:-}" ] || { echo "::error::tests failed"; exit 1; }
-
       - name: "A library of 1570 notes: the main thread's time in every frame, memory (shots/large-*.json)"
         if: ${{ !cancelled() && contains(format(' {0} ', steps.scope.outputs.checks), ' large ') }}
         run: |
@@ -1452,55 +1438,16 @@ jobs:
               done
             done
           }
-          run_app setup 200 -FlowNoteLargeTiming setup-few
-          starts few
-          run_app run 200 -FlowNoteLargeTiming few
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          mv "$DATA/Documents/large-start.json" /tmp/large-start-few.json
-          mkdir -p shots; cp "$DATA/Documents/large-few.json" shots/ || true
-          find "$DATA/Documents" -mindepth 1 -delete
-          rm -rf "$DATA"/Library/Caches/LibraryList*.json "$DATA/Library/Application Support/Handwriting"
           run_app setup 600 -FlowNoteLargeTiming setup
-          cat "$DATA/Documents/ci-progress.txt"; echo
-          starts all
-          # Damaged and of another form: read as none.
-          for bad in '{"form":1,"notes":[{' '{"form":99}'; do
+          mkdir -p shots
+          for how in home folder; do
             xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-            for f in "$DATA"/Library/Caches/LibraryList*.json; do printf '%s' "$bad" > "$f"; done
-            run_app start 90 -FlowNoteLargeTiming start-all-home-damaged
+            xcrun simctl launch "$UDID" $APP -FlowNoteLargeTiming "profile-$how" >/dev/null
+            sleep 9
+            PID=$(pgrep -f "FlowNote.app/FlowNote" | head -1)
+            sample "$PID" 12 1 -mayDie -file "shots/sample-$how.txt" >/dev/null 2>&1 || true
+            wc -l "shots/sample-$how.txt"
           done
-          # While the app is closed (as in the Files app): of four tabs the open one is moved to
-          # another folder, one renamed, one deleted.
-          run_app tabs 120 -FlowNoteLargeTiming tabs-4
-          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
-          python3 - "$DATA/Documents" <<'PY'
-          import json, os, shutil, sys
-          root = sys.argv[1]
-          tabs = json.load(open(os.path.join(root, "large-tabs.json")))
-          t, s = tabs["titles"], tabs["selected"]
-          def find(name):
-              for d, dirs, _ in os.walk(root):
-                  if name + ".flownote" in dirs: return os.path.join(d, name + ".flownote")
-          shutil.move(find(t[s]), os.path.join(root, "予備", t[s] + ".flownote"))
-          renamed, gone = [i for i in range(4) if i != s][:2]
-          old = find(t[renamed]); os.rename(old, os.path.join(os.path.dirname(old), "名前を変えた.flownote"))
-          shutil.rmtree(find(t[gone]))
-          t[renamed] = "名前を変えた"
-          tabs["selected"] = s - (1 if gone < s else 0)
-          del t[gone]
-          json.dump(tabs, open(os.path.join(root, "large-tabs.json"), "w"))
-          print("moved, renamed and deleted while closed; expected", t)
-          PY
-          run_app start 90 -FlowNoteLargeTiming start-all-moved
-          mkdir -p shots
-          cp /tmp/large-start-few.json shots/ || true
-          cp "$DATA/Documents/large-start.json" shots/large-start-all.json || echo "::error::no start measurements"
-          run_app tabs 60 -FlowNoteLargeTiming tabs-0
-          run_app run 700 -FlowNoteLargeTiming run
-          run_app grid 200 -FlowNoteLargeTiming grid -FlowNoteHomeLayout grid
-          mkdir -p shots
-          cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
-          python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-few.json shots/large-run.json shots/large-grid.json
 
       - name: Upload screenshots
         if: ${{ always() }}

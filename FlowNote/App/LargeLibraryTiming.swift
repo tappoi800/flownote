@@ -30,7 +30,9 @@ extension RootViewController {
     static let largePages = 26
 
     func runLargeTiming(_ mode: String) {
-        if mode.hasPrefix("tabs-") {
+        if mode.hasPrefix("profile-") {
+            LargeRun(self, mode).profile()
+        } else if mode.hasPrefix("tabs-") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.leaveTabs(Int(mode.dropFirst(5)) ?? 1) }
         } else if mode.hasPrefix("start-") {
             StartRun(self, String(mode.dropFirst(6))).start()
@@ -285,6 +287,23 @@ private final class LargeRun {
             self.home.select(.documents)
             // The app reads handwriting left over 8 s after it opened: that has begun.
             self.after(6) { self.run(self.steps(""), then: self.mode == "run" ? self.searchOnce : self.finish) }
+        }
+    }
+
+    func profile() {
+        keep = self
+        after(7) {
+            self.root.showHome(fade: false)
+            func again() {
+                if self.mode.hasSuffix("home") {
+                    self.scrollList(110)
+                    self.after(2, again)
+                } else {
+                    self.openFolder("電気電子")
+                    self.after(1.2) { self.stack?.popViewController(animated: true); self.after(1.2, again) }
+                }
+            }
+            again()
         }
     }
 
