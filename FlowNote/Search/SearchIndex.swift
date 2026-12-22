@@ -58,7 +58,8 @@ enum SearchIndex {
     }
 
     private static let lock = NSLock()
-    private static var memory: [String: File] = [:]
+    /// The PDFs looked at last (a library has thousands; each file is read again when needed).
+    private static var memory = RecentCache<String, File>(limit: 64)
 
     static func url(for sha256: String) -> URL { root.appendingPathComponent("\(sha256).json") }
 

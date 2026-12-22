@@ -3,7 +3,8 @@ import Foundation
 import UIKit
 
 extension Notification.Name {
-    /// The library folder changed (here or in the Files app): lists should reload.
+    /// The library was read again and something in it is different (`NoteLibrary.entries`,
+    /// `folders`, `shortcuts` have it): lists show it. Main thread.
     static let flowNoteLibraryChanged = Notification.Name("FlowNoteLibraryChanged")
 }
 
@@ -21,10 +22,13 @@ extension Notification.Name {
 final class NoteLibrary {
     static let shared = NoteLibrary(root: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
                                     trash: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                                        .appendingPathComponent("Recently Deleted"))
+                                        .appendingPathComponent("Recently Deleted"), keepsListingIn: { policy in
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(policy.shared ? "LibraryListing-iCloud.json" : "LibraryListing-iPad.json")
+    })
     static let trashDays: Double = 30
 
-    struct Entry {
+    struct Entry: Equatable {
         let url: URL
         /// nil while the note's table of contents is not on this device yet (only in the cloud).
         let id: UUID?
@@ -33,8 +37,8 @@ final class NoteLibrary {
         var created: Date = .distantPast
         let modified: Date
         let pageCount: Int
-        /// The cover, decoded in the background (`refreshList`); nil from `list()`.
-        var thumbnail: UIImage?
+        /// The cover file's date (nanoseconds; nil: no cover yet). `CoverStore` reads the cover.
+        var cover: Int64? = nil
         var thumbnailURL: URL { url.appendingPathComponent(NoteFormat.thumbnailFile) }
         /// The folder the note is in ("" at the top; else its path from the top, "化学/有機").
         /// For a shortcut, the folder the shortcut is in.
@@ -43,6 +47,20 @@ final class NoteLibrary {
         /// are the original note's: opening, writing, renaming act on it). nil for the note itself.
         var link: URL? = nil
         var isShortcut: Bool { link != nil }
+        /// Its name's place among all names in order (`NoteListing`; -1: not known).
+        var namePlace = -1
+        /// `NoteLibrary.key` of `url`, worked out when the library was read (it is slow).
+        var knownKey: String? = nil
+        var key: String { knownKey ?? NoteLibrary.key(url) }
+        /// The same of `link`.
+        var knownLinkKey: String? = nil
+
+        /// The same in every list.
+        static func == (a: Entry, b: Entry) -> Bool {
+            a.key == b.key && a.id == b.id && a.title == b.title && a.modified == b.modified && a.created == b.created
+                && a.pageCount == b.pageCount && a.cover == b.cover && a.folder == b.folder
+                && a.link?.lastPathComponent == b.link?.lastPathComponent
+        }
     }
 
     /// A folder of the library: a plain directory in it (the Files app shows the same ones).
@@ -56,6 +74,14 @@ final class NoteLibrary {
         let parent: String
         let created: Date
         let modified: Date
+        /// As `Entry.namePlace` and `Entry.knownKey`.
+        var namePlace = -1
+        var knownKey: String? = nil
+        var key: String { knownKey ?? NoteLibrary.key(url) }
+
+        static func == (a: Folder, b: Folder) -> Bool {
+            a.key == b.key && a.path == b.path && a.created == b.created && a.modified == b.modified
+        }
     }
 
     struct TrashEntry {
@@ -79,17 +105,15 @@ final class NoteLibrary {
     private var folderWatchers: [String: DispatchSourceFileSystemObject] = [:]
     private var observers: [NSObjectProtocol] = []
 
-    init(root: URL, trash: URL? = nil, policy: StoragePolicy = .local) {
+    init(root: URL, trash: URL? = nil, policy: StoragePolicy = .local, keepsListingIn: ((StoragePolicy) -> URL)? = nil) {
         self.root = root
+        self.keepsListingIn = keepsListingIn
         self.trash = trash ?? root.deletingLastPathComponent().appendingPathComponent("\(root.lastPathComponent)-Recently Deleted")
         self.policy = policy
         if !policy.readOnly {
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: self.trash, withIntermediateDirectories: true)
-            Self.listQueue.async { [weak self] in
-                self?.purgeTrash()
-                Self.removeStaging(in: root, keeping: self)
-            }
+            tidy(root)
         }
         watch()
         let center = NotificationCenter.default
@@ -107,29 +131,41 @@ final class NoteLibrary {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
+    /// Old deleted notes and half-made imports go, once the start of the app is over.
+    private func tidy(_ root: URL) {
+        Self.housekeeping.async { [weak self] in
+            UserActivity.shared.waitUntilStill(2)
+            self?.purgeTrash()
+            Self.removeStaging(in: root, keeping: self)
+        }
+    }
+    private static let housekeeping = DispatchQueue(label: "flownote.library-tidying", qos: .utility)
+
     /// Moves the library to another place (iCloud Drive once it is known to be there): only
     /// before any note is open. Directories are made (in the background) unless viewing only.
     func use(root: URL, trash: URL, policy: StoragePolicy) {
         precondition(openNotes.isEmpty && opening.isEmpty, "the library moves before any note is open")
+        let same = root == self.root && isFresh
         self.root = root
         self.trash = trash
         self.policy = policy
-        entries = []
-        folders = []
-        shortcuts = []
+        if !same {
+            listing = .empty
+            isFresh = false
+        }
+        showKept()
         watcher?.cancel()
         watcher = nil
-        folderWatchers.values.forEach { $0.cancel() }
-        folderWatchers = [:]
+        Self.listQueue.async {
+            self.folderWatchers.values.forEach { $0.cancel() }
+            self.folderWatchers = [:]
+        }
         if !policy.readOnly {
             NoteDocument.saveQueue.async {
                 try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
             }
-            Self.listQueue.async { [weak self] in
-                self?.purgeTrash()
-                Self.removeStaging(in: root, keeping: self)
-            }
+            tidy(root)
         }
         NoteDocument.saveQueue.async { DispatchQueue.main.async { self.watch() } }
         changed()
@@ -140,9 +176,7 @@ final class NoteLibrary {
         let fd = Darwin.open(root.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        source.setEventHandler {
-            NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
-        }
+        source.setEventHandler { [weak self] in self?.changed() }
         source.setCancelHandler { Darwin.close(fd) }
         source.resume()
         watcher = source
@@ -160,8 +194,11 @@ final class NoteLibrary {
         }
     }
 
+    /// Something in the library changed (here, in the Files app or on another device): it is read
+    /// again in the background, once for changes that come one after another, and the lists are
+    /// told if anything is different (`flowNoteLibraryChanged`). Any thread.
     func changed() {
-        NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
+        DispatchQueue.main.async { [weak self] in self?.readSoon() }
     }
 
     // MARK: - Listing
@@ -169,8 +206,12 @@ final class NoteLibrary {
     /// Reads the list now, on the calling thread: background work and tests only (the main
     /// thread uses `entries` / `refreshList`).
     func list() -> [Entry] {
-        Self.list(root: root, open: openTOCs(), thumbnails: false)
+        assert(!Thread.isMainThread || Self.allowsListOnMain, "reads every note: never on the main thread")
+        return Self.list(root: root, open: openTOCs(), thumbnails: false)
     }
+    /// Reading every note never holds up the main thread (tests and CI runs do it there to wait for it).
+    static let allowsListOnMain = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") }
 
     /// The tables of contents of the open notes (their latest state, saved or not).
     private func openTOCs() -> [String: NoteTOC] {
@@ -218,7 +259,7 @@ final class NoteLibrary {
                 let child = path.isEmpty ? name : "\(path)/\(name)"
                 folders.append(Folder(url: url, path: child, name: name, parent: path,
                                       created: values?.creationDate ?? .distantPast,
-                                      modified: values?.contentModificationDate ?? .distantPast))
+                                      modified: values?.contentModificationDate ?? .distantPast, knownKey: Self.key(url)))
                 walk(url, path: child, depth: depth + 1)
             }
         }
@@ -228,6 +269,7 @@ final class NoteLibrary {
             guard var entry = byID[link.note] else { return nil }
             entry.folder = link.folder
             entry.link = link.url
+            entry.knownLinkKey = Self.key(link.url)
             return entry
         }
         return (entries.sorted { $0.modified > $1.modified }, folders, shortcuts.sorted { $0.modified > $1.modified })
@@ -239,17 +281,21 @@ final class NoteLibrary {
     }
 
     private static func note(_ url: URL, folder: String, open: [String: NoteTOC], thumbnails: Bool) -> Entry? {
-        let title = url.deletingPathExtension().lastPathComponent
-        guard let toc = open[Self.key(url)] ?? (try? NoteFileStore.readTOC(at: url)) else {
+        let title = url.deletingPathExtension().lastPathComponent, key = Self.key(url)
+        var entry: Entry
+        if let toc = open[key] {
+            entry = Entry(url: url, id: toc.id, title: title, created: toc.created, modified: toc.modified,
+                          pageCount: toc.pages.count, folder: folder)
+        } else if let known = NoteSummaries.shared.summary(of: url) {
+            entry = Entry(url: url, id: known.id, title: title, created: known.created, modified: known.modified,
+                          pageCount: known.pages, folder: folder)
+        } else {
             guard NoteFileStore.exists(url) else { return nil }
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            return Entry(url: url, id: nil, title: title, modified: .distantPast, pageCount: 0, folder: folder)
+            entry = Entry(url: url, id: nil, title: title, modified: .distantPast, pageCount: 0, folder: folder)
         }
-        var entry = Entry(url: url, id: toc.id, title: title, created: toc.created, modified: toc.modified,
-                          pageCount: toc.pages.count, folder: folder)
-        if thumbnails {
-            entry.thumbnail = UIImage(contentsOfFile: entry.thumbnailURL.path)?.preparingForDisplay()
-        }
+        entry.knownKey = key
+        if thumbnails, entry.id != nil { entry.cover = NoteSummaries.stamp(entry.thumbnailURL)?.written }
         return entry
     }
 
@@ -258,85 +304,188 @@ final class NoteLibrary {
         url.standardizedFileURL.path
     }
 
-    /// The notes as last read (main thread), in every folder. `refreshList` reads them again.
-    private(set) var entries: [Entry] = []
-    /// The folders as last read (main thread), with `entries`.
-    private(set) var folders: [Folder] = []
-    /// The shortcuts as last read (main thread), with `entries`: each is its note's entry placed
-    /// in the shortcut's folder (`link` set).
-    private(set) var shortcuts: [Entry] = []
-    private var listing = false
-    private var listAgain = false
+    /// The library as last read (main thread). `refreshList` reads it again.
+    private(set) var listing = NoteListing.empty
+    /// `listing` was read from the notes in this run (not only kept from the last one).
+    private(set) var isFresh = false
+    /// How many times the notes were read in this run.
+    private(set) var readNumber = 0
+    /// Where the listing is kept between runs (nil: not kept). The app's library: in
+    /// Library/Caches, apart for iCloud Drive and this iPad; never in the notes' folder.
+    var keepsListingIn: ((StoragePolicy) -> URL)?
+    private var keepAsked = false
+
+    /// The listing of the last run, until the notes were looked at again: the home screen is
+    /// there at once. One that is missing, damaged or of another form is as none.
+    private func showKept() {
+        guard let file = keepsListingIn?(policy), !isFresh else { return }
+        let root = self.root
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let kept = NoteListing(kept: file, root: root) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.root == root, !self.isFresh, self.listing.entries.isEmpty else { return }
+                self.listing = kept
+                NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
+            }
+        }
+    }
+
+    /// The listing as it is now goes to its file, a little later (changes in a row: once).
+    private func keepListing() {
+        guard keepsListingIn != nil, !keepAsked else { return }
+        keepAsked = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self else { return }
+            self.keepAsked = false
+            guard self.isFresh, let file = self.keepsListingIn?(self.policy) else { return }
+            let now = self.listing, root = self.root
+            Self.housekeeping.async { now.keep(in: file, root: root) }
+        }
+    }
+
+    /// A note's place in the library ("化学/講義.flownote"; nil: not in it), and back.
+    func place(of url: URL) -> String? {
+        folderPath(of: url).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    func url(at place: String) -> URL { root.appendingPathComponent(place, isDirectory: true) }
+
+    /// The notes as last read, in every folder.
+    var entries: [Entry] { listing.entries }
+    /// The folders as last read, with `entries`.
+    var folders: [Folder] { listing.folders }
+    /// The shortcuts as last read, with `entries`: each is its note's entry placed in the
+    /// shortcut's folder (`link` set).
+    var shortcuts: [Entry] { listing.shortcuts }
+
+    private var reading = false
+    private var readAgain = false
+    /// Someone shows the library: it is read again whenever it changes.
+    private var followed = false
+    private var waitingRead: DispatchWorkItem?
+    private var lastRead: (ended: CFTimeInterval, took: CFTimeInterval) = (-.greatestFiniteMagnitude, 0)
     /// Notes whose missing cover was drawn (or tried) in this run.
     private var coversTried = Set<String>()
     private var listWaiters: [([Entry]) -> Void] = []
-    private static let listQueue = DispatchQueue(label: "flownote.library-list", qos: .userInitiated)
+    private static let listQueue = DispatchQueue(label: "flownote.library-list", qos: .utility)
+    private static let coverQueue = DispatchQueue(label: "flownote.cover-drawing", qos: .utility)
 
-    /// Reads the list (and the covers) in the background; `done` gets it on the main thread.
-    /// Requests made while a read is running are answered by the next read.
-    func refreshList(_ done: (([Entry]) -> Void)? = nil) {
+    /// Reads the list in the background (only the notes whose files changed); `done` gets it on
+    /// the main thread. Requests made while a read is running are answered by the next read.
+    /// `quietly`: nobody waits for it (at a low priority).
+    func refreshList(quietly: Bool = false, _ done: (([Entry]) -> Void)? = nil) {
+        followed = true
         if let done { listWaiters.append(done) }
-        guard !listing else {
-            listAgain = true
+        guard !reading else {
+            readAgain = true
             return
         }
-        listing = true
+        waitingRead?.cancel()
+        waitingRead = nil
+        reading = true
         // The ones waiting now get this read's result, even if the list is read again after it
         // (covers being drawn change files all along: waiting for a read with no change after it
         // could take minutes).
         let served = listWaiters
         listWaiters.removeAll()
-        let open = openTOCs(), root = self.root
-        Self.listQueue.async {
-            let (entries, folders, shortcuts) = Self.scanAll(root: root, open: open, thumbnails: true)
+        let open = openTOCs(), root = self.root, last = listing, tried = coversTried, readOnly = policy.readOnly
+        let work = { [weak self] in
+            let start = CACurrentMediaTime()
+            let found = WorkMeter.measure("the library read in the background") { Self.scanAll(root: root, open: open, thumbnails: true) }
+            let next = NoteListing(entries: found.entries, folders: found.folders, shortcuts: found.shortcuts, after: last)
+            let same = next.shows(sameAs: last)
+            // Notes with no cover yet: imported and never opened (the cover is drawn when a note is saved).
+            let missing = readOnly ? [] : next.entries.filter { $0.id != nil && $0.cover == nil && open[$0.key] == nil && !tried.contains($0.key) }
+            self?.watchFolders(next.folders)  // (only the ones not watched yet)
+            let took = CACurrentMediaTime() - start
             DispatchQueue.main.async {
-                self.listing = false
-                self.entries = entries
-                self.folders = folders
-                self.shortcuts = shortcuts
-                self.watchFolders(folders)
-                self.drawMissingCovers(entries, open: open)
-                served.forEach { $0(entries) }
-                if self.listAgain {
-                    self.listAgain = false
-                    self.refreshList()
+                guard let self else { return }
+                self.reading = false
+                self.lastRead = (CACurrentMediaTime(), took)
+                guard self.root == root else {
+                    // The library moved meanwhile: read where it is now.
+                    self.listWaiters = served + self.listWaiters
+                    return self.refreshList()
+                }
+                // (The listing kept from the last run may have come while this one was read.)
+                let different = self.listing === last ? !same : !next.shows(sameAs: self.listing)
+                if !self.isFresh || different { self.keepListing() }
+                self.isFresh = true
+                self.readNumber += 1
+                if different {
+                    self.listing = next
+                    WorkMeter.measure("the lists told") { NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil) }
+                }
+                served.forEach { $0(next.entries) }
+                self.drawCovers(missing)
+                // The list before this one is let go off the main thread (thousands of notes).
+                Self.listQueue.async { withExtendedLifetime(last) {} }
+                if self.readAgain {
+                    self.readAgain = false
+                    if self.listWaiters.isEmpty { self.readSoon() } else { self.refreshList() }
                 }
             }
         }
-    }
-
-    /// Notes with no cover yet (imported and never opened: the cover is drawn when a note is
-    /// saved) get one drawn from their first page, in the background; then the list is read again.
-    /// Each note is tried once per run of the app.
-    private func drawMissingCovers(_ entries: [Entry], open: [String: NoteTOC]) {
-        guard !policy.readOnly else { return }
-        let missing = entries.filter { entry in
-            entry.id != nil && entry.thumbnail == nil && open[Self.key(entry.url)] == nil
-                && !coversTried.contains(Self.key(entry.url))
-        }.map(\.url)
-        guard !missing.isEmpty else { return }
-        missing.forEach { coversTried.insert(Self.key($0)) }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            var drawn = false
-            for url in missing {
-                autoreleasepool { if NoteThumbnail.writeMissing(for: url) { drawn = true } }
-            }
-            guard drawn else { return }
-            DispatchQueue.main.async { self?.refreshList() }
+        // Someone waits for it: at once; else (a change while a note is open) out of the way.
+        if quietly || (served.isEmpty && !openNotes.isEmpty) {
+            Self.listQueue.async(execute: work)
+        } else {
+            Self.listQueue.async(qos: .userInitiated, flags: .enforceQoS, execute: work)
         }
     }
+
+    /// A change: read now, or — when it was read a moment ago — once after a short while, for all
+    /// the changes that come meanwhile.
+    private func readSoon() {
+        guard followed, waitingRead == nil else { return }
+        if reading {
+            readAgain = true
+            return
+        }
+        let wait = lastRead.ended + max(0.5, lastRead.took * 4) - CACurrentMediaTime()
+        guard wait > 0 else { return refreshList() }
+        let work = DispatchWorkItem { [weak self] in
+            self?.waitingRead = nil
+            self?.refreshList()
+        }
+        waitingRead = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    /// Covers drawn from the notes' first pages, one at a time in the background and only while
+    /// nothing is touched or moves; the lists show them as they come. Each note once per run.
+    private func drawCovers(_ missing: [Entry]) {
+        guard !missing.isEmpty else { return }
+        missing.forEach { coversTried.insert($0.key) }
+        Self.coverQueue.async { [weak self] in
+            var told = CACurrentMediaTime(), drawn = false
+            for entry in missing {
+                UserActivity.shared.waitUntilStill(1)
+                guard self != nil else { return }
+                autoreleasepool { if NoteThumbnail.writeMissing(for: entry.url) { drawn = true } }
+                if drawn, CACurrentMediaTime() - told > 3 {
+                    self?.changed()
+                    (told, drawn) = (CACurrentMediaTime(), false)
+                }
+            }
+            if drawn { self?.changed() }
+        }
+    }
+
+    /// The note with this id, or at this place, as last read.
+    func entry(_ id: UUID) -> Entry? { listing.entry(id) }
+    func entry(at url: URL) -> Entry? { listing.entry(at: Self.key(url)) }
 
     /// Where a note is, from the open notes and the list as last read (no file is read).
     func url(of id: UUID) -> URL? {
         if let document = openNotes[id]?.document { return document.url }
-        return entries.first(where: { $0.id == id })?.url
+        return listing.entry(id)?.url
     }
 
     /// The id of the note at `url`, from the open notes and the list as last read.
     func id(of url: URL) -> UUID? {
         let key = Self.key(url)
         if let open = openNotes.values.first(where: { Self.key($0.document.url) == key }) { return open.document.id }
-        return entries.first(where: { Self.key($0.url) == key })?.id
+        return listing.entry(at: key)?.id
     }
 
     // MARK: - Creating
@@ -632,8 +781,6 @@ final class NoteLibrary {
             document.save()
             document.stopPresenting()
             openNotes[document.id] = nil
-            // Its handwriting is read once it is saved (the reader waits for the saves).
-            if self === NoteLibrary.shared { HandwritingReader.shared.readSoon("a note was closed", after: 1) }
         }
     }
 
@@ -971,9 +1118,7 @@ final class NoteLibrary {
     }
 
     /// The folder at `path`, as last read.
-    func folder(_ path: String) -> Folder? {
-        folders.first { $0.path == path }
-    }
+    func folder(_ path: String) -> Folder? { listing.folder(path) }
 
     /// A new folder in `parent` ("化学 2" when the name is taken there).
     @discardableResult
@@ -1219,7 +1364,7 @@ final class NoteLibrary {
         return moved
     }
 
-    /// Watches the folders too (the Files app changes what is in them).
+    /// Watches the folders too (the Files app changes what is in them). On the list queue.
     private func watchFolders(_ folders: [Folder]) {
         let wanted = Set(folders.prefix(256).map { Self.key($0.url) })
         for (key, source) in folderWatchers where !wanted.contains(key) {
@@ -1230,9 +1375,7 @@ final class NoteLibrary {
             let fd = Darwin.open(key, O_EVTONLY)
             guard fd >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-            source.setEventHandler {
-                NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil)
-            }
+            source.setEventHandler { [weak self] in self?.changed() }
             source.setCancelHandler { Darwin.close(fd) }
             source.resume()
             folderWatchers[key] = source

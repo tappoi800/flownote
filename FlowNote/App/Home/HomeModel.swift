@@ -64,7 +64,7 @@ enum HomeFilter: String, CaseIterable {
 }
 
 /// A note or a folder in a list of the home screen.
-enum HomeItem {
+enum HomeItem: Equatable {
     case note(NoteLibrary.Entry)
     case folder(NoteLibrary.Folder)
 
@@ -105,7 +105,22 @@ enum HomeItem {
         return nil
     }
     /// The same item whatever form its URL has (a shortcut: its own file, apart from its note).
-    var key: String { NoteLibrary.key(entry?.link ?? url) }
+    var key: String {
+        switch self {
+        case .note(let entry):
+            guard let link = entry.link else { return entry.key }
+            return entry.knownLinkKey ?? NoteLibrary.key(link)
+        case .folder(let folder):
+            return folder.key
+        }
+    }
+    /// Its name's place among all names (`NoteListing`; -1: not known).
+    var namePlace: Int {
+        switch self {
+        case .note(let entry): return entry.namePlace
+        case .folder(let folder): return folder.namePlace
+        }
+    }
     var isShortcut: Bool { entry?.isShortcut ?? false }
 }
 
@@ -172,21 +187,24 @@ struct HomeViewOptions: Equatable {
             case .folders: return $0.isFolder
             }
         }
-        func byName(_ a: HomeItem, _ b: HomeItem) -> ComparisonResult {
-            a.title.localizedStandardCompare(b.title)
+        // What is compared, taken out once; the names by their places in order when the library
+        // gave them (comparing the names themselves takes long with many notes).
+        let folders = shown.map(\.isFolder), places = shown.map(\.namePlace)
+        let placed = !places.contains(-1)
+        let dates = sort == .created ? shown.map(\.created) : (sort == .modified ? shown.map(\.modified) : [])
+        func order<T: Comparable>(_ a: T, _ b: T) -> ComparisonResult {
+            a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
         }
-        return shown.sorted { a, b in
-            if a.isFolder != b.isFolder { return a.isFolder }
-            var order: ComparisonResult
-            switch sort {
-            case .created: order = a.created == b.created ? .orderedSame : (a.created < b.created ? .orderedAscending : .orderedDescending)
-            case .modified: order = a.modified == b.modified ? .orderedSame : (a.modified < b.modified ? .orderedAscending : .orderedDescending)
-            case .name, .kind: order = byName(a, b)
+        let sorted = shown.indices.sorted { a, b in
+            if folders[a] != folders[b] { return folders[a] }
+            var result: ComparisonResult = dates.isEmpty ? .orderedSame : order(dates[a], dates[b])
+            if result == .orderedSame {
+                result = placed ? order(places[a], places[b]) : shown[a].title.localizedStandardCompare(shown[b].title)
             }
-            if order == .orderedSame { order = byName(a, b) }
-            if order == .orderedSame { order = a.url.path < b.url.path ? .orderedAscending : .orderedDescending }
-            return ascending ? order == .orderedAscending : order == .orderedDescending
+            if result == .orderedSame { result = shown[a].url.path < shown[b].url.path ? .orderedAscending : .orderedDescending }
+            return ascending ? result == .orderedAscending : result == .orderedDescending
         }
+        return sorted.map { shown[$0] }
     }
 }
 
@@ -203,6 +221,7 @@ final class HomeFavorites {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         ids = Set((defaults.stringArray(forKey: Self.key) ?? []).compactMap(UUID.init(uuidString:)))
+        folders = Set(defaults.stringArray(forKey: Self.foldersKey) ?? [])
     }
 
     func contains(_ id: UUID?) -> Bool {
@@ -213,6 +232,7 @@ final class HomeFavorites {
         let before = ids
         if starred { ids.insert(id) } else { ids.remove(id) }
         guard ids != before else { return }
+        changes += 1
         defaults.set(ids.map(\.uuidString).sorted(), forKey: Self.key)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
@@ -220,7 +240,9 @@ final class HomeFavorites {
     // Folders, by their path.
     static let foldersKey = "FlowNoteHome.favoriteFolders"
 
-    var folders: Set<String> { Set(defaults.stringArray(forKey: Self.foldersKey) ?? []) }
+    private(set) var folders: Set<String>
+    /// Counts the changes (a list not on screen meanwhile shows its stars again).
+    private(set) var changes = 0
 
     func contains(folder path: String) -> Bool { folders.contains(path) }
 
@@ -229,6 +251,8 @@ final class HomeFavorites {
         let before = paths
         if starred { paths.insert(path) } else { paths.remove(path) }
         guard paths != before else { return }
+        changes += 1
+        folders = paths
         defaults.set(paths.sorted(), forKey: Self.foldersKey)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
@@ -240,6 +264,8 @@ final class HomeFavorites {
             path == old || path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : path
         })
         guard paths != folders else { return }
+        changes += 1
+        folders = paths
         defaults.set(paths.sorted(), forKey: Self.foldersKey)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
@@ -248,24 +274,30 @@ final class HomeFavorites {
 /// The date under a note: "今日 9:11", "昨日 …", "一昨日 …", else "2025/10/14 9:11"; without the
 /// time in a narrow grid.
 enum HomeDate {
-    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current, withTime: Bool = true) -> String {
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 99
+    /// Made once (making one takes longer than using it; a list asks for every row).
+    private static func formatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = format
+        return formatter
+    }
+    private static let days = formatter("yyyy/MM/dd")
+    private static let times = formatter("H:mm")
+
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current, withTime: Bool = true) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 99
+        for formatter in [Self.days, times] where formatter.timeZone != calendar.timeZone { formatter.timeZone = calendar.timeZone }
         let day: String
         switch days {
         case 0: day = "今日"
         case 1: day = "昨日"
         case 2: day = "一昨日"
         default:
-            formatter.dateFormat = "yyyy/MM/dd"
-            day = formatter.string(from: date)
+            day = Self.days.string(from: date)
         }
         guard withTime else { return day }
-        formatter.dateFormat = "H:mm"
-        return "\(day) \(formatter.string(from: date))"
+        return "\(day) \(times.string(from: date))"
     }
 }
 

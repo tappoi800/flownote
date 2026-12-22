@@ -150,11 +150,18 @@ final class NoteLinkTests: XCTestCase {
         library = NoteLibrary(root: root)
         HandwritingReader.shared.resetForTesting()
         HandwritingReader.shared.library = library
+        mayReadLeft = HandwritingReader.shared.mayReadLeft
+        HandwritingReader.shared.mayReadLeft = { false }
     }
 
+    private var mayReadLeft: () -> Bool = { false }
+
     override func tearDown() {
+        UserActivity.shared.touched(down: false)
         HandwritingReader.shared.library = NoteLibrary.shared
+        HandwritingReader.shared.mayReadLeft = mayReadLeft
         HandwritingReader.quiet = 3
+        HandwritingReader.longQuiet = 30
         HandwritingReader.shared.resetForTesting()
         try? FileManager.default.removeItem(at: root)
         super.tearDown()
@@ -164,37 +171,52 @@ final class NoteLinkTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
-    /// A stroke marks only its page; nothing is read while the pen is down, nor until the
-    /// quiet time after it; then only that page is read. The mark is on disk at once.
+    /// Waits until `done` (Vision's first use can take seconds on CI).
+    private func wait(until done: () -> Bool, atMost seconds: TimeInterval = 20) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end { wait(0.05) }
+    }
+
+    private var reader: HandwritingReader { .shared }
+    private let stroke = PageStroke(p: [100, 100, 200, 100], w: 6, c: [0, 0, 0])
+
+    /// The library as the reader finds notes in it.
+    private func list() {
+        let listed = expectation(description: "list")
+        library.refreshList { _ in listed.fulfill() }
+        wait(for: [listed], timeout: 10)
+    }
+
+    /// A stroke marks only its page; nothing is read while the pen is down, nor until everything
+    /// has been still for the quiet time; then only that page is read. The mark is on disk.
     func testOnlyTheWrittenPageIsReadAfterThePen() throws {
         HandwritingReader.quiet = 1
         let url = try library.createBlank(title: "hw", pages: 3)
         let note = try library.open(url)
-        let stroke = PageStroke(p: [100, 100, 200, 100], w: 6, c: [0, 0, 0])
-        HandwritingReader.shared.penWentDown()
+        UserActivity.shared.touched(down: true)
         note.apply([1: [stroke]], origin: nil)
-        XCTAssertEqual(HandwritingReader.shared.marked[note.id], [note.toc.pages[1].id])
-        HandwritingReader.shared.marksWrittenForTesting()
-        let saved = try Data(contentsOf: HandwritingIndex.shared.folder.appendingPathComponent("pending.json"))
+        XCTAssertEqual(reader.marked[note.id], [note.toc.pages[1].id])
+        reader.marksWrittenForTesting()
+        let saved = try Data(contentsOf: HandwritingIndex.shared.folder.appendingPathComponent("pending-written.json"))
         XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains(note.toc.pages[1].id.uuidString))
         try note.saveNow()
-        HandwritingReader.shared.readSoon("test")
-        wait(0.6)
-        XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty, "read while the pen was down")
-        HandwritingReader.shared.penWentUp()
+        wait(1.4)
+        XCTAssertTrue(reader.readLog.isEmpty, "read while the pen was down")
+        UserActivity.shared.touched(down: false)
+        // Scrolling goes on for a while after: still not read.
+        for _ in 0..<8 {
+            wait(0.2)
+            UserActivity.shared.moved()
+        }
         wait(0.5)
-        XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty, "read within the quiet time")
-        // Read from then (Vision's first use can take seconds on CI).
-        let end = Date().addingTimeInterval(20)
-        while HandwritingReader.shared.readLog.isEmpty, Date() < end { wait(0.2) }
-        XCTAssertEqual(HandwritingReader.shared.readLog.map { $0.page }, [note.toc.pages[1].id])
-        XCTAssertTrue(HandwritingReader.shared.marked.isEmpty)
+        XCTAssertTrue(reader.readLog.isEmpty, "read within the quiet time")
+        wait(until: { !self.reader.readLog.isEmpty })
+        XCTAssertEqual(reader.readLog.map { $0.page }, [note.toc.pages[1].id])
+        wait(until: { self.reader.marked.isEmpty })
+        XCTAssertTrue(reader.marked.isEmpty)
         // Read again with nothing changed: nothing to do (the same ink file).
-        HandwritingReader.shared.mark(note: note.id, pages: [note.toc.pages[1].id])
-        HandwritingReader.shared.readSoon("again")
-        let again = Date().addingTimeInterval(10)
-        while !HandwritingReader.shared.marked.isEmpty, Date() < again { wait(0.2) }
-        wait(0.3)
+        reader.mark(note: note.id, pages: [note.toc.pages[1].id], written: true)
+        wait(until: { self.reader.marked.isEmpty })
         XCTAssertEqual(HandwritingIndex.shared.page(note.id, note.toc.pages[1].id)?.ink, note.toc.pages[1].ink)
         library.close(note)
     }
@@ -205,14 +227,91 @@ final class NoteLinkTests: XCTestCase {
         let url = try library.createBlank(title: "hw2", pages: 1)
         let note = try library.open(url)
         note.apply([0: [PageStroke(p: [10, 10, 90, 90], w: 6, c: [0, 0, 0])]], origin: nil)
-        HandwritingReader.shared.readSoon("unsaved")
-        wait(1)
-        XCTAssertTrue(HandwritingReader.shared.readLog.isEmpty)
+        wait(0.4)
+        XCTAssertTrue(reader.readLog.isEmpty)
         try note.saveNow()
-        HandwritingReader.shared.readSoon("saved")
-        let end = Date().addingTimeInterval(20)
-        while HandwritingReader.shared.readLog.isEmpty, Date() < end { wait(0.2) }
-        XCTAssertEqual(HandwritingReader.shared.readLog.count, 1)
+        wait(until: { !self.reader.readLog.isEmpty })
+        XCTAssertEqual(reader.readLog.count, 1)
         library.close(note)
+    }
+
+    /// Pages left over (an import's, an earlier run's) are not read while the app is in use, only
+    /// when the iPad charges and nothing was touched for longer; a page just written is.
+    func testLeftOverPagesWaitForCharging() throws {
+        HandwritingReader.quiet = 0.2
+        HandwritingReader.longQuiet = 1
+        let url = try library.createBlank(title: "hw3", pages: 4)
+        let note = try library.open(url)
+        note.apply([0: [stroke], 1: [stroke], 2: [stroke]], origin: nil)
+        try note.saveNow()
+        reader.resetForTesting()  // as if they had come with an import
+        let ids = note.toc.pages.map(\.id)
+        reader.mark(note: note.id, pages: Array(ids[0...2]), written: false)
+        UserActivity.shared.moved()
+        note.apply([3: [stroke]], origin: nil)
+        try note.saveNow()
+        wait(until: { !self.reader.readLog.isEmpty })
+        wait(1.5)
+        XCTAssertEqual(reader.readLog.map { $0.page }, [ids[3]], "only the page just written")
+        XCTAssertEqual(reader.marked[note.id], Set(ids[0...2]))
+        // Charging: once nothing was touched for the longer time.
+        reader.mayReadLeft = { true }
+        UserActivity.shared.moved()
+        reader.lookAgain()
+        wait(0.6)
+        XCTAssertEqual(reader.readLog.count, 1, "touched a moment ago")
+        wait(until: { self.reader.marked.isEmpty })
+        XCTAssertEqual(Set(reader.readLog.map { $0.page }), Set(ids))
+        library.close(note)
+    }
+
+    /// A touch stops the reading at once, and what was not finished stays marked and is read later.
+    func testATouchStopsReading() throws {
+        HandwritingReader.quiet = 0.3
+        let url = try library.createBlank(title: "hw4", pages: 12)
+        let note = try library.open(url)
+        // Pages full of lines: each takes Vision a while.
+        let full = (0..<60).map { i -> PageStroke in
+            var p: [Float] = []
+            for k in 0..<40 {
+                p.append(40 + Float(k) * 20)
+                p.append(40 + Float(i) * 20 + sin(Float(k + i)) * 8)
+            }
+            return PageStroke(p: p, w: 2, c: [0, 0, 0])
+        }
+        var pages: [Int: [PageStroke]] = [:]
+        for page in 0..<12 { pages[page] = full }
+        note.apply(pages, origin: nil)
+        try note.saveNow()
+        wait(until: { self.reader.isReadingForTesting })
+        XCTAssertTrue(reader.isReadingForTesting)
+        UserActivity.shared.touched(down: true)
+        let touched = Date()
+        wait(until: { !self.reader.isReadingForTesting }, atMost: 5)
+        print("HANDWRITING STOP: \(Int(Date().timeIntervalSince(touched) * 1000)) ms after the touch, \(reader.readLog.count) pages read before")
+        XCTAssertFalse(reader.isReadingForTesting)
+        let read = reader.readLog.count
+        XCTAssertLessThan(read, 12)
+        XCTAssertEqual(reader.marked[note.id]?.count, 12 - read, "a page not finished stays marked")
+        wait(0.8)
+        XCTAssertEqual(reader.readLog.count, read, "nothing is read while touched")
+        UserActivity.shared.touched(down: false)
+        wait(until: { self.reader.marked.isEmpty }, atMost: 60)
+        XCTAssertEqual(Set(reader.readLog.map { $0.page }), Set(note.toc.pages.map(\.id)))
+        library.close(note)
+    }
+
+    /// The marks of a build before this one, and pages written but not read when the app ended,
+    /// are all there at the next start (left over then).
+    func testMarksOutliveTheApp() throws {
+        let old = UUID(), new = UUID(), page = UUID(), other = UUID()
+        let folder = HandwritingIndex.shared.folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([old.uuidString: [page.uuidString]]).write(to: folder.appendingPathComponent("pending.json"))
+        try JSONEncoder().encode([new.uuidString: [other.uuidString]]).write(to: folder.appendingPathComponent("pending-written.json"))
+        reader.startAgainForTesting()
+        XCTAssertEqual(reader.marked, [old: [page], new: [other]])
+        reader.startAgainForTesting()
+        XCTAssertEqual(reader.marked, [old: [page], new: [other]], "kept in one file now")
     }
 }

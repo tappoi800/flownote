@@ -7,13 +7,21 @@ import UIKit
 /// the view menu) shows the four buttons under the navigation bar. Notes and folders are
 /// dragged onto a folder to move them into it.
 final class DocumentListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
-    UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+    UICollectionViewDataSourcePrefetching, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     let page: HomePage
     /// The folder shown (its path; "" the top), or nil for the favourites page itself.
     private(set) var folder: String?
     private unowned let library: LibraryViewController
     private(set) var options: HomeViewOptions
     private var items: [HomeItem] = []
+    /// `HomeItem.key` of `items`.
+    private var keys: [String] = []
+    /// On screen (or coming): a list that is not is brought up to date when it is shown.
+    private var onScreen = false
+    private var shownOnce = false
+    private var shownMarks = (stars: 0, day: Date.distantPast)
+    /// Times the whole list was made anew, and rows were changed one by one (tests, CI).
+    private(set) var changesForTesting = (whole: 0, single: 0)
     private var collectionView: UICollectionView!
     /// The rows or tiles not shown (`LibraryViewController.hidesItems`).
     var hidesItems = false {
@@ -67,6 +75,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
         collectionView.dragInteractionEnabled = canChange
@@ -142,27 +151,96 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     /// Shows what the library holds here (filtered and sorted): the folder's own folders and
     /// notes; on the favourites page, the starred ones wherever they are.
-    func showLibrary() {
-        let shared = NoteLibrary.shared
+    /// Only what is different is changed on screen; a list not on screen waits until it is shown.
+    /// `anew`: the whole list is made again (another order or filter).
+    func showLibrary(anew: Bool = false) {
+        guard isViewLoaded, onScreen || !shownOnce else { return }
+        WorkMeter.measure("showLibrary, one list") { showNow(anew: anew) }
+    }
+
+    private func showNow(anew: Bool) {
+        let listing = NoteLibrary.shared.listing
         var shown: [HomeItem]
         if let folder {
-            shown = shared.folders.filter { $0.parent == folder }.map(HomeItem.folder)
-                + shared.entries.filter { $0.folder == folder }.map(HomeItem.note)
-                + shared.shortcuts.filter { $0.folder == folder }.map(HomeItem.note)
+            shown = listing.folders(in: folder).map(HomeItem.folder) + listing.notes(in: folder).map(HomeItem.note)
+                + listing.shortcuts(in: folder).map(HomeItem.note)
         } else {
-            let starred = HomeFavorites.shared.folders
-            shown = shared.folders.filter { starred.contains($0.path) }.map(HomeItem.folder)
-                + shared.entries.filter { HomeFavorites.shared.contains($0.id) }.map(HomeItem.note)
+            let favorites = HomeFavorites.shared
+            shown = favorites.folders.compactMap { listing.folder($0) }.map(HomeItem.folder)
+                + favorites.ids.compactMap { listing.entry($0) }.map(HomeItem.note)
         }
         shown = options.arrange(shown)
-        items = shown
-        checked.formIntersection(Set(shown.map(\.key)))
-        guard isViewLoaded else { return }
-        collectionView.reloadData()
-        collectionView.backgroundView = folder == nil && items.isEmpty && options.filter != .folders ? emptyLabel : nil
+        put(in: shown, anew: anew || !shownOnce)
+        // The stars, and the days in words (今日, 昨日), changed since the rows were made.
+        let marks = (stars: HomeFavorites.shared.changes, day: Calendar.current.startOfDay(for: Date()))
+        if shownOnce, marks != shownMarks { collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems) }
+        shownMarks = marks
+        shownOnce = true
+        if !checked.isEmpty { checked.formIntersection(Set(keys)) }
+        let background = folder == nil && items.isEmpty && options.filter != .folders ? emptyLabel : nil
+        if collectionView.backgroundView !== background { collectionView.backgroundView = background }
         if selecting { selectionChanged() }
         ciSelectIfAsked()
     }
+
+    private func put(in shown: [HomeItem], anew: Bool) {
+        let old = items, oldKeys = keys, newKeys = shown.map(\.key)
+        if anew || oldKeys.isEmpty {
+            guard anew || !shown.isEmpty else { return }
+            (items, keys) = (shown, newKeys)
+            changesForTesting.whole += 1
+            return collectionView.reloadData()
+        }
+        var changed: [Int]
+        if oldKeys == newKeys {
+            (items, keys) = (shown, newKeys)
+            changed = shown.indices.filter { shown[$0] != old[$0] }
+        } else if let changes = ListChanges.between(oldKeys, newKeys) {
+            UIView.performWithoutAnimation {
+                collectionView.performBatchUpdates {
+                    self.items = shown
+                    self.keys = newKeys
+                    self.collectionView.deleteItems(at: changes.out.map { IndexPath(item: $0, section: 0) })
+                    self.collectionView.insertItems(at: changes.into.map { IndexPath(item: $0, section: 0) })
+                }
+            }
+            changesForTesting.single += changes.out.count + changes.into.count
+            let before = Dictionary(uniqueKeysWithValues: zip(oldKeys, old))
+            let into = Set(changes.into)
+            changed = shown.indices.filter { !into.contains($0) && before[newKeys[$0]] != shown[$0] }
+        } else {
+            (items, keys) = (shown, newKeys)
+            changesForTesting.whole += 1
+            return collectionView.reloadData()
+        }
+        guard !changed.isEmpty else { return }
+        changesForTesting.single += changed.count
+        collectionView.reconfigureItems(at: changed.map { IndexPath(item: $0, section: 0) })
+    }
+
+    /// What the list shows (tests, CI).
+    var titlesForTesting: [String] { items.map(\.title) }
+
+    // MARK: Ahead of the scrolling
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        CoverStore.shared.prepare(entries(indexPaths))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        CoverStore.shared.stopPreparing(entries(indexPaths))
+    }
+
+    private func entries(_ paths: [IndexPath]) -> [NoteLibrary.Entry] {
+        paths.compactMap { items.indices.contains($0.item) ? items[$0.item].entry : nil }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // (Nothing that can wait runs while the list moves.)
+        if onScreen, scrollView.contentOffset != lastOffset { UserActivity.shared.moved() }
+        lastOffset = scrollView.contentOffset
+    }
+    private var lastOffset = CGPoint.zero
 
     private func starred(_ item: HomeItem) -> Bool {
         switch item {
@@ -384,7 +462,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         if options.layout != before.layout {
             collectionView.setCollectionViewLayout(makeLayout(), animated: false)
         }
-        showLibrary()
+        showLibrary(anew: true)
     }
 
     private func filterMenu() -> UIMenu {
@@ -486,8 +564,15 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        onScreen = true
         updateBarItems()
-        showLibrary()
+        // (Under a note fading out the list stays as it was until the fade is over.)
+        if !library.holdsReload { showLibrary() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        onScreen = false
     }
 
     override func viewDidAppear(_ animated: Bool) {

@@ -143,7 +143,7 @@ enum ShareDestination: Equatable {
             let parts = path.split(separator: "/").map(String.init)
             return (parts.last ?? path, parts.count > 1 ? parts[parts.count - 2] : "Documents")
         case .note(let url):
-            let title = library.entries.first { NoteLibrary.key($0.url) == NoteLibrary.key(url) }?.title
+            let title = library.entry(at: url)?.title
                 ?? url.deletingPathExtension().lastPathComponent
             let folder = library.folderPath(of: url.deletingLastPathComponent()) ?? ""
             return (title, folder.isEmpty ? "Documents" : String(folder.split(separator: "/").last ?? ""))

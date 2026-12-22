@@ -147,6 +147,9 @@ final class NoteLinkEditorTests: XCTestCase {
         let r = try XCTUnwrap(drawn.lineRects(drawn.string.range(of: "なくなったノート")).first)
         editor.tapForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(drawn.toCanvas), pencil: false)
         XCTAssertEqual(opened, 0)
+        // (The trash is looked through in the background.)
+        let end = Date().addingTimeInterval(5)
+        while editor.noticeForTesting != "リンク先のノートが見つかりません", Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertEqual(editor.noticeForTesting, "リンク先のノートが見つかりません")
         withExtendedLifetime(window) {}
     }

@@ -27,7 +27,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // Files shared to FlowNote go to a window already open (the one used last), never a new one.
         windowScene.activationConditions.canActivateForTargetContentIdentifierPredicate = NSPredicate(format: "TRUEPREDICATE")
         Self.takeSharedFiles(in: windowScene)
-        let window = UIWindow(windowScene: windowScene)
+        let window = ActivityWindow(windowScene: windowScene)
         window.tintColor = ThemeColor.tint
         themeObserver = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak window] _ in
             window?.tintColor = ThemeColor.tint
@@ -120,13 +120,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         root?.saveSession()
         NoteLibrary.shared.saveAll()
-        // A window put away (or the app to the background): the marked handwriting is read in
-        // the time iOS gives; what is left, later (charging, or the next launch).
+        // The app to the background: the handwriting written in this run is read in the time iOS
+        // gives; what is left over, later (charging).
         if UIApplication.shared.applicationState == .background {
             HandwritingReader.shared.readInBackground()
             HandwritingReader.scheduleProcessing()
-        } else {
-            HandwritingReader.shared.readSoon("a window was put away")
         }
     }
 

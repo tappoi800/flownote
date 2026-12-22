@@ -18,6 +18,15 @@ final class RootViewController: UIViewController {
     private struct Tab: Codable {
         var noteID: UUID
         var state: NoteViewState?
+        /// Where the note was (its place in the library) and its name: the tab is opened from
+        /// there and named without looking for it in the library. (Tabs remembered by builds
+        /// before 107 have neither: found by the id, as they were.)
+        var place: String? = nil
+        var title: String? = nil
+        /// This tab, wherever it is moved (not remembered).
+        var key = UUID()
+
+        private enum CodingKeys: String, CodingKey { case noteID, state, place, title }
     }
     private struct Session: Codable {
         var tabs: [Tab]
@@ -31,7 +40,20 @@ final class RootViewController: UIViewController {
     private static var windowsMade = 0
     private let sessions = TabSessionStore(defaults: .standard)
     private var tabs: [Tab] = []
-    private var tabNotes: [NoteDocument] = []
+    /// The tabs' notes (nil: a tab of the last run not looked at yet; its note is opened when it is).
+    private var tabNotes: [NoteDocument?] = []
+    /// The tab whose note is being opened with nothing else to show (the start, the tab next to
+    /// a closed one): an empty screen under the tabs.
+    private var waiting: UUID?
+    /// Tabs whose notes are being opened.
+    private var openingTabs = Set<UUID>()
+    /// Tabs whose notes were not in the library when it was read, and that reading's number.
+    private var missingTabs: [UUID: Int] = [:]
+    private lazy var waitingScreen: UIViewController = {
+        let screen = UIViewController()
+        screen.view.backgroundColor = .systemGray5
+        return screen
+    }()
     /// nil: the library is shown.
     private var selected: Int?
     private var editor: InkNoteViewController?
@@ -66,7 +88,7 @@ final class RootViewController: UIViewController {
     /// starts at the window's top; a note is shown under them.
     private var contentUnderStrip: NSLayoutConstraint?
     private var contentAtTop: NSLayoutConstraint?
-    private var showsHome: Bool { selected == nil }
+    private var showsHome: Bool { selected == nil && waiting == nil }
     /// The home screen (CI runs in other files).
     var homeScreen: LibraryViewController { library }
     /// The note shown (CI).
@@ -211,7 +233,7 @@ final class RootViewController: UIViewController {
             // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
             // The library shows meanwhile, without being remembered as this window's tabs.
             restoringSession = true
-            select(nil)
+            showRemembered()
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
                 self.restoreSession()
@@ -231,6 +253,8 @@ final class RootViewController: UIViewController {
         if UserDefaults.standard.bool(forKey: "FlowNoteHomeSearchTiming") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runHomeSearchTiming() }
         }
+        // CI: a library of 1570 notes (`runLargeTiming`), from the start on.
+        if let mode = UserDefaults.standard.string(forKey: "FlowNoteLargeTiming") { runLargeTiming(mode) }
         // CI: frame drops of the share screens (`-FlowNoteShareTiming small|large`, see `runShareTiming`).
         // CI: frame drops of the fade between the home screen and a note (`runFadeTiming`).
         if UserDefaults.standard.bool(forKey: "FlowNoteFadeTiming") {
@@ -252,7 +276,7 @@ final class RootViewController: UIViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runShareTiming(mode) }
         }
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.refresh()
+            self?.followLibrary()
         }
     }
 
@@ -269,8 +293,8 @@ final class RootViewController: UIViewController {
             self.showLoading(false)
             switch result {
             case .success(let note):
-                if !newTab, let index = self.tabNotes.firstIndex(where: { $0 === note }) {
-                    NoteLibrary.shared.close(note)
+                if !newTab, let index = self.tabs.firstIndex(where: { $0.noteID == note.id }) {
+                    if self.tabNotes[index] == nil { self.tabNotes[index] = note } else { NoteLibrary.shared.close(note) }
                     self.select(index)
                 } else {
                     self.tabs.append(Tab(noteID: note.id, state: nil))
@@ -279,7 +303,16 @@ final class RootViewController: UIViewController {
                 }
                 opened?()
             case .failure(let error):
-                self.showError(error)
+                // Moved or renamed since the library was looked at (the app was closed, say).
+                let library = NoteLibrary.shared, key = NoteLibrary.key(url)
+                guard let id = library.entry(at: url)?.id else { return self.showError(error) }
+                self.showLoading(true)
+                library.refreshList { [weak self] _ in
+                    guard let self else { return }
+                    self.showLoading(false)
+                    guard let now = library.url(of: id), NoteLibrary.key(now) != key else { return self.showError(error) }
+                    self.openNote(at: now, newTab: newTab, fades: fades, opened: opened)
+                }
             }
         }
     }
@@ -293,7 +326,14 @@ final class RootViewController: UIViewController {
     func showLinkedNote(_ link: NoteLink) {
         guard presentedViewController == nil, let url = NoteLibrary.shared.url(of: link.note) else { return }
         NoteLibrary.shared.open(url) { [weak self] result in
-            guard case .success(let note) = result else { return }
+            guard case .success(let note) = result else {
+                // Moved since the library was looked at: where it is now.
+                NoteLibrary.shared.refreshList { [weak self] _ in
+                    guard let now = NoteLibrary.shared.url(of: link.note), NoteLibrary.key(now) != NoteLibrary.key(url) else { return }
+                    self?.showLinkedNote(link)
+                }
+                return
+            }
             guard let self, self.presentedViewController == nil else { return NoteLibrary.shared.close(note) }
             let page = link.page.flatMap { id in note.toc.pages.firstIndex { $0.id == id } } ?? 0
             let viewer = LinkViewerViewController(note: note, page: page,
@@ -450,14 +490,14 @@ final class RootViewController: UIViewController {
 
     /// A spinner while something is read or written in the background (shown only if it takes
     /// a moment; the screen keeps working meanwhile).
-    private func showLoading(_ on: Bool) {
+    private func showLoading(_ on: Bool, after wait: Double = 0.2) {
         loadingCount = max(loadingCount + (on ? 1 : -1), 0)
         if loadingCount == 0 {
             spinner.stopAnimating()
             return
         }
         guard on, loadingCount == 1 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.loadingCount > 0 else { return }
             // On the window: above the page list too, when the export started there.
             let host: UIView = self.view.window ?? self.view
@@ -599,17 +639,21 @@ final class RootViewController: UIViewController {
 
     /// `leaving`: going home, the note screen fading out over it (`ContentFade`, already running).
     private func selectTab(_ index: Int?, leaving: ContentFade?) {
+        UserActivity.shared.moved()
         tabChanges += 1
         editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).
         if let editor, editor.isWriting {
-            let target = index.map { tabNotes[$0] }
+            let target = index.map { tabs[$0].key }
             editor.whenPenUp { [weak self] in
                 guard let self else { return }
-                self.select(target.flatMap { note in self.tabNotes.firstIndex { $0 === note } })
+                self.select(target.flatMap { key in self.tabs.firstIndex { $0.key == key } })
             }
             return
         }
+        // A tab of the last run not opened yet: its note first (what is shown stays meanwhile).
+        if let index, tabNotes[index] == nil { return openThenSelect(index) }
+        waiting = nil
         if fade !== leaving { fade?.finish() }
         fade = nil
         let leaving = index == nil ? leaving : nil
@@ -631,7 +675,7 @@ final class RootViewController: UIViewController {
         }
         selected = index
         if let index {
-            let note = tabNotes[index]
+            guard let note = tabNotes[index] else { return }
             let editor = InkNoteViewController(note: note, state: tabs[index].state)
             editor.onViewStateChange = { [weak self, weak editor] state in
                 guard let self, let editor, let i = self.selected, self.editor === editor else { return }
@@ -717,8 +761,8 @@ final class RootViewController: UIViewController {
             }
         }
         // Notes not on screen keep no ink in memory.
-        let shown = index.map { tabNotes[$0] }
-        for note in tabNotes where note !== shown {
+        let shown = index.flatMap { tabNotes[$0] }
+        for case let note? in tabNotes where note !== shown {
             note.releaseInk(keeping: [])
         }
         refresh()
@@ -749,9 +793,9 @@ final class RootViewController: UIViewController {
     private func closeTab(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
         if selected == index, let editor, editor.isWriting {
-            let closing = tabNotes[index]
+            let closing = tabs[index].key
             editor.whenPenUp { [weak self] in
-                guard let self, let i = self.tabNotes.firstIndex(where: { $0 === closing }) else { return }
+                guard let self, let i = self.tabs.firstIndex(where: { $0.key == closing }) else { return }
                 self.closeTab(i)
             }
             return
@@ -759,9 +803,9 @@ final class RootViewController: UIViewController {
         // The stroke just written is still being tested for a scratch-out: close the tab once
         // that is done (the main thread does not wait for it).
         if selected == index, let editor, editor.hasPendingLifts {
-            let closing = tabNotes[index]
+            let closing = tabs[index].key
             editor.whenLiftsDone { [weak self] in
-                guard let self, let i = self.tabNotes.firstIndex(where: { $0 === closing }) else { return }
+                guard let self, let i = self.tabs.firstIndex(where: { $0.key == closing }) else { return }
                 self.closeTab(i)
             }
             return
@@ -769,16 +813,26 @@ final class RootViewController: UIViewController {
         if let s = selected, let editor, s < tabs.count { tabs[s].state = editor.currentViewState() }
         if selected == index { editor?.syncToNote() }
         let note = tabNotes.remove(at: index)
-        tabs.remove(at: index)
+        let tab = tabs.remove(at: index)
         var next: Int? = selected
         if let s = selected {
             if s == index { next = tabs.isEmpty ? nil : min(index, tabs.count - 1) } else if s > index { next = s - 1 }
         }
+        if let note { NoteLibrary.shared.close(note) }
+        if waiting == tab.key {
+            waiting = nil
+            next = tabs.isEmpty ? nil : min(index, tabs.count - 1)
+        } else if waiting != nil {
+            // Another tab's note is on its way in: only this one goes.
+            refresh()
+            return saveSession()
+        }
         if selected == index { editor = nil }
         selected = nil
-        NoteLibrary.shared.close(note)
-        pictures.removeAll { $0.noteID == note.id }
-        TileShelf.shared.remove(note.id)
+        pictures.removeAll { $0.noteID == tab.noteID }
+        TileShelf.shared.remove(tab.noteID)
+        // (The next one not opened yet: an empty screen until it is, not the closed note.)
+        if let next, tabNotes[next] == nil { showWaiting(next) }
         select(next)
     }
 
@@ -803,12 +857,12 @@ final class RootViewController: UIViewController {
     private func refresh() {
         showChrome()
         if usesTabStrip {
-            if let demo = Self.demoTabs(tabNotes.map(\.title)) {
+            if let demo = Self.demoTabs(tabTitles) {
                 tabStrip.setTabs(demo.titles, selected: demo.open)
                 tabStrip.scrollTabs(to: demo.offset)
                 return
             }
-            tabStrip.setTabs(tabNotes.map(\.title), selected: selected)
+            tabStrip.setTabs(tabTitles, selected: selected ?? waitingIndex)
             return
         }
         guard tabPanel != nil else { return }
@@ -825,8 +879,8 @@ final class RootViewController: UIViewController {
         let home = button("ライブラリ", selected: selected == nil) { [weak self] in self?.select(nil) }
         home.accessibilityIdentifier = "tab-library"
         tabBar.addArrangedSubview(home)
-        for (i, note) in tabNotes.enumerated() {
-            let b = button(note.title, selected: selected == i) { [weak self] in self?.select(i) }
+        for (i, title) in tabTitles.enumerated() {
+            let b = button(title, selected: selected == i) { [weak self] in self?.select(i) }
             b.accessibilityIdentifier = "tab-\(i)"
             tabBar.addArrangedSubview(b)
             let close = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.closeTab(i) })
@@ -914,60 +968,188 @@ final class RootViewController: UIViewController {
     func saveSession() {
         guard !isDemo, !restoringSession else { return }
         if let editor, let i = selected, i < tabs.count { tabs[i].state = editor.currentViewState() }
+        for (i, note) in tabNotes.enumerated() {
+            guard let note else { continue }
+            tabs[i].title = note.title
+            tabs[i].place = NoteLibrary.shared.place(of: note.url) ?? tabs[i].place
+        }
+        let selected = self.selected ?? waitingIndex
         if let data = try? JSONEncoder().encode(Session(tabs: tabs, selected: selected)) {
             sessions.save(data, window: sessionID)
         }
     }
 
-    /// The tabs of the last run come back: the library is listed and the notes are read in the
-    /// background (the library shows meanwhile).
-    private func restoreSession() {
-        guard let data = sessions.load(window: sessionID, firstWindow: firstWindow),
-              let session = try? JSONDecoder().decode(Session.self, from: data), !session.tabs.isEmpty else {
-            restoringSession = false
-            // Nothing remembered: as it is (a note opened meanwhile stays open), now remembered.
-            if selected == nil { select(nil) } else { saveSession() }
-            ciOpenPendingFolder()
-            return
+    private func remembered() -> Session? {
+        sessions.load(window: sessionID, firstWindow: firstWindow).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+    }
+
+    /// The names on the tabs (a note not opened yet: as remembered, or as the library has it).
+    private var tabTitles: [String] {
+        zip(tabs, tabNotes).map { tab, note in
+            note?.title ?? NoteLibrary.shared.entry(tab.noteID)?.title ?? tab.title ?? "読み込み中…"
         }
-        restoringSession = true
-        select(nil)
-        showLoading(true)
-        NoteLibrary.shared.refreshList { [weak self] _ in
+    }
+
+    private var waitingIndex: Int? { waiting.flatMap { key in tabs.firstIndex { $0.key == key } } }
+
+    /// The very first screen: the tabs of the last run by their names, and under them the note
+    /// that was shown (opened as soon as the library's place is known) or the home screen.
+    private func showRemembered() {
+        guard let session = remembered(), !session.tabs.isEmpty else { return select(nil) }
+        tabs = session.tabs
+        tabNotes = session.tabs.map { _ in nil }
+        if let index = session.selected, tabs.indices.contains(index) { showWaiting(index) } else { select(nil) }
+    }
+
+    /// An empty screen under the tabs, this one shown as the open one, until its note is there.
+    private func showWaiting(_ index: Int) {
+        selected = nil
+        editor = nil
+        waiting = tabs[index].key
+        show(waitingScreen)
+        refresh()
+    }
+
+    /// The tabs of the last run come back: only the note that was shown is opened, straight from
+    /// where it was (the library is not waited for); the others when they are chosen.
+    private func restoreSession() {
+        let done = { [weak self] in
             guard let self else { return }
-            var opened = [NoteDocument?](repeating: nil, count: session.tabs.count)
-            var remaining = session.tabs.count
-            CIWindows.restoreState = "0/\(session.tabs.count)"
-            func finished() {
-                remaining -= 1
-                CIWindows.restoreState = remaining == 0 ? "done" : "\(session.tabs.count - remaining)/\(session.tabs.count)"
-                guard remaining == 0 else { return }
-                self.showLoading(false)
-                self.restoringSession = false
-                // Tabs opened by hand meanwhile stay, after the remembered ones.
-                let restored = zip(session.tabs, opened).compactMap { tab, note in note.map { (tab, $0) } }
-                self.tabs = restored.map(\.0) + self.tabs
-                self.tabNotes = restored.map(\.1) + self.tabNotes
-                let wasShowingLibrary = self.selected == nil
-                if wasShowingLibrary, let index = session.selected, index < restored.count {
-                    self.select(index)
+            self.restoringSession = false
+            CIWindows.restoreState = "done"
+            self.followLibrary()
+            self.saveSession()
+            self.ciOpenPendingFolder()
+            // The library is looked at again once the first screen is there and still.
+            UserActivity.shared.whenSettled(1) {
+                if !NoteLibrary.shared.isFresh { NoteLibrary.shared.refreshList(quietly: true) { [weak self] _ in self?.followLibrary() } }
+            }
+        }
+        guard let index = waitingIndex else { return done() }
+        CIWindows.restoreState = "0/\(tabs.count)"
+        openThenSelect(index, then: done)
+    }
+
+    /// Opens a tab's note, then shows the tab (unless something else was chosen meanwhile).
+    private func openThenSelect(_ index: Int, then: (() -> Void)? = nil) {
+        let tab = tabs[index]
+        tabChanges += 1
+        // Where the notes are is not known yet (iCloud Drive is being looked for): this one is
+        // opened as soon as it is (`restoreSession`).
+        guard CloudStorage.shared.location != nil else { return showWaiting(index) }
+        let change = tabChanges
+        openingTabs.insert(tab.key)
+        showLoading(true, after: 0.5)
+        openRemembered(tab) { [weak self] note in
+            guard let self else {
+                if let note { NoteLibrary.shared.close(note) }
+                return
+            }
+            self.showLoading(false)
+            self.openingTabs.remove(tab.key)
+            defer { then?() }
+            guard let i = self.tabs.firstIndex(where: { $0.key == tab.key }) else {
+                if let note { NoteLibrary.shared.close(note) }  // the tab was closed meanwhile
+                return
+            }
+            if let note {
+                if self.tabNotes[i] == nil { self.tabNotes[i] = note } else { NoteLibrary.shared.close(note) }
+                if self.tabChanges == change { self.select(i) } else { self.refresh() }
+            } else if self.tabNotes[i] == nil {
+                let waited = self.waiting == tab.key
+                if self.isThere(tab) {
+                    // There, but it cannot be read now (only in iCloud, and offline, say): the tab stays.
+                    if waited { self.select(nil) }
+                    self.showMessage("開けませんでした", "「\(tab.title ?? "ノート")」を読めませんでした。iCloudから届いていないときは、つながってからもう一度開いてください。")
+                    return
+                }
+                // Gone while the app was closed: so does its tab.
+                self.dropTabs([tab.key])
+                if waited {
+                    // The tab in its place, as when a tab is closed; else the home screen.
+                    let next = self.tabs.indices.contains(i) ? i : nil
+                    if let next, self.tabNotes[next] == nil { self.showWaiting(next) }
+                    self.select(next)
+                } else if !self.restoringSession {
+                    self.showMessage("ノートが見つかりません", "「\(tab.title ?? "このノート")」は削除されています。")
+                }
+            }
+        }
+    }
+
+    /// The note of a tab of the last run (main thread; nil: it is not there any more): straight
+    /// from its place; if another note is there now, or none, wherever its id is in the library.
+    private func openRemembered(_ tab: Tab, done: @escaping (NoteDocument?) -> Void) {
+        let library = NoteLibrary.shared
+        let find = {
+            library.refreshList { _ in
+                guard let url = library.url(of: tab.noteID) else { return done(nil) }
+                library.open(url) { done(try? $0.get()) }
+            }
+        }
+        // (Open in another window already: that one.)
+        guard let url = library.openDocument(tab.noteID)?.url ?? tab.place.map(library.url(at:)) else { return find() }
+        library.open(url) { result in
+            guard let note = try? result.get() else { return find() }
+            guard note.id == tab.noteID else {
+                library.close(note)
+                return find()
+            }
+            done(note)
+        }
+    }
+
+    /// The tab's note is in the library as last read, or something not readable yet is at its place.
+    private func isThere(_ tab: Tab) -> Bool {
+        let library = NoteLibrary.shared
+        if library.entry(tab.noteID) != nil { return true }
+        guard let place = tab.place else { return false }
+        let url = library.url(at: place)
+        return NoteFileStore.exists(url) && library.entry(at: url)?.id == nil
+    }
+
+    /// Tabs that go without being closed by hand (their notes were never opened).
+    private func dropTabs(_ keys: Set<UUID>) {
+        for i in tabs.indices.reversed() where keys.contains(tabs[i].key) && tabNotes[i] == nil && i != selected {
+            tabs.remove(at: i)
+            tabNotes.remove(at: i)
+            if let s = selected, s > i { selected = s - 1 }
+        }
+        if let key = waiting, !tabs.contains(where: { $0.key == key }) { waiting = nil }
+        refresh()
+        saveSession()
+    }
+
+    /// The library is different (or was looked at for the first time): the tabs not opened yet
+    /// follow their notes — another name or place — and go when the note is gone.
+    ///
+    /// Gone: not there in two readings of the library, one after the other (a note being moved
+    /// while the library is read can be missing in one), and never before the notes' place is known.
+    private func followLibrary() {
+        // (A tab held by the finger: the tabs stay as they are until it is let go.)
+        guard CloudStorage.shared.location != nil, !tabStrip.isDraggingTab else { return }
+        let library = NoteLibrary.shared
+        var gone = Set<UUID>(), looksAgain = false
+        for i in tabs.indices where tabNotes[i] == nil {
+            let key = tabs[i].key
+            if let entry = library.entry(tabs[i].noteID) {
+                tabs[i].title = entry.title
+                tabs[i].place = library.place(of: entry.url) ?? tabs[i].place
+                missingTabs[key] = nil
+            } else if library.isFresh, !library.entries.isEmpty, !restoringSession, !openingTabs.contains(key), waiting != key,
+                      !isThere(tabs[i]) {
+                if let first = missingTabs[key] {
+                    if library.readNumber > first { gone.insert(key) }
                 } else {
-                    if let s = self.selected { self.selected = s + restored.count }
-                    self.refresh()
-                    self.saveSession()
-                }
-                self.ciOpenPendingFolder()
-            }
-            for (i, tab) in session.tabs.enumerated() {
-                guard let url = NoteLibrary.shared.url(of: tab.noteID) else {
-                    finished()
-                    continue
-                }
-                NoteLibrary.shared.open(url) { result in
-                    opened[i] = try? result.get()
-                    finished()
+                    missingTabs[key] = library.readNumber
+                    looksAgain = true
                 }
             }
+        }
+        if gone.isEmpty { refresh() } else { dropTabs(gone) }
+        guard looksAgain else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            library.refreshList(quietly: true) { [weak self] _ in self?.followLibrary() }
         }
     }
 
@@ -1193,7 +1375,7 @@ extension RootViewController: LibraryViewControllerDelegate {
     func library(_ library: LibraryViewController, willDelete url: URL) {
         guard let id = NoteLibrary.shared.id(of: url) else { return }
         // Close every tab of the note in this window first.
-        while let index = tabNotes.firstIndex(where: { $0.id == id }) { closeTab(index) }
+        while let index = tabs.firstIndex(where: { $0.noteID == id }) { closeTab(index) }
         select(nil)
     }
 
@@ -1213,8 +1395,7 @@ extension RootViewController {
     /// on the home screen), 「書き出す」 (all pages) and 「別ウィンドウで開く」 with 「コピーして開く」
     /// under it (on each time the bubble opens).
     fileprivate func showTabMenu(_ index: Int, from chevron: UIView) {
-        guard tabs.indices.contains(index), index == selected, presentedViewController == nil else { return }
-        let note = tabNotes[index]
+        guard tabs.indices.contains(index), index == selected, presentedViewController == nil, let note = tabNotes[index] else { return }
         let copy = UISwitch()
         copy.isOn = true
         copy.accessibilityLabel = "コピーして開く"
@@ -1316,7 +1497,7 @@ extension RootViewController {
     static func ciRememberedTabs(_ window: String) -> (titles: [String], selected: Int?) {
         guard let data = TabSessionStore(defaults: .standard).load(window: window, firstWindow: false),
               let session = try? JSONDecoder().decode(Session.self, from: data) else { return ([], nil) }
-        let titles = session.tabs.map { NoteLibrary.shared.url(of: $0.noteID)?.deletingPathExtension().lastPathComponent ?? "?" }
+        let titles = session.tabs.map { NoteLibrary.shared.url(of: $0.noteID)?.deletingPathExtension().lastPathComponent ?? $0.title ?? "?" }
         return (titles, session.selected)
     }
 
@@ -1341,7 +1522,9 @@ extension RootViewController {
     }
 
     /// CI: the tabs' titles and the open one.
-    var ciTabs: (titles: [String], selected: Int?) { (tabNotes.map(\.title), selected) }
+    var ciTabs: (titles: [String], selected: Int?) { (tabTitles, selected) }
+    /// CI, tests: the tabs whose notes are open.
+    var ciOpenedTabs: Int { tabNotes.filter { $0 != nil }.count }
     /// A tab dragged to another place: the tabs in their new order (remembered), the same one
     /// open.
     fileprivate func moveTab(_ from: Int, to: Int) {
@@ -1425,7 +1608,7 @@ extension RootViewController {
         select(nil)
     }
     /// CI: the note in the open tab.
-    var ciOpenNote: NoteDocument? { selected.map { tabNotes[$0] } }
+    var ciOpenNote: NoteDocument? { selected.flatMap { tabNotes[$0] } }
 }
 
 /// A line under a menu row's title: grey small text and, at the right, a small switch.

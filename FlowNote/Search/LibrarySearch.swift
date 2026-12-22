@@ -40,48 +40,81 @@ final class LibraryText {
     /// Calls made while one runs are merged into one more run after it.
     func update(_ entries: [NoteLibrary.Entry], done: (() -> Void)? = nil) {
         following = true
-        let notes = entries.filter { $0.id != nil && !$0.isShortcut }
         lock.lock()
         if updating {
-            again = notes
+            again = entries
             lock.unlock()
             if let done { queue.async { DispatchQueue.main.async(execute: done) } }
             return
         }
         updating = true
         lock.unlock()
-        queue.async { self.run(notes, done: done) }
+        queue.async { self.run(entries, done: done) }
     }
 
-    private func run(_ notes: [NoteLibrary.Entry], done: (() -> Void)?) {
+    /// One note's text again (its handwriting was read): the other notes are not looked at.
+    func refresh(_ entry: NoteLibrary.Entry) {
+        guard let id = entry.id else { return }
+        queue.async {
+            guard self.read(entry, id) else { return }
+            DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) }
+        }
+    }
+
+    /// The home search is on screen: its text is made at once (else only while nothing is
+    /// touched or moves: taking the text out of thousands of PDFs takes a while).
+    var isWaitedFor: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return waitedFor
+        }
+        set {
+            lock.lock()
+            waitedFor = newValue
+            lock.unlock()
+        }
+    }
+    private var waitedFor = false
+
+    /// On `queue`: this note's text, if it changed since it was last read. False: nothing new.
+    private func read(_ entry: NoteLibrary.Entry, _ id: UUID) -> Bool {
+        // The note's own date, or its handwriting's when that was read later.
+        let modified = max(entry.modified.timeIntervalSince1970, HandwritingIndex.shared.modified(id))
+        lock.lock()
+        let known = texts[id]?.modified
+        lock.unlock()
+        if known == modified { return false }
+        return autoreleasepool {
+            let file = folder.appendingPathComponent("\(id.uuidString).json")
+            var item = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Item.self, from: $0) }
+            if item?.modified != modified {
+                while !isWaitedFor, UserActivity.shared.idle < 1 { Thread.sleep(forTimeInterval: 0.25) }
+                guard let toc = try? NoteFileStore.readTOC(at: entry.url) else { return false }
+                item = Item(modified: modified, text: Self.text(of: toc, note: entry.url))
+                if let item, let data = try? JSONEncoder().encode(item) { try? data.write(to: file, options: .atomic) }
+            }
+            guard let item else { return false }
+            lock.lock()
+            texts[id] = (item.modified, item.text as NSString)
+            lock.unlock()
+            return true
+        }
+    }
+
+    private func run(_ entries: [NoteLibrary.Entry], done: (() -> Void)?) {
         let start = Date()
+        let notes = entries.filter { $0.id != nil && !$0.isShortcut }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let wanted = Set(notes.compactMap(\.id))
         lock.lock()
         texts = texts.filter { wanted.contains($0.key) }
-        let known = texts.mapValues { $0.modified }
         lock.unlock()
         var added = 0
         for entry in notes {
-            guard let id = entry.id else { continue }
-            // The note's own date, or its handwriting's when that was read later.
-            let modified = max(entry.modified.timeIntervalSince1970, HandwritingIndex.shared.modified(id))
-            if known[id] == modified { continue }
-            autoreleasepool {
-                let file = folder.appendingPathComponent("\(id.uuidString).json")
-                var item = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Item.self, from: $0) }
-                if item?.modified != modified {
-                    guard let toc = try? NoteFileStore.readTOC(at: entry.url) else { return }
-                    item = Item(modified: modified, text: Self.text(of: toc, note: entry.url))
-                    if let item, let data = try? JSONEncoder().encode(item) { try? data.write(to: file, options: .atomic) }
-                }
-                guard let item else { return }
-                lock.lock()
-                texts[id] = (item.modified, item.text as NSString)
-                lock.unlock()
-                added += 1
-                if added % 20 == 0 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) } }
-            }
+            guard let id = entry.id, read(entry, id) else { continue }
+            added += 1
+            if added % 20 == 0 { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.updated, object: self) } }
         }
         // Files of notes that are gone.
         if let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
@@ -158,7 +191,7 @@ enum LibrarySearch {
 
     /// One result: a folder or a note (or shortcut), and whether its name matched (else the
     /// text inside: it opens with the search going on in it).
-    struct Found {
+    struct Found: Equatable {
         var item: HomeItem
         var byName: Bool
     }

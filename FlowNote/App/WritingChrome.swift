@@ -221,6 +221,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private(set) weak var openChevron: UIView?
     /// A tab being dragged: which, where it would go now, where the finger holds it.
     private var drag: (index: Int, tab: UIView, target: Int, grab: CGFloat)?
+    /// A tab is held by the finger.
+    var isDraggingTab: Bool { drag != nil }
     /// While a tab is dragged: the finger's place in the visible strip (from its left edge),
     /// and the frame clock scrolling the strip when the finger is near an edge.
     fileprivate var dragFingerX: CGFloat = 0
