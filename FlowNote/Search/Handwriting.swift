@@ -32,7 +32,8 @@ final class HandwritingIndex {
 
     let folder: URL
     private let lock = NSLock()
-    private var memory: [UUID: NoteFile] = [:]
+    /// The notes looked at last (a page's readings are looked for one after another).
+    private var memory = RecentCache<UUID, NoteFile>(limit: 24)
 
     init(folder: URL) {
         self.folder = folder
@@ -70,7 +71,8 @@ final class HandwritingIndex {
         if let data = try? JSONEncoder().encode(file) { try? NoteFileStore.atomicWrite(data, to: url(note)) }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.changed, object: nil, userInfo: ["note": note])
-            if LibraryText.shared.following { LibraryText.shared.update(NoteLibrary.shared.list()) }
+            // The home search's text: this note's only.
+            if LibraryText.shared.following, let entry = NoteLibrary.shared.entry(note) { LibraryText.shared.refresh(entry) }
         }
     }
 
@@ -124,6 +126,11 @@ enum HandwritingRecognizer {
 
     /// The lines read on a page of this size (page points, top-left origin).
     static func read(_ strokes: [PageStroke], page: CGSize, unitWidth: Double) -> [SearchIndex.Line] {
+        read(strokes, page: page, unitWidth: unitWidth, HandwritingReading(.written, why: "now", unused: true)) ?? []
+    }
+
+    /// The same as part of a reading; nil when that was stopped before the end.
+    static func read(_ strokes: [PageStroke], page: CGSize, unitWidth: Double, _ reading: HandwritingReading) -> [SearchIndex.Line]? {
         let ink = strokes.filter { $0.e == nil && $0.p.count >= 2 }
         guard !ink.isEmpty, let image = picture(ink, page: page, unitWidth: unitWidth) else { return [] }
         let request = VNRecognizeTextRequest()
@@ -131,7 +138,7 @@ enum HandwritingRecognizer {
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["ja-JP", "en-US"]
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        do { try handler.perform([request]) } catch { return [] }
+        guard reading.perform(request, handler) else { return nil }
         return (request.results ?? []).compactMap { observation in
             guard let text = observation.topCandidates(1).first?.string, !text.isEmpty else { return nil }
             let box = observation.boundingBox
@@ -143,283 +150,490 @@ enum HandwritingRecognizer {
     }
 }
 
-/// When handwriting is read. A change to a page (a stroke written, erased, moved) only marks it
-/// ("to read"), kept on this device at once (Library/Application Support/Handwriting/
-/// pending.json: a mark outlives a crash). Marked pages are read:
-/// - 3 seconds after the pen was lifted, if nothing was written meanwhile;
-/// - when a page is left, a tab or note closed, a window put away;
-/// - when the app goes to the background (in the time iOS gives, `beginBackgroundTask`);
-/// - at launch (marks left), and when the iPad charges unused (`BGProcessingTask`).
-/// Never while the pen is down nor in the 3 seconds after it; one page at a time at a low
-/// priority, off the main thread. The search never reads: it only looks at what was read.
+/// One reading under way; it can be stopped from any thread, at once.
+final class HandwritingReading {
+    enum Kind {
+        /// The pages written in this run.
+        case written
+        /// The written pages, then the pages left over (imported, or marked in an earlier run).
+        case left
+    }
+    let kind: Kind
+    let why: String
+    /// The app is not in use (in the background, or charging unused): stillness is not asked for.
+    let unused: Bool
+    private let lock = NSLock()
+    private var stopped = false
+    private var request: VNRequest?
+
+    init(_ kind: Kind, why: String, unused: Bool) {
+        self.kind = kind
+        self.why = why
+        self.unused = unused
+    }
+
+    var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let running = request
+        request = nil
+        lock.unlock()
+        // (Not here: the caller may be the main thread taking a touch.)
+        if let running { DispatchQueue.global(qos: .userInteractive).async { running.cancel() } }
+    }
+
+    /// Runs Vision; false when it was stopped before it finished.
+    func perform(_ request: VNRequest, _ handler: VNImageRequestHandler) -> Bool {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return false
+        }
+        self.request = request
+        lock.unlock()
+        defer {
+            lock.lock()
+            self.request = nil
+            lock.unlock()
+        }
+        do { try handler.perform([request]) } catch { return !isStopped }
+        return true
+    }
+}
+
+/// When handwriting is read. A change to a page (a stroke written, erased, moved), and every page
+/// an import brings without a reading, only marks it ("to read"); the marks outlive the app
+/// (Library/Application Support/Handwriting). Two kinds of marks:
+///
+/// - Pages written in this run of the app (pending-written.json): read once the pen, fingers,
+///   scrolling and everything else on screen has been still for 3 seconds, and when the app goes
+///   to the background (in the time iOS gives).
+/// - Pages left over (pending.json): imported ones and marks from earlier runs, often thousands.
+///   Never while the app is in use: only while charging, with the app open and nothing touched for
+///   30 seconds, or by iOS's `BGProcessingTask` (charging, unused); and not when the iPad is hot
+///   or in Low Power Mode.
+///
+/// Any touch stops a reading at once (the Vision request too); the page keeps its mark. One page
+/// at a time at a low priority; the main thread neither reads nor waits for a file or for the
+/// marks to be written. The search never reads: it only looks at what was read.
 final class HandwritingReader {
     static let shared = HandwritingReader()
     /// The notes it reads (tests: their own).
     var library = NoteLibrary.shared
     static let processingTask = "com.tappoi800.flownote.handwriting"
-    /// Quiet time after the pen (no reading).
+    /// Stillness before the written pages, and before the left-over ones, are read.
     static var quiet: TimeInterval = 3
+    static var longQuiet: TimeInterval = 30
 
     private let queue = DispatchQueue(label: "flownote.handwriting", qos: .utility)
-    /// Writes the marks (never on the main thread: a stroke only changes memory there).
+    /// Reads and writes the files of marks (never the main thread).
     private let io = DispatchQueue(label: "flownote.handwriting-marks", qos: .utility)
+    /// Held only for a moment (the main thread takes it on every stroke).
     private let lock = NSLock()
     /// note id -> page id -> mark number (a page marked again while it is read stays marked).
-    private var marks: [UUID: [UUID: Int]] = [:]
+    private var written: [UUID: [UUID: Int]] = [:]
+    private var left: [UUID: Set<UUID>] = [:]
     private var counter = 0
     private var loaded = false
-    private var running = false
-    private var stop = false
-    private var penDown = false
-    private var quietUntil: CFTimeInterval = 0
-    private var retry: DispatchWorkItem?
+    private var writtenSaveAsked = false
+    private var leftSaveAsked = false
+    private var current: HandwritingReading?
+    /// Everything left over that can be read was (until more is marked, or the app comes back).
+    private var leftDone = false
     /// Pages read (note, page), newest last (CI and tests).
     private var log: [(note: UUID, page: UUID, why: String)] = []
-    var readLog: [(note: UUID, page: UUID, why: String)] {
+    var readLog: [(note: UUID, page: UUID, why: String)] { locked { log } }
+
+    /// The next look at whether there is something to read (main thread).
+    private var look: (work: DispatchWorkItem, at: CFTimeInterval)?
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        UserActivity.shared.whenBusy { [weak self] in self?.interrupt() }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return log
-    }
-    private var why = ""
-
-    private var pendingURL: URL {
-        HandwritingIndex.shared.folder.appendingPathComponent("pending.json")
+        return body()
     }
 
-    private func loadMarks() {
-        guard !loaded else { return }
-        loaded = true
-        guard let data = try? Data(contentsOf: pendingURL),
-              let saved = try? JSONDecoder().decode([String: [String]].self, from: data) else { return }
-        for (note, pages) in saved {
-            guard let id = UUID(uuidString: note) else { continue }
-            for page in pages.compactMap(UUID.init(uuidString:)) {
-                counter += 1
-                marks[id, default: [:]][page] = counter
-            }
+    /// The app started: the marks left are read from their file, and the left-over pages are read
+    /// whenever the iPad allows it. (Not in tests and CI runs that read when they mean to.)
+    func begin() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let center = NotificationCenter.default
+        for name in [UIDevice.batteryStateDidChangeNotification, UIApplication.didBecomeActiveNotification,
+                     ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.conditionsChanged() })
         }
-    }
-
-    private var marksWritten = 0
-    /// Called with the lock held: the marks as they are now, written in order off this thread.
-    private func saveMarks() {
-        let saved = Dictionary(uniqueKeysWithValues: marks.filter { !$0.value.isEmpty }.map { ($0.key.uuidString, $0.value.keys.map(\.uuidString)) })
-        marksWritten += 1
-        let number = marksWritten, url = pendingURL
         io.async {
-            // Only the newest (several marks in a row: one write).
-            self.lock.lock()
-            let newest = number == self.marksWritten
-            self.lock.unlock()
-            guard newest, let data = try? JSONEncoder().encode(saved) else { return }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? NoteFileStore.atomicWrite(data, to: url)
+            self.load()
+            self.lookAgain()
         }
+    }
+
+    // MARK: The marks
+
+    private var leftURL: URL { HandwritingIndex.shared.folder.appendingPathComponent("pending.json") }
+    private var writtenURL: URL { HandwritingIndex.shared.folder.appendingPathComponent("pending-written.json") }
+
+    private static func readMarks(_ url: URL) -> [UUID: Set<UUID>] {
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode([String: [String]].self, from: data) else { return [:] }
+        var marks: [UUID: Set<UUID>] = [:]
+        for (note, pages) in saved {
+            if let id = UUID(uuidString: note) { marks[id] = Set(pages.compactMap(UUID.init(uuidString:))) }
+        }
+        return marks
+    }
+
+    private static func writeMarks(_ marks: [String: [String]], _ url: URL) -> Bool {
+        guard let data = try? JSONEncoder().encode(marks) else { return false }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? NoteFileStore.atomicWrite(data, to: url)) != nil
+    }
+
+    /// On `io`, before anything else there: the marks of earlier runs, all left over now.
+    private func load() {
+        guard !locked({ loaded }) else { return }
+        var saved = Self.readMarks(leftURL)
+        let before = Self.readMarks(writtenURL)
+        for (note, pages) in before { saved[note, default: []].formUnion(pages) }
+        locked {
+            for (note, pages) in saved { left[note, default: []].formUnion(pages) }
+            loaded = true
+        }
+        // The pages written in an earlier run go to the left-over file before their own is used again.
+        if !before.isEmpty, writeLeft() { try? FileManager.default.removeItem(at: writtenURL) }
+    }
+
+    private func writeLeft() -> Bool {
+        let now = locked { left }
+        return Self.writeMarks(Dictionary(uniqueKeysWithValues: now.map { ($0.key.uuidString, $0.value.map(\.uuidString)) }), leftURL)
+    }
+
+    private func writeWritten() {
+        let now = locked { written }
+        _ = Self.writeMarks(Dictionary(uniqueKeysWithValues: now.map { ($0.key.uuidString, $0.value.keys.map(\.uuidString)) }), writtenURL)
+    }
+
+    /// With the lock held: the written pages' marks go to their (small) file.
+    private func saveWritten() {
+        guard !writtenSaveAsked else { return }
+        writtenSaveAsked = true
+        io.async {
+            self.load()
+            self.locked { self.writtenSaveAsked = false }
+            self.writeWritten()
+        }
+    }
+
+    /// With the lock held: the left-over marks go to their file, at most every few seconds.
+    private func saveLeft() {
+        guard !leftSaveAsked else { return }
+        leftSaveAsked = true
+        io.asyncAfter(deadline: .now() + 3) { self.saveLeftNow() }
+    }
+
+    /// On `io`, if it was asked for.
+    private func saveLeftNow() {
+        load()
+        let asked = locked { () -> Bool in
+            defer { leftSaveAsked = false }
+            return leftSaveAsked
+        }
+        if asked { _ = writeLeft() }
     }
 
     /// Tests: waits until the marks are on disk.
-    func marksWrittenForTesting() { io.sync {} }
+    func marksWrittenForTesting() {
+        io.sync {
+            load()
+            writeWritten()
+            _ = writeLeft()
+        }
+    }
 
-    /// A page changed: marked to be read (nothing read now).
-    func mark(note: UUID, pages: [UUID]) {
+    /// Pages to be read (nothing is read now): `written` by the person in this run; else left
+    /// over (an import).
+    func mark(note: UUID, pages: [UUID], written byHand: Bool) {
         guard !pages.isEmpty else { return }
-        lock.lock()
-        loadMarks()
-        let known = marks[note].map { Set($0.keys) } ?? []
-        for page in pages {
-            counter += 1
-            marks[note, default: [:]][page] = counter
+        locked {
+            if byHand {
+                let known = written[note]?.count ?? 0
+                for page in pages {
+                    counter += 1
+                    written[note, default: [:]][page] = counter
+                }
+                // A page marked again (each stroke on it): the file has it already.
+                if written[note]?.count != known { saveWritten() }
+            } else {
+                left[note, default: []].formUnion(pages)
+                leftDone = false
+                saveLeft()
+            }
         }
-        // A page marked again (each stroke on it): the file has it already.
-        if !Set(pages).isSubset(of: known) { saveMarks() }
-        lock.unlock()
+        if byHand { lookAgain(in: Self.quiet) }
     }
 
-    /// Pages marked now (note -> pages).
+    /// Pages marked now (note -> pages). Tests (waits for the file of marks).
     var marked: [UUID: Set<UUID>] {
-        lock.lock()
-        loadMarks()
-        defer { lock.unlock() }
-        return marks.mapValues { Set($0.keys) }.filter { !$0.value.isEmpty }
+        io.sync { load() }
+        return locked { written.mapValues { Set($0.keys) }.merging(left) { $0.union($1) }.filter { !$0.value.isEmpty } }
     }
 
-    var hasMarks: Bool { !marked.isEmpty }
+    // MARK: When
 
-    /// The pen touched the screen: nothing is read until it has been up for `quiet` seconds.
-    func penWentDown() {
-        lock.lock()
-        penDown = true
-        lock.unlock()
+    /// Whether the iPad may read the left-over pages with the app open. Main thread. (Tests: their own.)
+    var mayReadLeft: () -> Bool = {
+        let device = UIDevice.current
+        return (device.batteryState == .charging || device.batteryState == .full)
+            && UIApplication.shared.applicationState == .active && FileImportBatch.shared.state == nil && HandwritingReader.isCoolEnough
     }
 
-    /// The pen was lifted: marked pages are read `quiet` seconds later if it stays up.
-    func penWentUp() {
-        lock.lock()
-        penDown = false
-        quietUntil = CACurrentMediaTime() + Self.quiet
-        lock.unlock()
-        readSoon("3 seconds after the pen", after: Self.quiet + 0.05)
+    /// Not hot, not in Low Power Mode. Any thread.
+    static var isCoolEnough: Bool {
+        let info = ProcessInfo.processInfo
+        return info.thermalState != .serious && info.thermalState != .critical && !info.isLowPowerModeEnabled
     }
 
-    private var writing: TimeInterval? {
-        lock.lock()
-        defer { lock.unlock() }
-        if penDown { return Self.quiet }
-        let left = quietUntil - CACurrentMediaTime()
-        return left > 0 ? left : nil
-    }
-
-    /// Reads the marked pages (now, or `after` seconds), unless writing holds it back.
-    func readSoon(_ reason: String, after delay: TimeInterval = 0) {
-        DispatchQueue.main.async {
-            self.retry?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.start(reason) }
-            self.retry = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    private func conditionsChanged() {
+        let reading = locked { () -> HandwritingReading? in
+            leftDone = false
+            return current
         }
+        if let reading, reading.kind == .left, !reading.unused, !mayReadLeft() { reading.stop() }
+        lookAgain()
     }
 
-    /// The app goes to the background: read what is marked in the time iOS gives.
+    /// Something was touched or moved: the reading under way stops (any thread, at once).
+    private func interrupt() {
+        locked { current }?.stop()
+    }
+
+    /// Looks whether there is something to read, now or in `delay` seconds (the earliest asked for).
+    func lookAgain(in delay: TimeInterval = 0) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.lookAgain(in: delay) }
+            return
+        }
+        let at = CACurrentMediaTime() + delay
+        if let look {
+            guard at < look.at else { return }
+            look.work.cancel()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.look = nil
+            self?.readIfStill()
+        }
+        look = (work, at)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func readIfStill() {
+        let (busy, hasWritten, hasLeft) = locked { (current != nil, !written.isEmpty, !left.isEmpty && !leftDone) }
+        guard !busy else { return }  // looked at again when it ends
+        let idle = UserActivity.shared.idle
+        if hasWritten {
+            guard idle >= Self.quiet else { return lookAgain(in: Self.quiet - idle + 0.02) }
+            return start(HandwritingReading(.written, why: "still for 3 seconds", unused: false))
+        }
+        guard hasLeft, mayReadLeft() else { return }  // looked at again when the iPad charges, cools...
+        guard idle >= Self.longQuiet else { return lookAgain(in: Self.longQuiet - idle + 0.02) }
+        start(HandwritingReading(.left, why: "charging, not touched", unused: false))
+    }
+
+    /// The app goes to the background: the pages written in this run, in the time iOS gives.
     func readInBackground() {
-        guard hasMarks else { return }
+        guard locked({ !written.isEmpty }) else { return }
         var task: UIBackgroundTaskIdentifier = .invalid
-        task = UIApplication.shared.beginBackgroundTask(withName: "handwriting") { [weak self] in
-            self?.stopReading()
-            UIApplication.shared.endBackgroundTask(task)
-            task = .invalid
-        }
-        start("the app went to the background", ignoringPen: true) {
+        let end = {
             guard task != .invalid else { return }
             UIApplication.shared.endBackgroundTask(task)
             task = .invalid
         }
+        let reading = HandwritingReading(.written, why: "the app went to the background", unused: true)
+        task = UIApplication.shared.beginBackgroundTask(withName: "handwriting") {
+            reading.stop()
+            end()
+        }
+        // The saves asked for just now first (the ink is read from the files).
+        NoteDocument.saveQueue.async { DispatchQueue.main.async { self.start(reading, done: end) } }
     }
 
-    /// The iPad charging, unused: reads what is marked (a `BGProcessingTask`).
+    /// The iPad charging, unused: everything that is marked (a `BGProcessingTask`).
     func run(_ task: BGTask) {
-        task.expirationHandler = { [weak self] in self?.stopReading() }
-        start("charging, unused", ignoringPen: true) {
-            task.setTaskCompleted(success: true)
-            Self.scheduleProcessing()
+        let reading = HandwritingReading(.left, why: "charging, unused", unused: true)
+        task.expirationHandler = { reading.stop() }
+        // The app may have been started just for this: where the notes are is found first.
+        CloudStorage.shared.prepare { _ in
+            self.library.refreshList { _ in
+                self.start(reading) {
+                    task.setTaskCompleted(success: true)
+                    Self.scheduleProcessing()
+                }
+            }
         }
     }
 
     /// Asks iOS for a time to read while charging (when there are marks).
     static func scheduleProcessing() {
-        guard shared.hasMarks else { return }
-        let request = BGProcessingTaskRequest(identifier: processingTask)
-        request.requiresExternalPower = true
-        request.requiresNetworkConnectivity = false
-        try? BGTaskScheduler.shared.submit(request)
+        shared.io.async {
+            shared.load()
+            guard shared.locked({ !shared.left.isEmpty || !shared.written.isEmpty }) else { return }
+            let request = BGProcessingTaskRequest(identifier: processingTask)
+            request.requiresExternalPower = true
+            request.requiresNetworkConnectivity = false
+            try? BGTaskScheduler.shared.submit(request)
+        }
     }
 
-    private func stopReading() {
-        lock.lock()
-        stop = true
-        lock.unlock()
-    }
+    // MARK: Reading
 
-    /// Reads every marked page, one at a time; stops for the pen (and tries again after it).
-    private func start(_ reason: String, ignoringPen: Bool = false, done: (() -> Void)? = nil) {
-        lock.lock()
-        loadMarks()
-        if running {
-            lock.unlock()
-            done?()
-            return
-        }
-        if !ignoringPen, penDown || quietUntil > CACurrentMediaTime() {
-            let left = max(quietUntil - CACurrentMediaTime(), 0.5)
-            lock.unlock()
-            done?()
-            return readSoon(reason, after: left + 0.05)
-        }
-        guard !marks.isEmpty else {
-            lock.unlock()
-            done?()
-            return
-        }
-        running = true
-        stop = false
-        why = reason
-        let jobs = marks.map { (note: $0.key, pages: $0.value) }
-        lock.unlock()
-        // Where the notes are, and which have changes not saved yet (read after they are saved).
-        let library = self.library
-        var places: [(note: UUID, url: URL, pages: [UUID: Int])] = []
-        var unsaved = false
-        for job in jobs {
-            if let open = library.openDocument(job.note), open.hasUnsavedChanges { unsaved = true; continue }
-            guard let url = library.url(of: job.note) else { continue }  // in the trash, or not here yet
-            places.append((job.note, url, job.pages))
-        }
-        let policy = library.policy
-        queue.async {
-            // Saves already asked for are written first (never the ink from before them).
-            NoteDocument.saveQueue.sync {}
-            var heldBack = false
-            outer: for place in places {
-                guard let toc = try? NoteFileStore.readTOC(at: place.url) else { continue }
-                var read: [UUID: HandwritingIndex.Page] = [:]
-                var finished: [UUID: Int] = [:]
-                for (pageID, number) in place.pages {
-                    self.lock.lock()
-                    let stopNow = self.stop
-                    self.lock.unlock()
-                    if stopNow { heldBack = true; break outer }
-                    if !ignoringPen, self.writing != nil { heldBack = true; break outer }
-                    guard let page = toc.pages.first(where: { $0.id == pageID }) else {
-                        finished[pageID] = number  // the page is gone
-                        continue
-                    }
-                    autoreleasepool {
-                        if let entry = self.readPage(page, note: place.note, url: place.url, toc: toc, policy: policy) {
-                            read[pageID] = entry
-                        }
-                    }
-                    finished[pageID] = number
-                    self.lock.lock()
-                    self.log.append((place.note, pageID, self.why))
-                    self.lock.unlock()
-                    print("HANDWRITING READ page \(pageID.uuidString.prefix(8)) (\(reason)): \(read[pageID]?.lines.count ?? -1) lines")
-                }
-                HandwritingIndex.shared.set(read, note: place.note)
-                self.lock.lock()
-                for (pageID, number) in finished where self.marks[place.note]?[pageID] == number {
-                    self.marks[place.note]?[pageID] = nil
-                }
-                if self.marks[place.note]?.isEmpty == true { self.marks[place.note] = nil }
-                self.saveMarks()
-                self.lock.unlock()
+    /// Main thread. A reading for the app in the background takes the place of one under way.
+    private func start(_ reading: HandwritingReading, done: (() -> Void)? = nil) {
+        let refused = locked { () -> Bool in
+            if let current {
+                guard reading.unused else { return true }
+                current.stop()
             }
-            self.lock.lock()
-            self.running = false
-            self.lock.unlock()
+            current = reading
+            return false
+        }
+        guard !refused else {
+            done?()
+            return
+        }
+        // Where the notes are, and which have changes not saved yet (read after they are saved).
+        let listing = library.listing, policy = library.policy
+        var open: [UUID: URL] = [:], unsaved = Set<UUID>()
+        for (id, entry) in library.openNotes {
+            open[id] = entry.document.url
+            if entry.document.hasUnsavedChanges { unsaved.insert(id) }
+        }
+        let places = open, notSaved = unsaved
+        queue.async {
+            let waits = self.read(reading, policy: policy, unsaved: notSaved) { places[$0] ?? listing.entry($0)?.url }
+            self.locked { if self.current === reading { self.current = nil } }
             DispatchQueue.main.async {
                 done?()
-                if heldBack, !ignoringPen { self.readSoon(reason, after: (self.writing ?? 0) + 0.05) }
-                // A note not saved yet: tried again once its autosave has had time.
-                else if unsaved, !ignoringPen { self.readSoon(reason, after: 3) }
+                self.lookAgain(in: waits ? 3 : 0)
             }
         }
     }
 
-    /// One page: nothing to do when its ink file (or strokes) are what was read last.
-    private func readPage(_ page: NotePage, note: UUID, url: URL, toc: NoteTOC, policy: StoragePolicy) -> HandwritingIndex.Page? {
-        let old = HandwritingIndex.shared.page(note, page.id)
-        if let old, old.ink == page.ink { return nil }
-        guard let file = page.ink else {
-            return HandwritingIndex.Page(ink: nil, strokes: "", source: "ink", located: true, lines: [])
+    /// On `queue`. True when there are written pages it could not read yet (not saved).
+    private func read(_ reading: HandwritingReading, policy: StoragePolicy, unsaved: Set<UUID>, url: (UUID) -> URL?) -> Bool {
+        // Saves already asked for are written first (never the ink from before them).
+        NoteDocument.saveQueue.sync {}
+        if reading.kind == .left { io.sync { load() } }
+        func mayGoOn() -> Bool {
+            if reading.isStopped { return false }
+            if !reading.unused, UserActivity.shared.idle < Self.quiet { return false }
+            return reading.kind == .written || Self.isCoolEnough
         }
-        guard let ink = try? NoteFileStore.readInk(at: url, file: file, policy: policy) else { return nil }
+        var waits = false
+        for note in Array(locked { written }.keys) {
+            guard mayGoOn() else { return waits }
+            if unsaved.contains(note) {
+                waits = true
+                continue
+            }
+            let pages = locked { written[note] } ?? [:]
+            guard let place = url(note), let toc = try? NoteFileStore.readTOC(at: place) else {
+                // Not in the library now (in the trash, or not here yet): left for later.
+                locked {
+                    written[note] = nil
+                    left[note, default: []].formUnion(pages.keys)
+                    saveLeft()
+                    saveWritten()
+                }
+                continue
+            }
+            readPages(Array(pages.keys), of: note, at: place, toc: toc, policy: policy, mayGoOn: mayGoOn, reading) { finished in
+                for page in finished {
+                    if self.written[note]?[page] == pages[page] { self.written[note]?[page] = nil }
+                    self.left[note]?.remove(page)
+                }
+                if self.written[note]?.isEmpty == true { self.written[note] = nil }
+                self.saveWritten()
+            }
+        }
+        guard reading.kind == .left else { return waits }
+        for note in Array(locked { left }.keys) {
+            guard mayGoOn() else { return waits }
+            guard !unsaved.contains(note), let place = url(note), let toc = try? NoteFileStore.readTOC(at: place) else { continue }
+            let pages = locked { left[note] } ?? []
+            readPages(Array(pages), of: note, at: place, toc: toc, policy: policy, mayGoOn: mayGoOn, reading) { finished in
+                self.left[note]?.subtract(finished)
+                self.saveLeft()
+            }
+        }
+        if mayGoOn() { locked { leftDone = true } }
+        return waits
+    }
+
+    /// Reads these pages of a note until it may not go on; what was read is kept either way.
+    /// `clear` (with the lock held) takes the marks of the pages that are done.
+    private func readPages(_ pages: [UUID], of note: UUID, at url: URL, toc: NoteTOC, policy: StoragePolicy, mayGoOn: () -> Bool,
+                           _ reading: HandwritingReading, clear: (Set<UUID>) -> Void) {
+        let there = Dictionary(toc.pages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var read: [UUID: HandwritingIndex.Page] = [:]
+        var finished = Set<UUID>()
+        loop: for id in pages {
+            guard mayGoOn() else { break }
+            guard let page = there[id] else {
+                finished.insert(id)  // the page is gone
+                continue
+            }
+            switch autoreleasepool(invoking: { readPage(page, note: note, url: url, toc: toc, policy: policy, reading) }) {
+            case .stopped: break loop
+            case .read(let entry): read[id] = entry
+            case .same: break
+            }
+            finished.insert(id)
+            locked { log.append((note, id, reading.why)) }
+            print("HANDWRITING READ page \(id.uuidString.prefix(8)) (\(reading.why)): \(read[id]?.lines.count ?? -1) lines")
+        }
+        HandwritingIndex.shared.set(read, note: note)
+        guard !finished.isEmpty else { return }
+        locked {
+            clear(finished)
+            if left[note]?.isEmpty == true { left[note] = nil }
+        }
+    }
+
+    private enum PageResult {
+        case read(HandwritingIndex.Page)
+        /// Nothing new (its ink is what was read last), or its ink cannot be read.
+        case same
+        /// Stopped before it was done: the page stays marked.
+        case stopped
+    }
+
+    private func readPage(_ page: NotePage, note: UUID, url: URL, toc: NoteTOC, policy: StoragePolicy, _ reading: HandwritingReading) -> PageResult {
+        let old = HandwritingIndex.shared.page(note, page.id)
+        if let old, old.ink == page.ink { return .same }
+        guard let file = page.ink else {
+            return .read(HandwritingIndex.Page(ink: nil, strokes: "", source: "ink", located: true, lines: []))
+        }
+        guard let ink = try? NoteFileStore.readInk(at: url, file: file, policy: policy) else { return .same }
         let strokes = ink.filter { $0.e == nil }
         let hash = HandwritingRecognizer.hash(strokes)
         if var old, old.strokes == hash {
             old.ink = page.ink
-            return old
+            return .read(old)
         }
-        let lines = HandwritingRecognizer.read(strokes, page: CGSize(width: page.width, height: page.height), unitWidth: toc.unitWidth)
-        return HandwritingIndex.Page(ink: page.ink, strokes: hash, source: "ink", located: true, lines: lines)
+        guard let lines = HandwritingRecognizer.read(strokes, page: CGSize(width: page.width, height: page.height),
+                                                     unitWidth: toc.unitWidth, reading) else { return .stopped }
+        return .read(HandwritingIndex.Page(ink: page.ink, strokes: hash, source: "ink", located: true, lines: lines))
     }
 
     /// Every page with ink of every note, marked once (notes written before handwriting was
@@ -427,19 +641,18 @@ final class HandwritingReader {
     func markEveryNoteOnce() {
         let key = "FlowNoteHandwritingMarkedAll1"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
-        let entries = library.list().filter { !$0.isShortcut && $0.id != nil }
-        queue.async {
-            for entry in entries {
-                guard let id = entry.id, let toc = try? NoteFileStore.readTOC(at: entry.url) else { continue }
-                let pages = toc.pages.filter { page in
-                    guard let ink = page.ink else { return false }
-                    return HandwritingIndex.shared.page(id, page.id)?.ink != ink
-                }.map(\.id)
-                self.mark(note: id, pages: pages)
-            }
-            DispatchQueue.main.async {
+        library.refreshList { entries in
+            self.queue.async {
+                for entry in entries {
+                    guard let id = entry.id, let toc = try? NoteFileStore.readTOC(at: entry.url) else { continue }
+                    let pages = toc.pages.filter { page in
+                        guard let ink = page.ink else { return false }
+                        return HandwritingIndex.shared.page(id, page.id)?.ink != ink
+                    }.map(\.id)
+                    self.mark(note: id, pages: pages, written: false)
+                }
                 UserDefaults.standard.set(true, forKey: key)
-                self.readSoon("notes written before", after: 5)
+                self.lookAgain()
             }
         }
     }
@@ -447,22 +660,36 @@ final class HandwritingReader {
     /// Tests: marks and the log forgotten.
     func resetForTesting() {
         // A read asked for or under way (an earlier test's) finishes first: it logs nothing after.
-        retry?.cancel()
-        retry = nil
+        look?.work.cancel()
+        look = nil
+        interrupt()
         queue.sync {}
-        lock.lock()
-        marks.removeAll()
-        log.removeAll()
-        loaded = true
-        penDown = false
-        quietUntil = 0
-        saveMarks()
-        lock.unlock()
+        io.sync {
+            locked {
+                written.removeAll()
+                left.removeAll()
+                log.removeAll()
+                loaded = true
+                leftDone = false
+                leftSaveAsked = false
+                current = nil
+            }
+            writeWritten()
+            _ = writeLeft()
+        }
     }
 
-    var isReadingForTesting: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return running
+    /// Tests: the marks as a new start of the app finds them.
+    func startAgainForTesting() {
+        io.sync {
+            locked {
+                written.removeAll()
+                left.removeAll()
+                loaded = false
+            }
+            load()
+        }
     }
+
+    var isReadingForTesting: Bool { locked { current != nil } }
 }

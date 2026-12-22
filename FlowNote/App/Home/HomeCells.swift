@@ -10,7 +10,40 @@ final class HomePreview: UIView {
     var isShortcut = false { didSet { badge.isHidden = !isShortcut } }
     /// Where the cover is drawn (inside the box given to `place`).
     private(set) var pictureFrame: CGRect = .zero
-    var image: UIImage? { didSet { picture.image = image; setNeedsLayout() } }
+    private(set) var image: UIImage? { didSet { picture.image = image } }
+    /// The cover came (the cell lays out again: it may have another shape).
+    var onImage: (() -> Void)?
+    private var request: CoverStore.Request?
+    private var shownNote: String?
+
+    /// This note's cover: at once if it is in memory, else once it is read (a plain page
+    /// meanwhile, or this note's cover as it was). nil: none.
+    func show(_ entry: NoteLibrary.Entry?) {
+        stop()
+        guard let entry, entry.cover != nil else {
+            shownNote = nil
+            image = nil
+            return
+        }
+        if let kept = CoverStore.shared.kept(entry) {
+            image = kept
+        } else {
+            if shownNote != entry.key { image = nil }
+            request = CoverStore.shared.load(entry) { [weak self] image in
+                guard let self else { return }
+                self.request = nil
+                self.image = image
+                self.onImage?()
+            }
+        }
+        shownNote = entry.key
+    }
+
+    /// The cell is not shown any more: its cover need not be read.
+    func stop() {
+        request?.cancel()
+        request = nil
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -63,7 +96,20 @@ final class HomePreview: UIView {
 
 /// A folder's picture: the theme's coloured one, else an SF Symbol in the folder colour.
 enum HomeFolderPicture {
+    /// Drawn once for each size while the theme's picture and colour are the same (a list asks
+    /// for every row).
+    private static var made: [(size: CGSize, themed: UIImage?, color: UIColor, image: UIImage)] = []
+
     static func image(size: CGSize) -> UIImage? {
+        let themed = HomeIcon.original("home-folder"), color = HomeColors.folder
+        if let kept = made.first(where: { $0.size == size && $0.themed === themed && $0.color == color }) { return kept.image }
+        guard let image = draw(size: size) else { return nil }
+        if made.count >= 8 { made.removeFirst() }
+        made.append((size, themed, color, image))
+        return image
+    }
+
+    private static func draw(size: CGSize) -> UIImage? {
         if let themed = HomeIcon.original("home-folder") {
             let scale = min(size.width / themed.size.width, size.height / themed.size.height)
             let fitted = CGSize(width: themed.size.width * scale, height: themed.size.height * scale)
@@ -118,7 +164,13 @@ final class HomeListCell: UICollectionViewCell {
         star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
         folderPicture.contentMode = .bottom
         opens.contentMode = .center
+        preview.onImage = { [weak self] in self?.setNeedsLayout() }
         [preview, folderPicture, opens, name, date, chevron, star, circle, line].forEach(contentView.addSubview)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        preview.stop()
     }
 
     @available(*, unavailable)
@@ -134,9 +186,8 @@ final class HomeListCell: UICollectionViewCell {
             folderPicture.image = HomeFolderPicture.image(size: CGSize(width: 63, height: 54.5))
             opens.image = HomeIcon.image("home-chevron-right")
             opens.tintColor = HomeColors.folderChevron
-        } else {
-            preview.image = model.item.entry?.thumbnail
         }
+        preview.show(model.item.entry)
         preview.isShortcut = model.item.isShortcut
         name.text = model.item.title
         name.textColor = HomeColors.label
@@ -203,7 +254,13 @@ final class HomeGridCell: UICollectionViewCell {
         }, for: .touchUpInside)
         star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
         folderPicture.contentMode = .bottom
+        preview.onImage = { [weak self] in self?.setNeedsLayout() }
         [preview, folderPicture, name, date, chevron, star, circle].forEach(contentView.addSubview)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        preview.stop()
     }
 
     @available(*, unavailable)
@@ -217,9 +274,8 @@ final class HomeGridCell: UICollectionViewCell {
         if isFolder {
             let width = metrics.box.width
             folderPicture.image = HomeFolderPicture.image(size: CGSize(width: width, height: width * 124 / 144))
-        } else {
-            preview.image = model.item.entry?.thumbnail
         }
+        preview.show(model.item.entry)
         preview.isShortcut = model.item.isShortcut
         name.text = model.item.title
         name.font = .systemFont(ofSize: metrics.narrow ? 14 : 16)

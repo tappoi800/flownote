@@ -577,7 +577,7 @@ final class NoteDocument: NSObject {
         dirty.insert(id)
         touch()
         // Its handwriting is read again later (only marked now).
-        if !policy.readOnly { HandwritingReader.shared.mark(note: self.id, pages: [id]) }
+        if !policy.readOnly { HandwritingReader.shared.mark(note: self.id, pages: [id], written: true) }
     }
 
     private func touch() {

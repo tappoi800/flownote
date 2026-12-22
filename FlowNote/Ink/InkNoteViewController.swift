@@ -1444,7 +1444,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func updateMotion(moved: Bool, at time: CFTimeInterval) {
         let now = currentMotion(moved: moved)
         motion = now
-        if now != nil || moved { lastMoved = time }
+        if now != nil || moved {
+            lastMoved = time
+            UserActivity.shared.moved()
+        }
         let shouldMove = now != nil || time - lastMoved < Self.settleTime
         FrameLog.shared.motion(now?.rawValue, newPosition: moved)
         guard shouldMove != moving else { return }
@@ -2127,15 +2130,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Asks for the pages around the visible ones (visible ± `prefetchPages`): ink not in memory is
     /// read and decoded on a background queue, ahead of time. Putting pages into the scene and
     /// dropping far ones happen in `doPageWork`, a little per frame.
-    /// The page in the middle of the screen, as last seen (leaving it reads its handwriting).
-    private var pageForHandwriting: Int?
-
     func updateLoadedPages() {
-        if !isViewer, layout != nil {
-            let page = currentPageIndex
-            if let last = pageForHandwriting, last != page { HandwritingReader.shared.readSoon("left a page") }
-            pageForHandwriting = page
-        }
         guard let layout, let visible = visiblePages() else { return }
         let count = layout.pages.count
         visibleRange = visible
@@ -2828,9 +2823,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             liftTimings["handOver"] = (end - handled) * 1000
             liftTimings["total"] = (end - start) * 1000
         }
-        // Handwriting is never read while writing, nor in the seconds after.
-        if phase == .down { HandwritingReader.shared.penWentDown() }
-        if phase == .up || phase == .cancel { HandwritingReader.shared.penWentUp() }
+        // Nothing that can wait runs while writing, nor in the seconds after.
+        UserActivity.shared.touched(down: phase != .up && phase != .cancel)
     }
 
     /// Tests: how long lifting the pen took on the main thread, by part (ms).
@@ -4978,7 +4972,10 @@ extension InkNoteViewController {
             // A note: shown over this one if it is there.
             let library = Self.linkLibraryForTesting ?? NoteLibrary.shared
             if library.url(of: link.note) == nil {
-                showNotice(library.isInTrash(link.note) ? "リンク先のノートはゴミ箱にあります" : "リンク先のノートが見つかりません")
+                library.inBackground({ library.isInTrash(link.note) }) { [weak self] result in
+                    let inTrash = (try? result.get()) ?? false
+                    self?.showNotice(inTrash ? "リンク先のノートはゴミ箱にあります" : "リンク先のノートが見つかりません")
+                }
                 return
             }
             onNoteLink?(link)

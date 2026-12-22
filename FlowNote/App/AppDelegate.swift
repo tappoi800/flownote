@@ -13,7 +13,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             PageClipboard.shared.removeIfExpired()
         }
-        // Handwriting: read while charging unused; marks left from before read soon after launch.
+        // Handwriting: what is left over is read while charging, unused.
         _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: HandwritingReader.processingTask, using: .main) { task in
             HandwritingReader.shared.run(task)
         }
@@ -22,10 +22,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-FlowNote") && !$0.hasPrefix("-FlowNoteLarge")
                 && !$0.hasPrefix("-FlowNoteRunToken") && !$0.hasPrefix("-FlowNoteHomeLayout") }
         if !ciRun {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                HandwritingReader.shared.markEveryNoteOnce()
-                HandwritingReader.shared.readSoon("the app opened")
-            }
+            HandwritingReader.shared.begin()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { HandwritingReader.shared.markEveryNoteOnce() }
         }
         return true
     }

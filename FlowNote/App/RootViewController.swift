@@ -601,6 +601,7 @@ final class RootViewController: UIViewController {
 
     /// `leaving`: going home, the note screen fading out over it (`ContentFade`, already running).
     private func selectTab(_ index: Int?, leaving: ContentFade?) {
+        UserActivity.shared.moved()
         tabChanges += 1
         editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).

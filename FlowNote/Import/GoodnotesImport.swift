@@ -382,7 +382,7 @@ enum GoodnotesImport {
         try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(toc), to: folder.appendingPathComponent(NoteFormat.tocFile))
         // Kept on this device (a cache, not in the note).
         HandwritingIndex.shared.set(handwriting, note: noteID)
-        HandwritingReader.shared.mark(note: noteID, pages: toRead)
+        HandwritingReader.shared.mark(note: noteID, pages: toRead, written: false)
         return report
     }
 

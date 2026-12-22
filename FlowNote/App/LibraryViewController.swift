@@ -50,9 +50,9 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         bottomBar.onSelect = { [weak self] page in self?.select(page) }
         select(.documents)
         let center = NotificationCenter.default
-        // The Files app (or another window) changed the library.
+        // Something in the library is different (changed here, in another window, in the Files app).
         observers.append(center.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.reload()
+            self?.showLists()
         })
         observers.append(center.addObserver(forName: .flowNoteStorageChanged, object: nil, queue: .main) { [weak self] _ in
             self?.showStorageState()
@@ -205,17 +205,28 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         stacks.values.flatMap { $0.viewControllers.compactMap { $0 as? DocumentListViewController } }
     }
 
-    /// Shows the list as last read at once, and reads it again in the background.
+    /// Shows the list as last read at once, and reads it again in the background (what is
+    /// different then is shown when it comes: `flowNoteLibraryChanged`).
     func reload() {
         guard !holdsReload else {
             reloadHeld = true
             return
         }
-        allLists.forEach { $0.showLibrary() }
-        NoteLibrary.shared.refreshList { [weak self] _ in
-            self?.allLists.forEach { $0.showLibrary() }
-        }
+        showLists()
+        NoteLibrary.shared.refreshList()
     }
+
+    /// The lists on screen as the library was last read (the others when they are shown).
+    private func showLists() {
+        guard !holdsReload else {
+            reloadHeld = true
+            return
+        }
+        allLists.forEach { $0.showLibrary() }
+    }
+
+    /// The lists open now (tests, CI).
+    var listsForTesting: [DocumentListViewController] { allLists }
 
     // MARK: Opening
 
@@ -560,7 +571,8 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                     self.delegate?.library(self, willDelete: entry.url)
                     NoteLibrary.shared.delete(entry.url, done: finished)
                 case .folder(let folder):
-                    for entry in NoteLibrary.shared.entries where entry.folder == folder.path || entry.folder.hasPrefix(folder.path + "/") {
+                    let inside = folder.path + "/"
+                    for entry in NoteLibrary.shared.entries where entry.folder == folder.path || entry.folder.hasPrefix(inside) {
                         self.delegate?.library(self, willDelete: entry.url)
                     }
                     NoteLibrary.shared.deleteFolder(folder.url) { result in

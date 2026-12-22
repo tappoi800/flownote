@@ -180,6 +180,6 @@ extension NoteLibrary {
 
     /// Whether a note is in the library (not in the trash) as last read.
     func contains(note id: UUID) -> Bool {
-        entries.contains { $0.id == id }
+        listing.entry(id) != nil
     }
 }

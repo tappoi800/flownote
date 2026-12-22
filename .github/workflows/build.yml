@@ -913,12 +913,18 @@ jobs:
           fi
 
       - name: Check the stroke shows on screen
-        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') }}
+        if: ${{ !contains(format(' {0} ', steps.scope.outputs.checks), ' quick ') || contains(format(' {0} ', steps.scope.outputs.checks), ' ink ') }}
         env:
           CHECKS: ${{ steps.scope.outputs.checks }}
         run: |
           set -eu
           mkdir -p build/att shots/ui
+          if [ ! -d build/ui.xcresult ]; then
+            # `quick ink`: the drawing test alone.
+            xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath build/DerivedData -only-testing:FlowNoteUITests/FlowNoteUITests/testInkStrokeDraws -resultBundlePath build/ui.xcresult > /tmp/ink-ui.log 2>&1 \
+              || { grep -E "error:|failed" /tmp/ink-ui.log | cut -c1-400; exit 1; }
+          fi
           xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/att
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet pillow==11.0.0
@@ -1391,6 +1397,20 @@ jobs:
             exit 1
           fi
           fi
+
+      - name: "A library of 1570 notes: the tests of the library, the lists, the search and handwriting"
+        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
+        run: |
+          ONLY=""
+          for t in LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
+                   ShareImportTests CloudStorageTests NoteStorageTests NoteDataTests SearchTests SyncTests NewItemTests GoodnotesPastedTests; do
+            ONLY="$ONLY -only-testing:FlowNoteTests/$t"
+          done
+          # shellcheck disable=SC2086
+          xcodebuild test-without-building -project FlowNote.xcodeproj -scheme FlowNote -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/DerivedData $ONLY -resultBundlePath build/large.xcresult > /tmp/large-tests.log 2>&1 || BAD=1
+          grep -E "error:|HANDWRITING (STOP|VISION)|LIST: |Executed|Test Case .*failed|Restarting after|crashed" /tmp/large-tests.log | cut -c1-500
+          [ -z "${BAD:-}" ] || { echo "::error::tests failed"; exit 1; }
 
       - name: "A library of 1570 notes: the main thread's time in every frame, memory (shots/large-*.json)"
         if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ')

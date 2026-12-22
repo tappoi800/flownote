@@ -77,12 +77,18 @@ enum PlaceTree {
     static func rows(folders: [NoteLibrary.Folder], notes: [NoteLibrary.Entry], favoriteFolders: Set<String>,
                      favoriteNotes: Set<UUID>, expanded: Set<String>, options: PlaceOptions, zip: Bool) -> [PlaceRow] {
         let showNotes = options.show == .all
+        // What is in each folder, looked up once (a library may have thousands of notes).
+        let foldersIn = Dictionary(grouping: folders, by: \.parent)
+        let notesIn = showNotes ? Dictionary(grouping: notes, by: \.folder) : [:]
+        func byName(_ a: (place: Int, name: String), _ b: (place: Int, name: String)) -> Bool {
+            a.place >= 0 && b.place >= 0 ? a.place < b.place : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
         func sortedFolders(_ list: [NoteLibrary.Folder]) -> [NoteLibrary.Folder] {
             list.sorted { a, b in
                 let ordered: Bool
                 switch options.sort {
-                case .date: ordered = a.created == b.created ? a.name.localizedStandardCompare(b.name) == .orderedAscending : a.created < b.created
-                case .name, .kind: ordered = a.name.localizedStandardCompare(b.name) == .orderedAscending
+                case .date: ordered = a.created == b.created ? byName((a.namePlace, a.name), (b.namePlace, b.name)) : a.created < b.created
+                case .name, .kind: ordered = byName((a.namePlace, a.name), (b.namePlace, b.name))
                 }
                 return options.ascending ? ordered : !ordered
             }
@@ -91,14 +97,14 @@ enum PlaceTree {
             list.sorted { a, b in
                 let ordered: Bool
                 switch options.sort {
-                case .date: ordered = a.created == b.created ? a.title.localizedStandardCompare(b.title) == .orderedAscending : a.created < b.created
-                case .name, .kind: ordered = a.title.localizedStandardCompare(b.title) == .orderedAscending
+                case .date: ordered = a.created == b.created ? byName((a.namePlace, a.title), (b.namePlace, b.title)) : a.created < b.created
+                case .name, .kind: ordered = byName((a.namePlace, a.title), (b.namePlace, b.title))
                 }
                 return options.ascending ? ordered : !ordered
             }
         }
         func hasChildren(_ path: String) -> Bool {
-            folders.contains { $0.parent == path } || (showNotes && notes.contains { $0.folder == path })
+            foldersIn[path] != nil || notesIn[path] != nil
         }
         func noteRow(_ note: NoteLibrary.Entry, depth: Int, root: String) -> PlaceRow {
             PlaceRow(kind: .note(note.url), title: note.title, depth: depth, expandable: false, expanded: false,
@@ -106,11 +112,11 @@ enum PlaceTree {
         }
         func children(of path: String, depth: Int, root: String) -> [PlaceRow] {
             var rows: [PlaceRow] = []
-            for folder in sortedFolders(folders.filter { $0.parent == path }) {
+            for folder in sortedFolders(foldersIn[path] ?? []) {
                 rows += branch(folder, depth: depth, root: root)
             }
             if showNotes {
-                rows += sortedNotes(notes.filter { $0.folder == path }).map { noteRow($0, depth: depth, root: root) }
+                rows += sortedNotes(notesIn[path] ?? []).map { noteRow($0, depth: depth, root: root) }
             }
             return rows
         }
@@ -325,7 +331,7 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         let library = NoteLibrary.shared
         folders = library.folders
         notes = library.entries.filter { $0.id != nil }
-        notesByKey = Dictionary(notes.map { (NoteLibrary.key($0.url), $0) }, uniquingKeysWith: { first, _ in first })
+        notesByKey = Dictionary(notes.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         thumbnails = thumbnails.filter { notesByKey[$0.key] != nil }
         rows = tree()
         table.reloadData()
@@ -442,17 +448,18 @@ final class PlacePickerViewController: UIViewController, UITableViewDataSource, 
         }
     }
 
-    /// Makes a note's picture 22 × 22 in the background (the cover is already decoded, from
-    /// the home screen's list), then puts it in its row if the row is still on screen.
+    /// Makes a note's picture 22 × 22 in the background from its cover, then puts it in its row
+    /// if the row is still on screen.
     private func fitThumbnail(_ key: String) {
-        guard !fitting.contains(key), let source = notesByKey[key]?.thumbnail else { return }
+        guard !fitting.contains(key), let entry = notesByKey[key], entry.cover != nil else { return }
         fitting.insert(key)
+        let file = entry.thumbnailURL
         DispatchQueue.global(qos: .userInitiated).async {
-            let picture = Self.fitted(source, in: CGSize(width: 22, height: 22))
+            let picture = CoverStore.read(file).map { Self.fitted($0, in: CGSize(width: 22, height: 22)) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.fitting.remove(key)
-                guard self.notesByKey[key] != nil else { return }
+                guard self.notesByKey[key] != nil, let picture else { return }
                 self.thumbnails[key] = picture
                 for case let cell as PlaceCell in self.table.visibleCells {
                     guard let path = self.table.indexPath(for: cell), path.row < self.rows.count,

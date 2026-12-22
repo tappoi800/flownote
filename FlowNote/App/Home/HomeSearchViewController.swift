@@ -32,7 +32,8 @@ struct HomeSearchHistory {
 ///
 /// Opened from inside a folder, 「このフォルダのみ」 (off at first) keeps the search to that
 /// folder and the folders in it. Results come a moment after typing stops.
-final class HomeSearchViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UITextFieldDelegate {
+final class HomeSearchViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
+    UICollectionViewDataSourcePrefetching, UITextFieldDelegate {
     static let fieldTop: CGFloat = 61.5          // under the safe area's top (85.5 on screen)
     static let fieldHeight: CGFloat = 45
     static let fieldSide: CGFloat = 19.5
@@ -133,6 +134,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
         collectionView.keyboardDismissMode = .onDrag
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.register(HomeGridCell.self, forCellWithReuseIdentifier: HomeGridCell.id)
         collectionView.accessibilityIdentifier = "homeSearch.results"
         emptyLabel.text = "見つかりませんでした"
@@ -146,11 +148,10 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
-            NoteLibrary.shared.refreshList { [weak self] _ in self?.libraryRead() }
+            self?.libraryRead()
         })
         observers.append(center.addObserver(forName: LibraryText.updated, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.query.isEmpty else { return }
-            self.search(now: true, timed: false)
+            self?.textUpdated()
         })
         observers.append(center.addObserver(forName: HomeFavorites.changed, object: nil, queue: .main) { [weak self] _ in
             self?.collectionView.reloadData()
@@ -162,6 +163,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        LibraryText.shared.isWaitedFor = true
         showRecent()
     }
 
@@ -175,6 +177,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         field.resignFirstResponder()
+        LibraryText.shared.isWaitedFor = false
         // Back on a list, or a folder opened from a result: the lists have their bar.
         navigationController?.setNavigationBarHidden(false, animated: animated)
     }
@@ -255,12 +258,44 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
             DispatchQueue.main.async { [weak self] in
                 guard let self, mine == self.generation else { return }
                 self.query = text
+                let same = self.isViewLoaded && !self.collectionView.isHidden && self.results == found
                 self.results = found
                 if timed { self.lastSeconds = CACurrentMediaTime() - started }
-                self.showResults()
+                // (The same results: nothing is drawn again.)
+                if !same || found.isEmpty { self.showResults() }
                 self.onResults?()
             }
         }
+    }
+
+    /// More notes' text is ready: searched again, at most once a second (a large library's text
+    /// comes note by note).
+    private func textUpdated() {
+        guard !query.isEmpty, view.window != nil, !searchesAgain else { return }
+        searchesAgain = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.searchesAgain = false
+            guard !self.query.isEmpty, self.view.window != nil else { return }
+            self.search(now: true, timed: false)
+        }
+    }
+    private var searchesAgain = false
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView.isTracking || scrollView.isDecelerating { UserActivity.shared.moved() }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        CoverStore.shared.prepare(entries(indexPaths))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        CoverStore.shared.stopPreparing(entries(indexPaths))
+    }
+
+    private func entries(_ paths: [IndexPath]) -> [NoteLibrary.Entry] {
+        paths.compactMap { results.indices.contains($0.item) ? results[$0.item].item.entry : nil }
     }
 
     /// The library was read again: the results (or the chips' screen) follow it.

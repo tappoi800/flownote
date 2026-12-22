@@ -7,6 +7,7 @@ import json
 import os
 import sys
 
+bad = False
 for path in sys.argv[1:]:
     if not os.path.exists(path):
         print(f"::error::{path} is missing")
@@ -32,6 +33,10 @@ for path in sys.argv[1:]:
               f"over 8.3 ms: main {total('over8cpu')} wall {total('over8wall')} of {total('frames')} frames, "
               f"dropped {total('dropped')}, longest gap {max(r['longestGapMs'] for r in rs):.0f} ms, "
               f"memory {max(r['memoryMB'] for r in rs):.0f} MB, reading in {total('framesReading')} frames, {total('pagesRead')} pages read")
+        # Reading handwriting belongs to a still screen ("idle") only.
+        if not step.endswith("idle") and total("framesReading") > 0:
+            bad = True
+            print(f"::error::handwriting was read during {label} {step}")
         work = {}
         for r in rs:
             for name, v in r.get("work", {}).items():
@@ -40,3 +45,5 @@ for path in sys.argv[1:]:
         for name, v in sorted(work.items(), key=lambda kv: -kv[1][3]):
             print(f"LARGE WORK {label} {step} | {name}: {v[0]:.0f} times, {v[1]:.0f} ms in all (longest {v[2]:.0f}), "
                   f"on the main thread {v[3]:.0f} ms (longest {v[4]:.1f})")
+if bad:
+    sys.exit(1)

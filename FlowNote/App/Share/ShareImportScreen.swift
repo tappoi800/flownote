@@ -281,8 +281,9 @@ final class ShareImportViewController: UIViewController, UITextFieldDelegate {
         case .folder:
             return HomeIcon.original("share-folder") ?? PlacePickerViewController.symbol("folder.fill", ShareColors.folder)
         case .note(let url):
-            let entry = NoteLibrary.shared.entries.first { NoteLibrary.key($0.url) == NoteLibrary.key(url) }
-            return entry?.thumbnail.map { PlacePickerViewController.fitted($0, in: CGSize(width: 22, height: 22)) }
+            let entry = NoteLibrary.shared.entry(at: url)
+            let cover = entry.flatMap { CoverStore.shared.kept($0) ?? ($0.cover == nil ? nil : CoverStore.read($0.thumbnailURL)) }
+            return cover.map { PlacePickerViewController.fitted($0, in: CGSize(width: 22, height: 22)) }
                 ?? PlacePickerViewController.symbol("book.closed", .secondaryLabel)
         }
     }
