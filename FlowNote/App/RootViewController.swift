@@ -630,6 +630,7 @@ final class RootViewController: UIViewController {
         tabChanges += 1
         let change = tabChanges
         editor?.showsColourStrip = false
+        editor?.hidePageNumber()
         // Something else was chosen in between: the tab is closed all the same, with no fade.
         let only = { [weak self] in
             guard let self, let key else { return }
