@@ -103,8 +103,10 @@ final class LaunchWorkTests: XCTestCase {
 
         // (Its folders are watched only once it is looked over: nothing changed by itself yet but at the top.)
         var turns = 0
-        while !next.isFresh, turns < 200 {
+        let end = Date().addingTimeInterval(20)
+        while !next.isFresh, Date() < end {
             turns += 1
+            pause(0.01)
             let turn = BackgroundWork.Turn("test"), ended = expectation(description: "turn")
             if turns % 2 == 1 { DispatchQueue.global().asyncAfter(deadline: .now() + 0.0004) { turn.stop() } }
             next.goOnChecking(turn) { _ in ended.fulfill() }
@@ -349,6 +351,7 @@ final class LaunchWorkTests: XCTestCase {
     /// A cover that is stopped is not written; drawn, only that note's picture changes.
     func testACoverStoppedIsNotWritten() throws {
         try makeLibrary()
+        pause(1.2)  // (what was told of the folders made is looked at)
         let entry = try XCTUnwrap(library.entries.first)
         try? FileManager.default.removeItem(at: entry.thumbnailURL)
         var asked = 0
