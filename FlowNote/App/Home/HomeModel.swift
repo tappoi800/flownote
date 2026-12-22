@@ -232,6 +232,7 @@ final class HomeFavorites {
         let before = ids
         if starred { ids.insert(id) } else { ids.remove(id) }
         guard ids != before else { return }
+        changes += 1
         defaults.set(ids.map(\.uuidString).sorted(), forKey: Self.key)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
@@ -240,6 +241,8 @@ final class HomeFavorites {
     static let foldersKey = "FlowNoteHome.favoriteFolders"
 
     private(set) var folders: Set<String>
+    /// Counts the changes (a list not on screen meanwhile shows its stars again).
+    private(set) var changes = 0
 
     func contains(folder path: String) -> Bool { folders.contains(path) }
 
@@ -248,6 +251,7 @@ final class HomeFavorites {
         let before = paths
         if starred { paths.insert(path) } else { paths.remove(path) }
         guard paths != before else { return }
+        changes += 1
         folders = paths
         defaults.set(paths.sorted(), forKey: Self.foldersKey)
         NotificationCenter.default.post(name: Self.changed, object: self)
@@ -260,6 +264,7 @@ final class HomeFavorites {
             path == old || path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : path
         })
         guard paths != folders else { return }
+        changes += 1
         folders = paths
         defaults.set(paths.sorted(), forKey: Self.foldersKey)
         NotificationCenter.default.post(name: Self.changed, object: self)

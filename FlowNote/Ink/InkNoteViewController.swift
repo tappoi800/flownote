@@ -4973,6 +4973,13 @@ extension InkNoteViewController {
         if let link = NoteLink(url: url) {
             // A note: shown over this one if it is there.
             let library = Self.linkLibraryForTesting ?? NoteLibrary.shared
+            if library.url(of: link.note) == nil, !library.isFresh {
+                // The library was not looked at yet in this run.
+                library.refreshList { [weak self] _ in
+                    if library.isFresh { self?.openLink(url) }
+                }
+                return
+            }
             if library.url(of: link.note) == nil {
                 library.inBackground({ library.isInTrash(link.note) }) { [weak self] result in
                     let inTrash = (try? result.get()) ?? false

@@ -47,6 +47,8 @@ final class RootViewController: UIViewController {
     private var waiting: UUID?
     /// Tabs whose notes are being opened.
     private var openingTabs = Set<UUID>()
+    /// Tabs whose notes were not in the library when it was read, and that reading's number.
+    private var missingTabs: [UUID: Int] = [:]
     private lazy var waitingScreen: UIViewController = {
         let screen = UIViewController()
         screen.view.backgroundColor = .systemGray5
@@ -324,7 +326,14 @@ final class RootViewController: UIViewController {
     func showLinkedNote(_ link: NoteLink) {
         guard presentedViewController == nil, let url = NoteLibrary.shared.url(of: link.note) else { return }
         NoteLibrary.shared.open(url) { [weak self] result in
-            guard case .success(let note) = result else { return }
+            guard case .success(let note) = result else {
+                // Moved since the library was looked at: where it is now.
+                NoteLibrary.shared.refreshList { [weak self] _ in
+                    guard let now = NoteLibrary.shared.url(of: link.note), NoteLibrary.key(now) != NoteLibrary.key(url) else { return }
+                    self?.showLinkedNote(link)
+                }
+                return
+            }
             guard let self, self.presentedViewController == nil else { return NoteLibrary.shared.close(note) }
             let page = link.page.flatMap { id in note.toc.pages.firstIndex { $0.id == id } } ?? 0
             let viewer = LinkViewerViewController(note: note, page: page,
@@ -1025,6 +1034,9 @@ final class RootViewController: UIViewController {
     private func openThenSelect(_ index: Int, then: (() -> Void)? = nil) {
         let tab = tabs[index]
         tabChanges += 1
+        // Where the notes are is not known yet (iCloud Drive is being looked for): this one is
+        // opened as soon as it is (`restoreSession`).
+        guard CloudStorage.shared.location != nil else { return showWaiting(index) }
         let change = tabChanges
         openingTabs.insert(tab.key)
         showLoading(true, after: 0.5)
@@ -1044,8 +1056,14 @@ final class RootViewController: UIViewController {
                 if self.tabNotes[i] == nil { self.tabNotes[i] = note } else { NoteLibrary.shared.close(note) }
                 if self.tabChanges == change { self.select(i) } else { self.refresh() }
             } else if self.tabNotes[i] == nil {
-                // Gone while the app was closed (deleted, or it cannot be read): so does its tab.
                 let waited = self.waiting == tab.key
+                if self.isThere(tab) {
+                    // There, but it cannot be read now (only in iCloud, and offline, say): the tab stays.
+                    if waited { self.select(nil) }
+                    self.showMessage("開けませんでした", "「\(tab.title ?? "ノート")」を読めませんでした。iCloudから届いていないときは、つながってからもう一度開いてください。")
+                    return
+                }
+                // Gone while the app was closed: so does its tab.
                 self.dropTabs([tab.key])
                 if waited {
                     // The tab in its place, as when a tab is closed; else the home screen.
@@ -1053,7 +1071,7 @@ final class RootViewController: UIViewController {
                     if let next, self.tabNotes[next] == nil { self.showWaiting(next) }
                     self.select(next)
                 } else if !self.restoringSession {
-                    self.showMessage("ノートが見つかりません", "「\(tab.title ?? "このノート")」は、削除されたか、読めなくなっています。")
+                    self.showMessage("ノートが見つかりません", "「\(tab.title ?? "このノート")」は削除されています。")
                 }
             }
         }
@@ -1081,6 +1099,15 @@ final class RootViewController: UIViewController {
         }
     }
 
+    /// The tab's note is in the library as last read, or something not readable yet is at its place.
+    private func isThere(_ tab: Tab) -> Bool {
+        let library = NoteLibrary.shared
+        if library.entry(tab.noteID) != nil { return true }
+        guard let place = tab.place else { return false }
+        let url = library.url(at: place)
+        return NoteFileStore.exists(url) && library.entry(at: url)?.id == nil
+    }
+
     /// Tabs that go without being closed by hand (their notes were never opened).
     private func dropTabs(_ keys: Set<UUID>) {
         for i in tabs.indices.reversed() where keys.contains(tabs[i].key) && tabNotes[i] == nil && i != selected {
@@ -1095,20 +1122,35 @@ final class RootViewController: UIViewController {
 
     /// The library is different (or was looked at for the first time): the tabs not opened yet
     /// follow their notes — another name or place — and go when the note is gone.
+    ///
+    /// Gone: not there in two readings of the library, one after the other (a note being moved
+    /// while the library is read can be missing in one), and never before the notes' place is known.
     private func followLibrary() {
+        // (A tab held by the finger: the tabs stay as they are until it is let go.)
+        guard CloudStorage.shared.location != nil, !tabStrip.isDraggingTab else { return }
         let library = NoteLibrary.shared
-        var gone = Set<UUID>()
+        var gone = Set<UUID>(), looksAgain = false
         for i in tabs.indices where tabNotes[i] == nil {
+            let key = tabs[i].key
             if let entry = library.entry(tabs[i].noteID) {
                 tabs[i].title = entry.title
                 tabs[i].place = library.place(of: entry.url) ?? tabs[i].place
-            } else if library.isFresh, !openingTabs.contains(tabs[i].key), waiting != tabs[i].key {
-                // (A note at its place whose contents are only in iCloud yet: it stays.)
-                let there = tabs[i].place.flatMap { library.entry(at: library.url(at: $0)) }
-                if there == nil || there?.id != nil { gone.insert(tabs[i].key) }
+                missingTabs[key] = nil
+            } else if library.isFresh, !library.entries.isEmpty, !restoringSession, !openingTabs.contains(key), waiting != key,
+                      !isThere(tabs[i]) {
+                if let first = missingTabs[key] {
+                    if library.readNumber > first { gone.insert(key) }
+                } else {
+                    missingTabs[key] = library.readNumber
+                    looksAgain = true
+                }
             }
         }
         if gone.isEmpty { refresh() } else { dropTabs(gone) }
+        guard looksAgain else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            library.refreshList(quietly: true) { [weak self] _ in self?.followLibrary() }
+        }
     }
 
     // MARK: - CI

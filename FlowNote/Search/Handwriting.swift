@@ -48,6 +48,22 @@ final class HandwritingIndex {
             return kept
         }
         lock.unlock()
+        // (Not while a reading is being put in: never the file from before it.)
+        files.lock()
+        defer { files.unlock() }
+        return readFile(note)
+    }
+
+    private let files = NSLock()
+
+    /// With `files` held.
+    private func readFile(_ note: UUID) -> NoteFile {
+        lock.lock()
+        if let kept = memory[note] {
+            lock.unlock()
+            return kept
+        }
+        lock.unlock()
         let read = (try? Data(contentsOf: url(note))).flatMap { try? JSONDecoder().decode(NoteFile.self, from: $0) } ?? NoteFile()
         lock.lock()
         memory[note] = read
@@ -62,13 +78,15 @@ final class HandwritingIndex {
 
     func set(_ entries: [UUID: Page], note: UUID) {
         guard !entries.isEmpty else { return }
-        var file = file(note)
+        files.lock()
+        var file = readFile(note)
         for (id, page) in entries { file.pages[id.uuidString] = page }
         lock.lock()
         memory[note] = file
         lock.unlock()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(file) { try? NoteFileStore.atomicWrite(data, to: url(note)) }
+        files.unlock()
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.changed, object: nil, userInfo: ["note": note])
             // The home search's text: this note's only.
@@ -202,8 +220,8 @@ final class HandwritingReading {
             self.request = nil
             lock.unlock()
         }
-        do { try handler.perform([request]) } catch { return !isStopped }
-        return true
+        try? handler.perform([request])
+        return !isStopped
     }
 }
 
@@ -335,8 +353,13 @@ final class HandwritingReader {
         }
     }
 
-    /// With the lock held: the left-over marks go to their file, at most every few seconds.
-    private func saveLeft() {
+    /// With the lock held: the left-over marks go to their file, at most every few seconds (what
+    /// was read is only looked at again if that is lost); `now`: new marks, at once.
+    private func saveLeft(now: Bool = false) {
+        if now {
+            leftSaveAsked = true
+            return io.async { self.saveLeftNow() }
+        }
         guard !leftSaveAsked else { return }
         leftSaveAsked = true
         io.asyncAfter(deadline: .now() + 3) { self.saveLeftNow() }
@@ -377,7 +400,7 @@ final class HandwritingReader {
             } else {
                 left[note, default: []].formUnion(pages)
                 leftDone = false
-                saveLeft()
+                saveLeft(now: true)
             }
         }
         if byHand { lookAgain(in: Self.quiet) }
@@ -552,7 +575,7 @@ final class HandwritingReader {
                 locked {
                     written[note] = nil
                     left[note, default: []].formUnion(pages.keys)
-                    saveLeft()
+                    saveLeft(now: true)
                     saveWritten()
                 }
                 continue
@@ -651,6 +674,11 @@ final class HandwritingReader {
                     }.map(\.id)
                     self.mark(note: id, pages: pages, written: false)
                 }
+                // (Marked on storage first.)
+                guard self.io.sync(execute: { () -> Bool in
+                    self.load()
+                    return self.writeLeft()
+                }) else { return }
                 UserDefaults.standard.set(true, forKey: key)
                 self.lookAgain()
             }

@@ -19,6 +19,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     /// On screen (or coming): a list that is not is brought up to date when it is shown.
     private var onScreen = false
     private var shownOnce = false
+    private var shownMarks = (stars: 0, day: Date.distantPast)
     /// Times the whole list was made anew, and rows were changed one by one (tests, CI).
     private(set) var changesForTesting = (whole: 0, single: 0)
     private var collectionView: UICollectionView!
@@ -99,9 +100,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         updateBarItems()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: HomeFavorites.changed, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.onScreen else { return }
-            self.showLibrary()
-            self.collectionView.reconfigureItems(at: self.collectionView.indexPathsForVisibleItems)
+            self?.showLibrary()
         })
         observers.append(center.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
             self?.themeChanged()
@@ -172,6 +171,10 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         }
         shown = options.arrange(shown)
         put(in: shown, anew: anew || !shownOnce)
+        // The stars, and the days in words (今日, 昨日), changed since the rows were made.
+        let marks = (stars: HomeFavorites.shared.changes, day: Calendar.current.startOfDay(for: Date()))
+        if shownOnce, marks != shownMarks { collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems) }
+        shownMarks = marks
         shownOnce = true
         if !checked.isEmpty { checked.formIntersection(Set(keys)) }
         let background = folder == nil && items.isEmpty && options.filter != .folders ? emptyLabel : nil

@@ -308,6 +308,8 @@ final class NoteLibrary {
     private(set) var listing = NoteListing.empty
     /// `listing` was read from the notes in this run (not only kept from the last one).
     private(set) var isFresh = false
+    /// How many times the notes were read in this run.
+    private(set) var readNumber = 0
     /// Where the listing is kept between runs (nil: not kept). The app's library: in
     /// Library/Caches, apart for iCloud Drive and this iPad; never in the notes' folder.
     var keepsListingIn: ((StoragePolicy) -> URL)?
@@ -393,7 +395,7 @@ final class NoteLibrary {
             let same = next.shows(sameAs: last)
             // Notes with no cover yet: imported and never opened (the cover is drawn when a note is saved).
             let missing = readOnly ? [] : next.entries.filter { $0.id != nil && $0.cover == nil && open[$0.key] == nil && !tried.contains($0.key) }
-            if !same { self?.watchFolders(next.folders) }
+            self?.watchFolders(next.folders)  // (only the ones not watched yet)
             let took = CACurrentMediaTime() - start
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -404,9 +406,12 @@ final class NoteLibrary {
                     self.listWaiters = served + self.listWaiters
                     return self.refreshList()
                 }
-                if !self.isFresh || !same { self.keepListing() }
+                // (The listing kept from the last run may have come while this one was read.)
+                let different = self.listing === last ? !same : !next.shows(sameAs: self.listing)
+                if !self.isFresh || different { self.keepListing() }
                 self.isFresh = true
-                if !same {
+                self.readNumber += 1
+                if different {
                     self.listing = next
                     WorkMeter.measure("the lists told") { NotificationCenter.default.post(name: .flowNoteLibraryChanged, object: nil) }
                 }
