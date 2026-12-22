@@ -6,6 +6,7 @@ main = the main thread's own processor time in a display frame, wall = the time 
 import json
 import os
 import sys
+import unicodedata
 
 bad = False
 args = sys.argv[1:]
@@ -29,6 +30,8 @@ def start_rows(path):
               f"spinner each {[round(r['spinnerMs']) for r in rs]}; main thread's longest frame {max(r['cpu'][2] for r in rs):.0f} ms)")
         for r in rs:
             left, now = r["left"], r["now"]
+            for t in (left, now):  # the same name, its marks in one character or two
+                t["titles"] = [unicodedata.normalize("NFC", x) for x in t["titles"]]
             same = left["titles"] == now["titles"] and left["selected"] == now["selected"] and left["page"] == now["page"] \
                 and abs(left["y"] - now["y"]) <= 1
             if not same:

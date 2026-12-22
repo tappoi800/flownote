@@ -353,6 +353,11 @@ private final class LargeRun {
             if meter.frames.count % 10 == 0 { memory = max(memory, MainThreadMeter.memoryMB()) }
         }
         meter.start()
+        // A tap starts every step but the still one.
+        if !name.hasSuffix("idle"), name != "launch" {
+            UserActivity.shared.touched(down: true)
+            UserActivity.shared.touched(down: false)
+        }
         action()
         func check() {
             guard until() else { return after(0.05, check) }
