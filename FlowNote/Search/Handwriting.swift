@@ -321,6 +321,8 @@ final class HandwritingReader {
     /// On `io`, before anything else there: the marks of earlier runs, all left over now.
     private func load() {
         guard !locked({ loaded }) else { return }
+        let began = CACurrentMediaTime()
+        defer { WorkMeter.measure("marks read: \(Int((CACurrentMediaTime() - began) * 1000)) ms") {} }
         var saved = Self.readMarks(leftURL)
         let before = Self.readMarks(writtenURL)
         for (note, pages) in before { saved[note, default: []].formUnion(pages) }

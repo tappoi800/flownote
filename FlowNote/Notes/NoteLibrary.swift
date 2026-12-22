@@ -135,8 +135,7 @@ final class NoteLibrary {
     private func tidy(_ root: URL) {
         Self.housekeeping.async { [weak self] in
             UserActivity.shared.waitUntilStill(2)
-            self?.purgeTrash()
-            Self.removeStaging(in: root, keeping: self)
+            WorkMeter.measure("tidying") { self?.purgeTrash(); Self.removeStaging(in: root, keeping: self) }
         }
     }
     private static let housekeeping = DispatchQueue(label: "flownote.library-tidying", qos: .utility)
@@ -461,7 +460,7 @@ final class NoteLibrary {
             for entry in missing {
                 UserActivity.shared.waitUntilStill(1)
                 guard self != nil else { return }
-                autoreleasepool { if NoteThumbnail.writeMissing(for: entry.url) { drawn = true } }
+                autoreleasepool { if WorkMeter.measure("a cover drawn", { NoteThumbnail.writeMissing(for: entry.url) }) { drawn = true } }
                 if drawn, CACurrentMediaTime() - told > 3 {
                     self?.changed()
                     (told, drawn) = (CACurrentMediaTime(), false)
