@@ -20,6 +20,9 @@ import UIKit
 /// - `start-<name>`: only the start: from the app's process until the home screen's rows, or the
 ///   note of the last run (its ink drawn, the main thread free), are there; how long a spinner
 ///   showed; and whether the tabs are as they were left. Added to large-start.json.
+/// - `first20-<name>`: the 20 seconds after the app opened, still or (`…-scroll`) with the home
+///   screen or the note scrolled by a finger five times: the main thread's frames and what ran in
+///   the background meanwhile. Added to large-first20.json. `settle`: open for 15 seconds.
 ///
 /// Written to Documents/large-<mode>.json after every step.
 extension RootViewController {
@@ -30,7 +33,11 @@ extension RootViewController {
     static let largePages = 26
 
     func runLargeTiming(_ mode: String) {
-        if mode.hasPrefix("tabs-") {
+        if mode == "settle" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.finishCIRun() }
+        } else if mode.hasPrefix("first20-") {
+            FirstSecondsRun(self, String(mode.dropFirst(8))).start()
+        } else if mode.hasPrefix("tabs-") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.leaveTabs(Int(mode.dropFirst(5)) ?? 1) }
         } else if mode.hasPrefix("start-") {
             StartRun(self, String(mode.dropFirst(6))).start()
@@ -182,6 +189,64 @@ extension RootViewController {
         var rows = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
         rows.append(row)
         write(rows, "large-start.json")
+    }
+}
+
+/// The 20 seconds after the app opened.
+private final class FirstSecondsRun {
+    private let root: RootViewController
+    private let name: String
+    private var keep: FirstSecondsRun?
+    private let meter = MainThreadMeter()
+
+    init(_ root: RootViewController, _ name: String) {
+        self.root = root
+        self.name = name
+    }
+
+    func start() {
+        keep = self
+        WorkMeter.isOn = true
+        var memory = 0.0
+        meter.onFrame = { [meter] in if meter.frames.count % 10 == 0 { memory = max(memory, MainThreadMeter.memoryMB()) } }
+        meter.start()
+        if name.contains("scroll") {
+            for k in 0..<5 { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5 + Double(k) * 3.5) { self.scroll(k) } }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            var row = self.meter.stop()
+            row["name"] = self.name
+            row["memoryMB"] = memory
+            row["work"] = WorkMeter.take()
+            row["pagesRead"] = HandwritingReader.shared.readLog.count
+            row["coversMissing"] = NoteLibrary.shared.entries.filter { $0.cover == nil }.count
+            row["library"] = NoteLibrary.shared.entries.count
+            let file = self.root.ciDocuments.appendingPathComponent("large-first20.json")
+            var rows = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+            rows.append(row)
+            self.root.write(rows, "large-first20.json")
+            self.root.finishCIRun()
+            self.keep = nil
+        }
+    }
+
+    /// A finger on the screen for 1.2 seconds, what is shown moving under it.
+    private func scroll(_ k: Int) {
+        let list = root.homeScreen.viewIfLoaded.flatMap { _ in root.homeScreen.stack(of: .documents)?.topViewController?.viewIfLoaded }?
+            .subviews.compactMap { $0 as? UICollectionView }.first
+        var left = 72
+        UserActivity.shared.touched(down: true)
+        DisplayLinkLoop { [weak root] done in
+            if let editor = root?.ciEditor {
+                editor.scrollBy(24)
+            } else if let list {
+                let most = max(list.contentSize.height - list.bounds.height, 0)
+                list.contentOffset.y = min(max(list.contentOffset.y + (k % 2 == 0 ? 28 : -28), 0), most)
+            }
+            left -= 1
+            done = left <= 0
+            if done { UserActivity.shared.touched(down: false) }
+        }.start()
     }
 }
 

@@ -71,7 +71,7 @@ enum PageTransfer {
                     }
                     document.save {
                         library.close(document)
-                        library.changed()
+                        library.notesChanged([url])
                         if count > 0 { placed?(first) }
                         done(count > 0 ? .success(url) : .failure(NoteFileError.io("ページを入れられませんでした")))
                     }

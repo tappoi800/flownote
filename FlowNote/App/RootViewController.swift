@@ -47,8 +47,8 @@ final class RootViewController: UIViewController {
     private var waiting: UUID?
     /// Tabs whose notes are being opened.
     private var openingTabs = Set<UUID>()
-    /// Tabs whose notes were not in the library when it was read, and that reading's number.
-    private var missingTabs: [UUID: Int] = [:]
+    /// Tabs whose notes were not in the library, and since when.
+    private var missingTabs: [UUID: CFTimeInterval] = [:]
     private lazy var waitingScreen: UIViewController = {
         let screen = UIViewController()
         screen.view.backgroundColor = .systemGray5
@@ -120,6 +120,7 @@ final class RootViewController: UIViewController {
     /// so the library shown first never replaces them.
     private var restoringSession = false
     private var libraryObserver: NSObjectProtocol?
+    private var checkObserver: NSObjectProtocol?
 
     init(sessionID: String) {
         self.sessionID = sessionID
@@ -165,7 +166,7 @@ final class RootViewController: UIViewController {
             }
             tabStrip.onHome = { [weak self] in self?.showHome() }
             tabStrip.onSelect = { [weak self] i in self?.select(i) }
-            tabStrip.onClose = { [weak self] i in self?.closeTab(i) }
+            tabStrip.onClose = { [weak self] i in self?.closeTab(i, byHand: true) }
             tabStrip.onMenu = { [weak self] i, chevron in self?.showTabMenu(i, from: chevron) }
             tabStrip.onMove = { [weak self] from, to in self?.moveTab(from, to: to) }
             for v in [statusBand, tabStrip] as [UIView] {
@@ -233,6 +234,7 @@ final class RootViewController: UIViewController {
             // first; notes kept on this device move to iCloud Drive meanwhile, if it is on.
             // The library shows meanwhile, without being remembered as this window's tabs.
             restoringSession = true
+            NoteLibrary.shared.awaitsPlace = CloudStorage.shared.location == nil
             showRemembered()
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
@@ -278,6 +280,9 @@ final class RootViewController: UIViewController {
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.followLibrary()
         }
+        checkObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChecked, object: nil, queue: .main) { [weak self] _ in
+            self?.followLibrary()
+        }
     }
 
     // MARK: - Tabs
@@ -306,11 +311,15 @@ final class RootViewController: UIViewController {
                 // Moved or renamed since the library was looked at (the app was closed, say).
                 let library = NoteLibrary.shared, key = NoteLibrary.key(url)
                 guard let id = library.entry(at: url)?.id else { return self.showError(error) }
+                library.notesChanged([url])
                 self.showLoading(true)
                 library.refreshList { [weak self] _ in
                     guard let self else { return }
                     self.showLoading(false)
-                    guard let now = library.url(of: id), NoteLibrary.key(now) != key else { return self.showError(error) }
+                    guard let now = library.url(of: id) else {
+                        return self.showMessage("ノートが見つかりません", "このノートは、アプリを閉じている間に削除されたか、ほかの場所に移されています。")
+                    }
+                    guard NoteLibrary.key(now) != key else { return self.showError(error) }
                     self.openNote(at: now, newTab: newTab, fades: fades, opened: opened)
                 }
             }
@@ -603,9 +612,30 @@ final class RootViewController: UIViewController {
             editor.whenPenUp { [weak self] in self?.showHome(fade: fade) }
             return
         }
+        fadeToHome(closing: nil)
+    }
+
+    /// The last tab closed by hand: the home screen comes exactly as with the home button, the
+    /// tab being gone from it.
+    private func closeLastTab(_ key: UUID) {
+        guard closingLast != key else { return }  // (tapped twice)
+        closingLast = key
+        fadeToHome(closing: key)
+    }
+
+    /// The last tab, while the note screen is about to fade out for good.
+    private var closingLast: UUID?
+
+    private func fadeToHome(closing key: UUID?) {
         tabChanges += 1
         let change = tabChanges
-        editor.showsColourStrip = false
+        editor?.showsColourStrip = false
+        // Something else was chosen in between: the tab is closed all the same, with no fade.
+        let only = { [weak self] in
+            guard let self, let key else { return }
+            self.closingLast = nil
+            if let index = self.tabs.firstIndex(where: { $0.key == key }) { self.closeTab(index) }
+        }
         // The next frame (the colour strip gone): the picture of the note screen laid over it
         // and sent to the screen at once, fading from there (its second value, as that frame is
         // the second); the home screen is put under it after, while it already fades (that work
@@ -613,7 +643,7 @@ final class RootViewController: UIViewController {
         DisplayLinkLoop { [weak self] done in
             done = true
             guard let self, self.tabChanges == change, self.selected != nil,
-                  let picture = self.view.snapshotView(afterScreenUpdates: false) else { return }
+                  let picture = self.view.snapshotView(afterScreenUpdates: false) else { return only() }
             self.fade?.finish()
             let fade = ContentFade(picture, over: self.view, from: CACurrentMediaTime() - ContentFade.times[1])
             self.fade = fade
@@ -621,7 +651,20 @@ final class RootViewController: UIViewController {
             // of the run loop: work queued now would come first and hold it back).
             DisplayLinkLoop { [weak self] done in
                 done = true
-                guard let self, self.tabChanges == change, self.selected != nil else { return fade.finish() }
+                guard let self, self.tabChanges == change, self.selected != nil,
+                      key == nil || self.editor?.isWriting == false && self.editor?.hasPendingLifts == false else {
+                    fade.finish()
+                    return only()
+                }
+                if let key, let index = self.tabs.firstIndex(where: { $0.key == key }) {
+                    self.closingLast = nil
+                    // The note as it was left: what was written, selected or typed is kept, then
+                    // saved as it is let go. Its screen stays under the picture until the fade ends.
+                    self.editor?.finishForClosing()
+                    self.letGo(index)
+                    self.editor = nil
+                    self.selected = nil
+                }
                 self.selectTab(nil, leaving: fade)
             }.start()
         }.start()
@@ -718,6 +761,10 @@ final class RootViewController: UIViewController {
             }
             self.editor = editor
             show(editor)
+            if LaunchLog.isOn {
+                LaunchLog.mark("最初の画面（ノート）")
+                whenFirstFrameDrawn { DispatchQueue.main.async { LaunchLog.mark("ノートに触れるようになった") } }
+            }
             // The tab's last picture from the very first frame, until the canvas draws it sharply.
             let noteID = tabs[index].noteID, state = tabs[index].state
             var shown = false
@@ -790,13 +837,14 @@ final class RootViewController: UIViewController {
         }
     }
 
-    private func closeTab(_ index: Int) {
+    /// `byHand`: the person closed it (the last one: as with the home button, `closeLastTab`).
+    private func closeTab(_ index: Int, byHand: Bool = false) {
         guard tabs.indices.contains(index) else { return }
         if selected == index, let editor, editor.isWriting {
             let closing = tabs[index].key
             editor.whenPenUp { [weak self] in
                 guard let self, let i = self.tabs.firstIndex(where: { $0.key == closing }) else { return }
-                self.closeTab(i)
+                self.closeTab(i, byHand: byHand)
             }
             return
         }
@@ -806,19 +854,18 @@ final class RootViewController: UIViewController {
             let closing = tabs[index].key
             editor.whenLiftsDone { [weak self] in
                 guard let self, let i = self.tabs.firstIndex(where: { $0.key == closing }) else { return }
-                self.closeTab(i)
+                self.closeTab(i, byHand: byHand)
             }
             return
         }
+        if byHand, tabs.count == 1, selected == index, editor != nil, view.window != nil { return closeLastTab(tabs[index].key) }
         if let s = selected, let editor, s < tabs.count { tabs[s].state = editor.currentViewState() }
-        if selected == index { editor?.syncToNote() }
-        let note = tabNotes.remove(at: index)
-        let tab = tabs.remove(at: index)
+        if selected == index { editor?.finishForClosing() }
+        let tab = letGo(index)
         var next: Int? = selected
         if let s = selected {
             if s == index { next = tabs.isEmpty ? nil : min(index, tabs.count - 1) } else if s > index { next = s - 1 }
         }
-        if let note { NoteLibrary.shared.close(note) }
         if waiting == tab.key {
             waiting = nil
             next = tabs.isEmpty ? nil : min(index, tabs.count - 1)
@@ -829,11 +876,20 @@ final class RootViewController: UIViewController {
         }
         if selected == index { editor = nil }
         selected = nil
-        pictures.removeAll { $0.noteID == tab.noteID }
-        TileShelf.shared.remove(tab.noteID)
         // (The next one not opened yet: an empty screen until it is, not the closed note.)
         if let next, tabNotes[next] == nil { showWaiting(next) }
         select(next)
+    }
+
+    /// Takes a tab out and lets its note go (saved then, if no other tab or window has it).
+    @discardableResult
+    private func letGo(_ index: Int) -> Tab {
+        let note = tabNotes.remove(at: index)
+        let tab = tabs.remove(at: index)
+        if let note { NoteLibrary.shared.close(note) }
+        pictures.removeAll { $0.noteID == tab.noteID }
+        TileShelf.shared.remove(tab.noteID)
+        return tab
     }
 
     private func keepPicture(_ view: UIView, noteID: UUID, state: NoteViewState?) {
@@ -883,7 +939,7 @@ final class RootViewController: UIViewController {
             let b = button(title, selected: selected == i) { [weak self] in self?.select(i) }
             b.accessibilityIdentifier = "tab-\(i)"
             tabBar.addArrangedSubview(b)
-            let close = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.closeTab(i) })
+            let close = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.closeTab(i, byHand: true) })
             close.accessibilityLabel = "タブを閉じる"
             tabBar.addArrangedSubview(close)
         }
@@ -1020,10 +1076,8 @@ final class RootViewController: UIViewController {
             self.followLibrary()
             self.saveSession()
             self.ciOpenPendingFolder()
-            // The library is looked at again once the first screen is there and still.
-            UserActivity.shared.whenSettled(1) {
-                if !NoteLibrary.shared.isFresh { NoteLibrary.shared.refreshList(quietly: true) { [weak self] _ in self?.followLibrary() } }
-            }
+            // The first screen is there: the work that can wait may begin (once nothing is touched).
+            BackgroundWork.shared.screenShown()
         }
         guard let index = waitingIndex else { return done() }
         CIWindows.restoreState = "0/\(tabs.count)"
@@ -1123,8 +1177,8 @@ final class RootViewController: UIViewController {
     /// The library is different (or was looked at for the first time): the tabs not opened yet
     /// follow their notes — another name or place — and go when the note is gone.
     ///
-    /// Gone: not there in two readings of the library, one after the other (a note being moved
-    /// while the library is read can be missing in one), and never before the notes' place is known.
+    /// Gone: still not there two seconds later (a note being moved is missing for a moment), and
+    /// never before the whole library was looked over in this run.
     private func followLibrary() {
         // (A tab held by the finger: the tabs stay as they are until it is let go.)
         guard CloudStorage.shared.location != nil, !tabStrip.isDraggingTab else { return }
@@ -1139,17 +1193,18 @@ final class RootViewController: UIViewController {
             } else if library.isFresh, !library.entries.isEmpty, !restoringSession, !openingTabs.contains(key), waiting != key,
                       !isThere(tabs[i]) {
                 if let first = missingTabs[key] {
-                    if library.readNumber > first { gone.insert(key) }
+                    if CACurrentMediaTime() - first > 1.9 { gone.insert(key) } else { looksAgain = true }
                 } else {
-                    missingTabs[key] = library.readNumber
+                    missingTabs[key] = CACurrentMediaTime()
                     looksAgain = true
                 }
             }
         }
         if gone.isEmpty { refresh() } else { dropTabs(gone) }
         guard looksAgain else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            library.refreshList(quietly: true) { [weak self] _ in self?.followLibrary() }
+        // (Everything is read once more before a tab goes for good.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            library.refreshList { [weak self] _ in self?.followLibrary() }
         }
     }
 
@@ -1516,7 +1571,7 @@ extension RootViewController {
         observer = NotificationCenter.default.addObserver(forName: Self.noteOpenedInWindow, object: nil, queue: .main) { [weak self] n in
             guard let self, n.userInfo?["noteID"] as? UUID == note.id, n.userInfo?["window"] as? String != self.sessionID else { return }
             stop()
-            if let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index) }
+            if let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index, byHand: true) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { stop() }
     }
@@ -1600,6 +1655,8 @@ extension RootViewController {
         }
     }
 
+    /// CI, tests: a tab's close button tapped.
+    func ciTapClose(_ index: Int) { tabStrip.onClose?(index) }
     /// CI: a tab shown.
     func ciSelect(_ index: Int) { select(index) }
     var ciRestoring: Bool { restoringSession }

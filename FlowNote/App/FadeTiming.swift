@@ -49,6 +49,9 @@ extension RootViewController {
                 Self.fadesOnOpen = true
                 self?.showHome()
             }),
+            ("open", { [weak self] in self?.openNote(at: url) }),
+            // The only tab closed by its button.
+            ("closeLast", { [weak self] in self?.ciTapClose(0) }),
         ]
         var rows = results
         func step(_ i: Int) {
@@ -98,6 +101,9 @@ extension RootViewController {
         step(0)
     }
 
+    /// (`-FlowNoteFadeRecordClose YES` as well: the note's tab, the only one, closed instead of the
+    /// home button.)
+    ///
     /// CI (`-FlowNoteFadeRecord YES`): for the screen recording of a note → the home screen. The
     /// home screen at an empty folder (nothing comes after the fade), a blank note opened, then
     /// after 3 s the home button; the run ends 2 s later. fade-record.json says the frames (the
@@ -110,6 +116,7 @@ extension RootViewController {
             let url = library.entries.first { $0.title == "フェード録画ノート" }?.url
                 ?? (try? library.createBlank(title: "フェード録画ノート", pages: 2, in: ""))
             guard let self, let url else { return }
+            self.ciCloseAllTabs()
             self.ciOpenFolder(folder)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.openNote(at: url)
@@ -126,7 +133,7 @@ extension RootViewController {
                     if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted]) {
                         try? data.write(to: ciDocuments.appendingPathComponent("fade-record.json"))
                     }
-                    self.showHome()
+                    if UserDefaults.standard.bool(forKey: "FlowNoteFadeRecordClose") { self.ciTapClose(0) } else { self.showHome() }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.finishCIRun() }
                 }
             }

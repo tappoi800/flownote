@@ -102,6 +102,10 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         observers.append(center.addObserver(forName: HomeFavorites.changed, object: nil, queue: .main) { [weak self] _ in
             self?.showLibrary()
         })
+        observers.append(center.addObserver(forName: .flowNoteCoversChanged, object: nil, queue: .main) { [weak self] note in
+            guard let self, self.shownOnce, let keys = note.userInfo?["notes"] as? Set<String> else { return }
+            self.coversChanged(keys)
+        })
         observers.append(center.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
             self?.themeChanged()
         })
@@ -189,6 +193,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             guard anew || !shown.isEmpty else { return }
             (items, keys) = (shown, newKeys)
             changesForTesting.whole += 1
+            if !shown.isEmpty { LaunchLog.mark("最初の画面（ホームの一覧）") }
             return collectionView.reloadData()
         }
         var changed: [Int]
@@ -216,6 +221,21 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         guard !changed.isEmpty else { return }
         changesForTesting.single += changed.count
         collectionView.reconfigureItems(at: changed.map { IndexPath(item: $0, section: 0) })
+    }
+
+    /// Covers came: only those notes' rows.
+    private func coversChanged(_ keys: Set<String>) {
+        guard onScreen else { return }  // (seen as different when it is shown again)
+        var rows: [IndexPath] = []
+        for (i, item) in items.enumerated() {
+            guard case .note(var entry) = item, keys.contains(entry.key), let now = NoteLibrary.shared.listing.entry(at: entry.key) else { continue }
+            entry.cover = now.cover
+            items[i] = .note(entry)
+            rows.append(IndexPath(item: i, section: 0))
+        }
+        guard !rows.isEmpty else { return }
+        changesForTesting.single += rows.count
+        collectionView.reconfigureItems(at: rows)
     }
 
     /// What the list shows (tests, CI).

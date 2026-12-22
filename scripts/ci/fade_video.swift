@@ -146,6 +146,18 @@ for n in max(start - 3, 1)..<frames.count {
                  "barsOff": off, "barsWorst": worst.rounded(), "changed": changed.count, "changedBox": changed.box])
     if (f.t - t0) > 0.6 { break }
 }
+// The frames at the fade's own times (FADE_FRAMES: a folder), for putting two videos side by side.
+if let folder = ProcessInfo.processInfo.environment["FADE_FRAMES"] {
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    for ms in [0, 17, 33, 50, 67, 100, 133, 167, 200, 233, 267, 300, 333, 500] {
+        // The frame on the screen then: the last one not after it.
+        var n = start
+        while n + 1 < frames.count, (frames[n + 1].t - t0) * 1000 <= Double(ms) + 4 { n += 1 }
+        var data = Data("P5\n\(w) \(h)\n255\n".utf8)
+        data.append(contentsOf: frames[n].y)
+        try? data.write(to: URL(fileURLWithPath: String(format: "%@/%03d.pgm", folder, ms)))
+    }
+}
 let result: [String: Any] = ["video": [w, h], "frames": frames.count, "firstChange": ["pixels": first.count, "box": first.box] as [String: Any],
                              "barPixels": barPixels.count, "pagePixels": pagePixels.count, "rows": rows]
 let data = try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted])

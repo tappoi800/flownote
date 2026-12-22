@@ -150,6 +150,15 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
         observers.append(center.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.libraryRead()
         })
+        observers.append(center.addObserver(forName: .flowNoteCoversChanged, object: nil, queue: .main) { [weak self] note in
+            guard let self, let keys = note.userInfo?["notes"] as? Set<String> else { return }
+            for (i, found) in self.results.enumerated() {
+                guard case .note(var entry) = found.item, keys.contains(entry.key) else { continue }
+                entry.cover = NoteLibrary.shared.listing.entry(at: entry.key)?.cover
+                self.results[i].item = .note(entry)
+                self.collectionView.reconfigureItems(at: [IndexPath(item: i, section: 0)])
+            }
+        })
         observers.append(center.addObserver(forName: LibraryText.updated, object: nil, queue: .main) { [weak self] _ in
             self?.textUpdated()
         })
@@ -157,6 +166,7 @@ final class HomeSearchViewController: UIViewController, UICollectionViewDataSour
             self?.collectionView.reloadData()
         })
         // The text of the notes, in the background (only what changed since it was last read).
+        LibraryText.shared.isWaitedFor = true
         LibraryText.shared.update(NoteLibrary.shared.entries)
     }
 

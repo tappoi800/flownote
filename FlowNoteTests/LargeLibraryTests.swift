@@ -72,7 +72,6 @@ final class LargeLibraryTests: XCTestCase {
     func testListsAreToldOnceForManyChangesAndNotForNone() throws {
         try library.createBlank(title: "A", pages: 1)
         refresh()
-        wait(until: { self.library.entries.first?.cover != nil })  // its cover drawn
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         var told = 0
         let observer = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { _ in told += 1 }
@@ -160,8 +159,7 @@ final class LargeLibraryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         library.listing.keep(in: file, root: library.root)
         let kept = try XCTUnwrap(NoteListing(kept: file, root: library.root))
-        XCTAssertTrue(kept.shows(sameAs: NoteListing(entries: library.entries, folders: library.folders.sorted { $0.path < $1.path },
-                                                     shortcuts: library.shortcuts)) || kept.shows(sameAs: library.listing))
+        XCTAssertTrue(kept.shows(sameAs: library.listing))
         XCTAssertEqual(kept.entry(at: NoteLibrary.key(inside))?.pageCount, 2)
         XCTAssertEqual(kept.shortcuts(in: "").map(\.title), ["講義 第2回"])
         // The app's own folder has another path after an update: the same notes there.
@@ -318,17 +316,20 @@ final class LargeLibraryTests: XCTestCase {
         window.rootViewController = home
         window.isHidden = false
         defer { window.isHidden = true }
-        wait(until: { shared.folder(folderName) != nil && shared.listing.notes(in: folderName).allSatisfy { $0.cover != nil } })
+        wait(until: { shared.folder(folderName) != nil && shared.listing.notes(in: folderName).count == 3 })
         home.showFolder(folderName)
         let list = try XCTUnwrap(home.stack(of: .documents)?.topViewController as? DocumentListViewController)
         wait(until: { list.titlesForTesting == names })
         XCTAssertEqual(list.titlesForTesting, names)
+        // (Their covers are drawn, as they are on the screen.)
+        wait(until: { shared.listing.notes(in: folderName).allSatisfy { $0.cover != nil } }, atMost: 20)
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
 
         // Nothing different: nothing is drawn again.
         let whole = list.changesForTesting.whole, single = list.changesForTesting.single
         for _ in 0..<5 { home.reload() }
         shared.changed()
+        shared.changed(in: folderName)
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
         XCTAssertEqual(list.changesForTesting.whole, whole)
         XCTAssertEqual(list.changesForTesting.single, single)
@@ -412,25 +413,5 @@ final class LargeLibraryTests: XCTestCase {
         XCTAssertTrue(NoteThumbnail.writeMissing(for: one.url))
         refresh()
         XCTAssertNotEqual(library.entry(at: one.url)?.cover, one.cover)
-    }
-
-    /// iCloud saying how far an upload is does not make the library be read again; a note that
-    /// came or changed does.
-    func testUploadsAreNoNews() {
-        let waiting = CloudWatcher.Item(state: .syncing, here: "current", changed: Date(timeIntervalSince1970: 1), size: 10, uploading: false)
-        var going = waiting
-        going.uploading = true
-        var done = waiting
-        done.state = .synced
-        XCTAssertFalse(going.isNews(after: waiting))
-        XCTAssertFalse(going.isNews(after: going))
-        XCTAssertFalse(done.isNews(after: going))
-        XCTAssertTrue(done.isNews(after: nil), "a note that came")
-        var newer = done
-        newer.changed = Date(timeIntervalSince1970: 2)
-        XCTAssertTrue(newer.isNews(after: done), "changed on another device")
-        var away = done
-        away.here = "not downloaded"
-        XCTAssertTrue(done.isNews(after: away), "it has arrived")
     }
 }

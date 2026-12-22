@@ -10,7 +10,7 @@ import unicodedata
 
 bad = False
 args = sys.argv[1:]
-cut = args.index("--steps")
+cut = args.index("--steps") if "--steps" in args else len(args)
 starts, steps = args[1:cut], args[cut + 1:]
 
 
@@ -39,6 +39,23 @@ def start_rows(path):
                 print(f"::error::START {name}: the tabs are not as they were left: {left} -> {now}")
 
 
+def first_rows(path):
+    """The 20 seconds after the app opened (large-first20.json), by case."""
+    groups = {}
+    for r in json.load(open(path)):
+        groups.setdefault(r["name"], []).append(r)
+    for name, rs in groups.items():
+        print(f"FIRST20 {name}: over 8.3 ms: main {[r['over8cpu'] for r in rs]} wall {[r['over8wall'] for r in rs]} of {rs[0]['frames']} frames, "
+              f"longest main {[round(r['cpu'][2]) for r in rs]} wall {[round(r['wall'][2]) for r in rs]} ms, dropped {[r['dropped'] for r in rs]}, "
+              f"memory {[round(r['memoryMB']) for r in rs]} MB, notes {rs[0]['library']}, without a cover {[r['coversMissing'] for r in rs]}, pages read {[r['pagesRead'] for r in rs]}")
+        for r in rs:
+            for work, v in sorted(r["work"].items(), key=lambda kv: -kv[1][1]):
+                print(f"FIRST20 WORK {name} | {work}: {v[0]:.0f} times, {v[1]:.0f} ms in all (longest {v[2]:.0f}), on the main thread {v[3]:.0f} ms (longest {v[4]:.1f})")
+
+
+if args[0] == "--first20":
+    first_rows(args[1])
+    sys.exit(0)
 for path in starts:
     if os.path.exists(path):
         start_rows(path)

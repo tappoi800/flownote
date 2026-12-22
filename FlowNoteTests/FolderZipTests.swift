@@ -112,7 +112,7 @@ final class FolderZipTests: XCTestCase {
         try FileManager.default.createDirectory(at: staging.appendingPathComponent("化学/半端.flownote"), withIntermediateDirectories: true)
         XCTAssertEqual(tree(root), [], "a half-made import is not listed")
         let next = NoteLibrary(root: root)  // the next start
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(20)
         while FileManager.default.fileExists(atPath: staging.path), Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }

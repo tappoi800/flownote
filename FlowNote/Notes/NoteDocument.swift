@@ -398,11 +398,13 @@ final class NoteDocument: NSObject {
         loading[page.id] = [done]
         let base = url, policy = self.policy
         FrameLog.shared.mark("線の読み込み開始 p\(index + 1)（裏）")
+        let log = LaunchLog.begin("線の読み込み（1ページ）")
         Self.inkLoadQueue.async { [weak self] in
             // Shared folder: a coordinated read, which waits here until a page file that is only
             // in the cloud has arrived. If it still cannot be read, the page is "not here yet"
             // (not cached, tried again later), never an empty page that a save would write over.
             let read = Result { try NoteFileStore.readInk(at: base, file: file, policy: policy) }
+            LaunchLog.end(log)
             DispatchQueue.main.async {
                 guard let self else { return }
                 let waiting = self.loading.removeValue(forKey: page.id) ?? []
@@ -1580,12 +1582,13 @@ enum NoteThumbnail {
     static let width: CGFloat = 240
 
     /// Draws the cover of a closed note that has none (imported, never opened) from its files and
-    /// writes it into the package. Any thread but the main one. False when nothing could be drawn.
+    /// writes it into the package. Any thread but the main one. False when nothing could be drawn,
+    /// or `mayGoOn` said no before it was done (nothing is written then).
     @discardableResult
-    static func writeMissing(for package: URL) -> Bool {
+    static func writeMissing(for package: URL, mayGoOn: () -> Bool = { true }) -> Bool {
         let file = package.appendingPathComponent(NoteFormat.thumbnailFile)
         guard !FileManager.default.fileExists(atPath: file.path),
-              let toc = try? NoteFileStore.readTOC(at: package), let first = toc.pages.first else { return false }
+              let toc = try? NoteFileStore.readTOC(at: package), let first = toc.pages.first, mayGoOn() else { return false }
         let background = first.background
         var attachment: UUID?
         var number = 0
@@ -1606,8 +1609,9 @@ enum NoteThumbnail {
         let pdf = pdfPage(attachment, number)
         let overlay = first.overlay.flatMap { pdfPage($0.attachment, $0.page) }
         let ink = first.ink.flatMap { try? NoteFileStore.readInk(at: package, file: $0) } ?? []
-        guard let data = render(page: first, paper: paper, pdf: pdf, fitPDF: background.kind == .template, overlay: overlay,
-                                ink: ink, unitWidth: toc.unitWidth, images: NoteImages(package: package)) else { return false }
+        guard mayGoOn(), let image = image(page: first, paper: paper, pdf: pdf, fitPDF: background.kind == .template, overlay: overlay,
+                                           ink: ink, unitWidth: toc.unitWidth, images: NoteImages(package: package), width: width, mayGoOn: mayGoOn),
+              mayGoOn(), let data = image.pngData(), mayGoOn() else { return false }
         return (try? data.write(to: file, options: .atomic)) != nil
     }
 
@@ -1618,7 +1622,8 @@ enum NoteThumbnail {
     }
 
     static func image(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
-                      ink: [PageStroke], unitWidth: Double, images: NoteImages? = nil, width: CGFloat) -> UIImage? {
+                      ink: [PageStroke], unitWidth: Double, images: NoteImages? = nil, width: CGFloat,
+                      mayGoOn: () -> Bool = { true }) -> UIImage? {
         guard page.width > 0, page.height > 0 else { return nil }
         let scale = width / CGFloat(page.width)
         let size = CGSize(width: width, height: (CGFloat(page.height) * scale).rounded())
@@ -1632,7 +1637,7 @@ enum NoteThumbnail {
             cg.scaleBy(x: scale, y: scale)
             let pageSize = CGSize(width: page.width, height: page.height)
             PageArt.draw(paper: paper, pdf: pdf, fitPDF: fitPDF, size: pageSize, overlay: overlay, in: cg)
-            InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, images: images, in: cg)
+            InkDrawing.draw(ink, unit: CGFloat(unitWidth) / 1000, images: images, in: cg, mayGoOn: mayGoOn)
             cg.restoreGState()
         }
     }
@@ -1647,12 +1652,14 @@ enum InkDrawing {
     /// colour never hides the page's text). See `PageStroke.m`.
     /// The page's text boxes and pictures (carried in the list, `PageStroke.e`) are drawn first,
     /// under the ink (`images`: the note's pictures).
-    static func draw(_ strokes: [PageStroke], unit: CGFloat, images: NoteImages? = nil, in cg: CGContext) {
+    /// `mayGoOn`: asked every few strokes; a no leaves the picture unfinished.
+    static func draw(_ strokes: [PageStroke], unit: CGFloat, images: NoteImages? = nil, in cg: CGContext, mayGoOn: () -> Bool = { true }) {
         ElementArt.draw(strokes.compactMap(\.e), unit: unit, images: images, in: cg)
         cg.saveGState()
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
-        for stroke in strokes where stroke.p.count >= 2 {
+        for (number, stroke) in strokes.enumerated() where stroke.p.count >= 2 {
+            if number % 32 == 0, !mayGoOn() { break }
             cg.setBlendMode(stroke.paints ? .normal : .darken)
             let c = stroke.c.count == 3 ? stroke.c : [0, 0, 0]
             cg.setStrokeColor(CGColor(srgbRed: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1))

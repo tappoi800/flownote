@@ -1,7 +1,7 @@
 import QuartzCore
 import UIKit
 
-/// CI only: how long the main thread works in each display frame (not only whether frames came
+/// CI, and the launch's record (`LaunchLog`): how long the main thread works in each display frame (not only whether frames came
 /// late): the time from waking up to going back to sleep, added up between two ticks of the
 /// display link. `cpu` leaves out the time other threads had the processor.
 final class MainThreadMeter: NSObject {
@@ -10,11 +10,15 @@ final class MainThreadMeter: NSObject {
         var wall: Double
         var cpu: Double
         var gap: Double
+        /// When it ended (`CACurrentMediaTime`).
+        var at: CFTimeInterval = 0
     }
 
     private(set) var frames: [Frame] = []
     /// Called on each frame (what else to look at while measuring).
     var onFrame: (() -> Void)?
+    /// The main thread woke up or a new frame began (when), or it goes to sleep (nil).
+    var onAwake: ((CFTimeInterval?) -> Void)?
     private var link: CADisplayLink?
     private var observers: [CFRunLoopObserver] = []
     private var awakeSince: (wall: CFTimeInterval, cpu: UInt64)?
@@ -35,10 +39,15 @@ final class MainThreadMeter: NSObject {
             observers.append(observer)
         }
         // Before anything else when it wakes; after everything (the screen's commit too) before it sleeps.
-        observe(.afterWaiting, order: CFIndex.min) { [weak self] in self?.awakeSince = Self.now() }
+        observe(.afterWaiting, order: CFIndex.min) { [weak self] in
+            let now = Self.now()
+            self?.awakeSince = now
+            self?.onAwake?(now.wall)
+        }
         observe(.beforeWaiting, order: CFIndex.max) { [weak self] in
             self?.close()
             self?.awakeSince = nil
+            self?.onAwake?(nil)
         }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -58,9 +67,10 @@ final class MainThreadMeter: NSObject {
         close()
         if link.targetTimestamp > link.timestamp { frameTime = link.targetTimestamp - link.timestamp }
         if last > 0 {
-            frames.append(Frame(wall: wall * 1000, cpu: Double(cpu) / 1_000_000, gap: (link.timestamp - last) * 1000))
+            frames.append(Frame(wall: wall * 1000, cpu: Double(cpu) / 1_000_000, gap: (link.timestamp - last) * 1000, at: CACurrentMediaTime()))
         }
         last = link.timestamp
+        onAwake?(awakeSince?.wall)
         wall = 0
         cpu = 0
         onFrame?()

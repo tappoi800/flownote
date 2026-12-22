@@ -644,6 +644,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         syncToNote()
     }
 
+    /// The note's tab is being closed: what is typed, selected or just written goes into the note.
+    func finishForClosing() {
+        if textEditor != nil { endTextEditing() }
+        flushEdits()
+    }
+
     /// The page in the middle of the screen.
     var currentPageIndex: Int {
         let zoom = max(scrollView.zoomScale, 0.0001)

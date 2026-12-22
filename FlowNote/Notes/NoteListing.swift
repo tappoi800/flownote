@@ -4,11 +4,24 @@ import Foundation
 /// by place, by folder), so finding a note takes the same time with ten notes or ten thousand.
 /// Made in the background; never changes.
 final class NoteListing {
-    static let empty = NoteListing(entries: [], folders: [], shortcuts: [])
+    static let empty = NoteListing(entries: [], folders: [], links: [])
 
+    /// A shortcut's file: where it is and the note it names (there or not).
+    struct Link: Equatable {
+        var url: URL
+        var key: String
+        var folder: String
+        var note: UUID
+        static func == (a: Link, b: Link) -> Bool { a.key == b.key && a.note == b.note }
+    }
+
+    /// The newest first.
     let entries: [NoteLibrary.Entry]
+    /// By path.
     let folders: [NoteLibrary.Folder]
+    /// The shortcuts whose notes are there: each its note's entry placed in the shortcut's folder.
     let shortcuts: [NoteLibrary.Entry]
+    let links: [Link]
     private let byID: [UUID: Int]
     private let byKey: [String: Int]
     private let folderByPath: [String: Int]
@@ -19,28 +32,101 @@ final class NoteListing {
     /// slow; equal names share a place): sorting a list by name then only compares numbers.
     private let places: [String: Int]
 
-    init(entries: [NoteLibrary.Entry], folders: [NoteLibrary.Folder], shortcuts: [NoteLibrary.Entry], after last: NoteListing? = nil) {
+    init(entries: [NoteLibrary.Entry], folders: [NoteLibrary.Folder], links: [Link], after last: NoteListing? = nil,
+         places known: [String: Int]? = nil) {
         let names = Set(entries.map(\.title)).union(folders.map(\.name))
         let places: [String: Int]
-        if let last, last.places.count == names.count, names.allSatisfy({ last.places[$0] != nil }) {
-            places = last.places
+        if let known = known ?? last?.places, known.count < names.count * 2 + 200, names.allSatisfy({ known[$0] != nil }) {
+            places = known  // (names no longer there do no harm to the order)
         } else {
             places = Self.places(names)
         }
-        var entries = entries, folders = folders, shortcuts = shortcuts
+        var entries = entries, folders = folders
         for i in entries.indices { entries[i].namePlace = places[entries[i].title] ?? -1 }
-        for i in shortcuts.indices { shortcuts[i].namePlace = places[shortcuts[i].title] ?? -1 }
         for i in folders.indices { folders[i].namePlace = places[folders[i].name] ?? -1 }
+        func newest(_ a: NoteLibrary.Entry, _ b: NoteLibrary.Entry) -> Bool {
+            a.modified != b.modified ? a.modified > b.modified : (a.knownLinkKey ?? a.key) < (b.knownLinkKey ?? b.key)
+        }
+        entries.sort(by: newest)
+        folders.sort { $0.path < $1.path }
+        let byID = Dictionary(entries.indices.compactMap { i in entries[i].id.map { ($0, i) } }, uniquingKeysWith: { a, _ in a })
+        let shortcuts = links.compactMap { link -> NoteLibrary.Entry? in
+            guard let i = byID[link.note] else { return nil }
+            var entry = entries[i]
+            entry.folder = link.folder
+            entry.link = link.url
+            entry.knownLinkKey = link.key
+            return entry
+        }.sorted(by: newest)
         self.places = places
         self.entries = entries
         self.folders = folders
         self.shortcuts = shortcuts
-        byID = Dictionary(entries.indices.compactMap { i in entries[i].id.map { ($0, i) } }, uniquingKeysWith: { a, _ in a })
+        self.links = links.sorted { $0.key < $1.key }
+        self.byID = byID
         byKey = Dictionary(entries.indices.map { (entries[$0].key, $0) }, uniquingKeysWith: { a, _ in a })
         folderByPath = Dictionary(folders.indices.map { (folders[$0].path, $0) }, uniquingKeysWith: { a, _ in a })
         notesIn = Dictionary(grouping: entries.indices, by: { entries[$0].folder })
         foldersIn = Dictionary(grouping: folders.indices, by: { folders[$0].parent })
         shortcutsIn = Dictionary(grouping: shortcuts.indices, by: { shortcuts[$0].folder })
+    }
+
+    /// The same with other covers (`NoteLibrary.key`: the cover's date): nothing else is worked
+    /// out again.
+    private init(_ old: NoteListing, covers: [String: Int64]) {
+        var entries = old.entries, shortcuts = old.shortcuts
+        for (key, stamp) in covers { if let i = old.byKey[key] { entries[i].cover = stamp } }
+        for i in shortcuts.indices { if let stamp = covers[shortcuts[i].key] { shortcuts[i].cover = stamp } }
+        self.entries = entries
+        self.shortcuts = shortcuts
+        folders = old.folders
+        links = old.links
+        byID = old.byID
+        byKey = old.byKey
+        folderByPath = old.folderByPath
+        notesIn = old.notesIn
+        foldersIn = old.foldersIn
+        shortcutsIn = old.shortcutsIn
+        places = old.places
+    }
+
+    func with(covers: [String: Int64]) -> NoteListing { covers.isEmpty ? self : NoteListing(self, covers: covers) }
+
+    /// This listing with what a look found put in: the folders looked at as they are now, folders
+    /// that are gone with everything in them, single notes. The rest stays as it is.
+    func changed(by found: LibraryLooker.Found) -> NoteListing {
+        guard !found.isEmpty else { return self }
+        var gone = found.gone
+        for (path, now) in found.folders {
+            let there = Set(now.folders.map(\.path))
+            for folder in folders(in: path) where !there.contains(folder.path) { gone.insert(folder.path) }
+        }
+        gone.subtract(found.folders.keys)
+        func isGone(_ path: String) -> Bool {
+            guard !gone.isEmpty, !path.isEmpty else { return false }
+            if gone.contains(path) { return true }
+            var rest = path[...]
+            while let cut = rest.lastIndex(of: "/") {
+                rest = rest[..<cut]
+                if gone.contains(String(rest)) { return true }
+            }
+            return false
+        }
+        var entries = self.entries.filter { found.folders[$0.folder] == nil && !isGone($0.folder) && found.notes[$0.key] == nil }
+        var folders = self.folders.filter { found.folders[$0.parent] == nil && found.folders[$0.path] == nil && !isGone($0.path) }
+        var links = self.links.filter { found.folders[$0.folder] == nil && !isGone($0.folder) }
+        var inFolders = Set<String>()
+        for (path, now) in found.folders {
+            for entry in now.notes where found.notes[entry.key] == nil { entries.append(entry) }
+            links += now.links
+            // Each folder once: from its own look (its dates are the newest), else its parent's.
+            if let record = now.record, inFolders.insert(path).inserted { folders.append(record) }
+        }
+        for now in found.folders.values {
+            for folder in now.folders where inFolders.insert(folder.path).inserted { folders.append(folder) }
+        }
+        entries += found.notes.values.compactMap { $0 }
+        return NoteListing(entries: entries, folders: folders, links: links, after: self)
     }
 
     private static func places(_ names: Set<String>) -> [String: Int] {
@@ -67,7 +153,7 @@ final class NoteListing {
 
     /// Nothing a list shows is different.
     func shows(sameAs other: NoteListing) -> Bool {
-        entries == other.entries && folders == other.folders && shortcuts == other.shortcuts
+        self === other || entries == other.entries && folders == other.folders && links == other.links && shortcuts == other.shortcuts
     }
 }
 
@@ -98,6 +184,10 @@ extension NoteListing {
         var notes: [Note]
         var folders: [Folder]
         var shortcuts: [Shortcut]
+        /// The names in order and their places (`places`): not sorted again at the next start.
+        /// (Not in what builds before 108 kept.)
+        var names: [String]?
+        var namePlaces: [Int]?
     }
 
     /// Off the main thread.
@@ -106,10 +196,9 @@ extension NoteListing {
         func place(_ key: String) -> String? { key.hasPrefix(top) ? String(key.dropFirst(top.count)) : nil }
         let kept = Kept(form: Self.form, notes: entries.compactMap { entry in
             place(entry.key).map { Kept.Note(place: $0, id: entry.id, created: entry.created, modified: entry.modified, pages: entry.pageCount, cover: entry.cover) }
-        }, folders: folders.map { Kept.Folder(place: $0.path, created: $0.created, modified: $0.modified) }, shortcuts: shortcuts.compactMap { entry in
-            guard let id = entry.id, let link = entry.link, let place = place(NoteLibrary.key(link)) else { return nil }
-            return Kept.Shortcut(place: place, note: id)
-        })
+        }, folders: folders.map { Kept.Folder(place: $0.path, created: $0.created, modified: $0.modified) }, shortcuts: links.compactMap { link in
+            place(link.key).map { Kept.Shortcut(place: $0, note: link.note) }
+        }, names: Array(places.keys), namePlaces: Array(places.values))
         if let data = try? JSONEncoder().encode(kept) { try? data.write(to: file, options: .atomic) }
     }
 
@@ -138,15 +227,15 @@ extension NoteListing {
             return NoteLibrary.Folder(url: root.appendingPathComponent(folder.place, isDirectory: true), path: folder.place, name: name,
                                       parent: parent, created: folder.created, modified: folder.modified, knownKey: top + "/" + folder.place)
         }
-        let byID = Dictionary(entries.compactMap { entry in entry.id.map { ($0, entry) } }, uniquingKeysWith: { a, _ in a })
-        let shortcuts = kept.shortcuts.compactMap { shortcut -> NoteLibrary.Entry? in
-            guard var entry = byID[shortcut.note] else { return nil }
-            entry.folder = parts(shortcut.place).folder
-            entry.link = root.appendingPathComponent(shortcut.place, isDirectory: false)
-            entry.knownLinkKey = top + "/" + shortcut.place
-            return entry
+        let links = kept.shortcuts.map { shortcut in
+            Link(url: root.appendingPathComponent(shortcut.place, isDirectory: false), key: top + "/" + shortcut.place,
+                 folder: parts(shortcut.place).folder, note: shortcut.note)
         }
-        self.init(entries: entries, folders: folders, shortcuts: shortcuts)
+        var places: [String: Int]?
+        if let names = kept.names, let numbers = kept.namePlaces, names.count == numbers.count {
+            places = Dictionary(zip(names, numbers), uniquingKeysWith: { a, _ in a })
+        }
+        self.init(entries: entries, folders: folders, links: links, places: places)
     }
 }
 

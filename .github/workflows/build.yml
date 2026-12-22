@@ -72,6 +72,7 @@ jobs:
       #   textselect  a finger selecting text (PDF, text boxes), web links opened (shots/textselect)
       #   large       1570 notes with 40,820 pages of handwriting still to read: the main thread's time in
       #               every frame, memory, reading while in use (built optimised; not part of "all")
+      #   launch      the 20 seconds after the app opens with 1570 notes, with and without covers (optimised; not in "all")
       #   link        links to notes in text boxes: the button, the screen, the viewer, as a tab (shots/link)
       # A pull request asks with a line in its description, e.g. "CI: search fade" (none: build
       # and tests only). Pushes to main: build and tests only. Run by hand: the checks input.
@@ -158,7 +159,7 @@ jobs:
       - name: Build app and UI tests for the simulator
         env:
           # `large` measures the main thread's work: optimised as the app on TestFlight is.
-          OPTIMISED: ${{ contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && 'SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES GCC_OPTIMIZATION_LEVEL=s' || '' }}
+          OPTIMISED: ${{ (contains(format(' {0} ', steps.scope.outputs.checks), ' large ') || contains(format(' {0} ', steps.scope.outputs.checks), ' launch ')) && 'SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES GCC_OPTIMIZATION_LEVEL=s' || '' }}
         run: |
           # shellcheck disable=SC2086
           xcodebuild build-for-testing $OPTIMISED -project FlowNote.xcodeproj                      -scheme FlowNote                      -destination "platform=iOS Simulator,id=$UDID"                      -configuration Debug                      -derivedDataPath build/DerivedData
@@ -1160,8 +1161,21 @@ jobs:
           wait $REC 2>/dev/null || true
           cp "$DATA/Documents/fade-record.json" "shots/fade-record.json" || echo "::warning::no fade record info"
           if [ -f shots/fade-record.json ] && [ -f shots/fade-record.mov ]; then
-            swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
+            FADE_FRAMES=build/fade-home swift scripts/ci/fade_video.swift shots/fade-record.mov shots/fade-record.json shots/fade-video.json > /dev/null || echo "::warning::the fade video was not measured"
           fi
+          # The same note's tab, the only one, closed by its button: the same fade.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-close-record.mov &
+          REC=$!
+          sleep 2
+          run_app "fade-close-record" -FlowNoteFadeRecord YES -FlowNoteFadeRecordClose YES
+          kill -INT $REC 2>/dev/null || true
+          wait $REC 2>/dev/null || true
+          if [ -f shots/fade-close-record.mov ]; then
+            FADE_FRAMES=build/fade-close swift scripts/ci/fade_video.swift shots/fade-close-record.mov "$DATA/Documents/fade-record.json" shots/fade-close-video.json > /dev/null || echo "::warning::the closing fade was not measured"
+          fi
+          python3 -m venv build/venv-fade
+          build/venv-fade/bin/pip install --quiet pillow==11.0.0
+          build/venv-fade/bin/python scripts/ci/fade_compare.py build/fade-home build/fade-close shots/fade-home-close.png || echo "::error::closing the last tab does not look as the home button"
           # The home screen → a note (with text), recorded and measured the same way.
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force shots/fade-open-record.mov &
           REC=$!
@@ -1294,7 +1308,7 @@ jobs:
           f = "shots/fade-timing.json"
           if os.path.exists(f):
               rows = json.load(open(f))
-              for action in ["open", "openOff", "home"]:
+              for action in ["open", "openOff", "home", "closeLast"]:
                   xs = [r for r in rows if r["action"] == action]
                   if not xs: continue
                   print(f"FADE FRAMES {action}: notes {xs[0]['libraryNotes']}, frame {xs[0]['frameMs']:.1f}ms, faded {[r['faded'] for r in xs]}, "
@@ -1316,8 +1330,8 @@ jobs:
                           print(f"FADE OPEN round {r['round']}: ms/note/asked " + ", ".join(f"{a:.0f}/{s:.2f}/{opened(a):.2f}" for a, s in pairs))
                           off = [(a, round(s, 2)) for a, s in pairs if abs(s - opened(a)) > 0.05]
                           if off: print(f"::error::the open fade is off the values asked for: {off}")
-                  if action == "home":
-                      if not all(r["faded"] for r in xs): print("::error::the home fade did not run")
+                  if action in ("home", "closeLast"):
+                      if not all(r["faded"] for r in xs): print(f"::error::the {action} fade did not run")
                       T = [0, 17, 33, 50, 67, 100, 133, 167, 200, 233, 267, 300, 317]
                       O = [1, 1, 0.91, 0.85, 0.77, 0.63, 0.49, 0.36, 0.23, 0.13, 0.05, 0.01, 0]
                       def table(ms):
@@ -1327,7 +1341,7 @@ jobs:
                           return 0.0
                       for r in xs:
                           pairs = [(a, s) for a, s in zip(r.get("shownAt", []), r["shown"]) if a >= 0]
-                          print(f"FADE HOME round {r['round']}: ms/shown/Goodnotes " + ", ".join(f"{a:.0f}/{s:.2f}/{table(a):.2f}" for a, s in pairs))
+                          print(f"FADE {action} round {r['round']}: ms/shown/Goodnotes " + ", ".join(f"{a:.0f}/{s:.2f}/{table(a):.2f}" for a, s in pairs))
                           off = [(a, s) for a, s in pairs if abs(s - table(a)) > 0.05]
                           if off: print(f"::error::the home fade is off the Goodnotes values: {off}")
                       if any(r["shown"] and r["shown"][0] < 0.95 for r in xs): print("::error::the home fade's first frame is not the note as it was")
@@ -1399,10 +1413,10 @@ jobs:
           fi
 
       - name: "A library of 1570 notes: the tests of the library, the lists, the search and handwriting"
-        if: contains(format(' {0} ', steps.scope.outputs.checks), ' large ') && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
+        if: (contains(format(' {0} ', steps.scope.outputs.checks), ' large ') || contains(format(' {0} ', steps.scope.outputs.checks), ' launch ')) && contains(format(' {0} ', steps.scope.outputs.checks), ' quick ')
         run: |
           ONLY=""
-          for t in LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
+          for t in LaunchWorkTests TabSessionStoreTests ContentFadeTests PenHookTests StrokeHandoffTests LargeLibraryTests NoteLinkTests NoteLinkEditorTests HomeTests HomeSearchMoveTests FolderTests FolderZipTests BackgroundIOTests \
                    ShareImportTests CloudStorageTests NoteStorageTests NoteDataTests SearchTests SyncTests NewItemTests GoodnotesPastedTests; do
             ONLY="$ONLY -only-testing:FlowNoteTests/$t"
           done
@@ -1507,6 +1521,76 @@ jobs:
           mkdir -p shots
           cp "$DATA"/Documents/large-*.json shots/ || echo "::error::no measurements"
           python3 scripts/ci/large_summary.py --start shots/large-start-few.json shots/large-start-all.json --steps shots/large-few.json shots/large-run.json shots/large-grid.json
+
+      - name: "The 20 seconds after the app opens: 1570 notes, with every cover and with none (shots/large-first20.json)"
+        if: ${{ !cancelled() && contains(format(' {0} ', steps.scope.outputs.checks), ' launch ') }}
+        run: |
+          set -eu
+          APP=com.tappoi800.flownote
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+          xcrun simctl uninstall "$UDID" $APP || true
+          xcrun simctl install "$UDID" build/DerivedData/Build/Products/Debug-iphonesimulator/FlowNote.app
+          DATA=$(xcrun simctl get_app_container "$UDID" $APP data)
+          run_app() {
+            token="$1-$RANDOM"; limit="$2"; shift 2
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            rm -f "$DATA/Documents/ci-status.txt"
+            PID=$(xcrun simctl launch "$UDID" $APP "$@" -FlowNoteRunToken "$token" | sed 's/.*: //')
+            for i in $(seq 1 "$limit"); do
+              if [ -f "$DATA/Documents/ci-status.txt" ] && [ "$(cat "$DATA/Documents/ci-status.txt")" = "$token" ]; then return 0; fi
+              sleep 1
+            done
+            echo "::warning::'$*' did not finish in $limit s: $(cat "$DATA/Documents/ci-progress.txt" 2>/dev/null)"
+            ps ax -o pid,stat,etime,%cpu,command | grep "FlowNote" | grep -v grep | cut -c1-200 || true
+            if kill -0 "$PID" 2>/dev/null; then
+              sample "$PID" 2 -mayDie -file /tmp/large.txt 2>&1 | tail -3 || true
+              sed -n '/Call graph:/,/Total number in stack/p' /tmp/large.txt | cut -c1-180 | head -120 || true
+            else
+              echo "FlowNote ($PID) is not running: crashed, or ended by the simulator"
+              sleep 5
+            fi
+            ls -lt ~/Library/Logs/DiagnosticReports | head -6 || true
+            mkdir -p shots; cp ~/Library/Logs/DiagnosticReports/FlowNote* shots/ 2>/dev/null || true
+            xcrun simctl io "$UDID" screenshot "shots/stuck-$token.png" >/dev/null 2>&1 || true
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.tappoi800.flownote" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "kill")' 2>/dev/null | tail -25 | cut -c1-300 || true
+          }
+          run_app setup 600 -FlowNoteLargeTiming setup
+          # (Without covers: none before every start, and the library kept from the last run knows of none.)
+          first() {
+            if [ "$1" = none ]; then
+              xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+              find "$DATA/Documents" -name thumbnail.png -delete
+              python3 - "$DATA/Library/Caches/LibraryListing-iPad.json" <<'PY'
+          import json, sys
+          try:
+              r = json.load(open(sys.argv[1]))
+              for n in r["notes"]: n.pop("cover", None)
+              json.dump(r, open(sys.argv[1], "w"), ensure_ascii=False)
+          except FileNotFoundError:
+              print("no listing kept yet")
+          PY
+            fi
+            run_app first 60 -FlowNoteLargeTiming "first20-$1-$2"
+          }
+          for covers in all none; do
+            run_app tabs 120 -FlowNoteLargeTiming tabs-0
+            run_app settle 60 -FlowNoteLargeTiming settle
+            for k in 1 2; do first $covers home; done
+            for k in 1 2; do first $covers home-scroll; done
+            run_app tabs 120 -FlowNoteLargeTiming tabs-1
+            for k in 1 2; do first $covers note-scroll; done
+          done
+          mkdir -p shots
+          cp "$DATA/Documents/large-first20.json" shots/ || echo "::error::no measurements"
+          python3 scripts/ci/large_summary.py --first20 shots/large-first20.json
+          # With 「フレームを記録」 on: the record of the start is written, with no names in it.
+          run_app logged 60 -FlowNoteLargeTiming "first20-logged-home-scroll" -FlowNoteFrameLog YES
+          sleep 4
+          LOG="$DATA/Library/Application Support/FlowNote-frame-log.txt"
+          cp "$LOG" shots/launch-log.txt || echo "::error::no record of the start"
+          sed -n '/起動の記録/,/^$/p' shots/launch-log.txt | cut -c1-260 | sed 's/^/LAUNCH LOG /' | head -90
+          grep -c "起動の記録" shots/launch-log.txt || echo "::error::no record of the start"
+          if grep -qE "講義|演習|レポート|過去問|小テスト|電気電子|第[0-9]+回" shots/launch-log.txt; then echo "::error::the record has notes' names"; exit 1; fi
 
       - name: Upload screenshots
         if: ${{ always() }}

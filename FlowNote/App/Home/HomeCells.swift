@@ -15,6 +15,8 @@ final class HomePreview: UIView {
     var onImage: (() -> Void)?
     private var request: CoverStore.Request?
     private var shownNote: String?
+    /// The note whose cover is asked to be drawn.
+    private var wanted: String?
 
     /// This note's cover: at once if it is in memory, else once it is read (a plain page
     /// meanwhile, or this note's cover as it was). nil: none.
@@ -23,6 +25,11 @@ final class HomePreview: UIView {
         guard let entry, entry.cover != nil else {
             shownNote = nil
             image = nil
+            // None yet: drawn soon, as it is on the screen.
+            if let entry {
+                CoverDrawing.shared.want(entry)
+                wanted = entry.key
+            }
             return
         }
         if let kept = CoverStore.shared.kept(entry) {
@@ -43,6 +50,8 @@ final class HomePreview: UIView {
     func stop() {
         request?.cancel()
         request = nil
+        if let wanted { CoverDrawing.shared.letGo(wanted) }
+        wanted = nil
     }
 
     override init(frame: CGRect) {

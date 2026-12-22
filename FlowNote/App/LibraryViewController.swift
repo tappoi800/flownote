@@ -205,15 +205,15 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         stacks.values.flatMap { $0.viewControllers.compactMap { $0 as? DocumentListViewController } }
     }
 
-    /// Shows the list as last read at once, and reads it again in the background (what is
-    /// different then is shown when it comes: `flowNoteLibraryChanged`).
+    /// Shows the list as it is known at once (what is looked at again and found different is shown
+    /// when it comes: `flowNoteLibraryChanged`).
     func reload() {
         guard !holdsReload else {
             reloadHeld = true
             return
         }
         showLists()
-        NoteLibrary.shared.refreshList()
+        NoteLibrary.shared.lookWhenShown()
     }
 
     /// The lists on screen as the library was last read (the others when they are shown).
