@@ -96,7 +96,7 @@ final class ExportFormatBlock: UIControl {
 
 /// The export screen, in the middle of the window (as the page list): × and ✓ at the top, the
 /// three formats, the file name (the note's name at first; only the file's name changes), the
-/// chosen format's options. ✓ makes the file ("作成中" meanwhile), then the share sheet opens.
+/// chosen format's options. ✓ makes the file (`ExportProgressView` meanwhile), then the share sheet opens.
 /// Every export goes through it: the tool bar's menu, a page's menu, selection mode and the
 /// home screen's selection (whole notes, each read in only while it is made).
 final class ExportViewController: UIViewController, SizedPanel, UITextFieldDelegate {
@@ -129,8 +129,16 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     private let optionsHeading = UILabel()
     private let optionsCard = UIView()
     private var optionRows: [UIView] = []
-    private let working = UIView()
+    private let working = ExportProgressView()
     private(set) var isWorking = false
+    /// The export under way, or whose files were last shared.
+    private var job: ExportJob?
+    private var progressTimer: Timer?
+    /// When the progress came on screen (nil: not yet; a small export is over before).
+    private var workingShown: CFTimeInterval?
+    /// A quick export shows no progress; one that shows it shows it for a moment at least.
+    private static let workingDelay: TimeInterval = 0.4
+    private static let workingLeast: TimeInterval = 0.6
     /// CI and tests: the files made (instead of the share sheet) when set.
     var onMade: (([URL]) -> Void)?
 
@@ -246,7 +254,9 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
             view.addSubview(part)
         }
         blocks.forEach { view.addSubview($0) }
-        makeWorkingView()
+        working.isHidden = true
+        working.onStop = { [weak self] in self?.stop() }
+        view.addSubview(working)
         buildOptions()
         updateDone()
     }
@@ -272,7 +282,16 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         optionsCard.frame = CGRect(x: Self.side, y: optionsTop, width: w - 2 * Self.side,
                                    height: CGFloat(optionRows.count) * Self.rowHeight)
         layoutOptions()
-        working.center = CGPoint(x: w / 2, y: view.bounds.height / 2 + 10)
+        working.frame = view.bounds
+    }
+
+    /// Closed while a file is made: that stops too.
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard isBeingDismissed else { return }
+        if isWorking { return stop() }
+        // Made, but not shared after all.
+        if let job { DispatchQueue.global(qos: .utility).async { job.cleanUp() } }
     }
 
     // MARK: Formats and options
@@ -385,33 +404,40 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
 
     // MARK: Making the file
 
-    private func makeWorkingView() {
-        working.bounds = CGRect(x: 0, y: 0, width: 128, height: 104)
-        working.backgroundColor = UIColor(white: 0, alpha: 0.72)
-        working.layer.cornerRadius = 18
-        working.layer.cornerCurve = .continuous
-        working.isHidden = true
-        working.accessibilityIdentifier = "export.working"
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.color = .white
-        spinner.startAnimating()
-        spinner.center = CGPoint(x: 64, y: 42)
-        let label = UILabel(frame: CGRect(x: 0, y: 68, width: 128, height: 22))
-        label.text = "作成中"
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.textAlignment = .center
-        working.addSubview(spinner)
-        working.addSubview(label)
-        view.addSubview(working)
-    }
-
     private func setWorking(_ on: Bool) {
         isWorking = on
-        working.isHidden = !on
-        view.bringSubviewToFront(working)
+        progressTimer?.invalidate()
+        progressTimer = nil
+        workingShown = nil
+        working.isHidden = true
         for part in (blocks as [UIView]) + [nameField, optionsCard] { part.isUserInteractionEnabled = !on }
         updateDone()
+        guard on, let job else { return }
+        let began = CACurrentMediaTime()
+        // Looked at ten times a second; the export itself does not wait for the screen.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self, weak job] timer in
+            guard let self, let job, self.job === job else { return timer.invalidate() }
+            if self.workingShown == nil {
+                guard CACurrentMediaTime() - began >= Self.workingDelay else { return }
+                self.workingShown = CACurrentMediaTime()
+                self.working.show(job.state, animated: false)
+                self.view.bringSubviewToFront(self.working)
+                self.view.bringSubviewToFront(self.closeButton)
+                self.working.isHidden = false
+            }
+            self.working.show(job.state, animated: true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        progressTimer = timer
+    }
+
+    /// The red button, or the screen closed: stopped at once here (the work ends at its next page
+    /// or file and deletes what it made); everything chosen stays.
+    func stop() {
+        guard isWorking else { return }
+        job?.cancel()
+        job = nil
+        setWorking(false)
     }
 
     /// ✓: the file is made, then shared.
@@ -419,89 +445,65 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         guard canExport else { return }
         nameField.resignFirstResponder()
         request.name = nameField.text ?? request.name
+        // The files last shared are not needed any more.
+        if let last = job { DispatchQueue.global(qos: .utility).async { last.cleanUp() } }
+        let job = ExportJob()
+        self.job = job
         setWorking(true)
-        let request = self.request
-        let make: (@escaping (Result<[URL], Error>) -> Void) -> Void
+        let done: NoteExporter.Done = { [weak self] result in
+            guard let self, self.job === job else {
+                // Stopped or closed meanwhile.
+                return DispatchQueue.global(qos: .utility).async { job.cleanUp() }
+            }
+            self.finished(job, result)
+        }
         switch target {
-        case .note(let note): make = { done in NoteExporter.make(request, note: note, done: done) }
-        case .entry(let entry): make = { done in Self.make(request, entry: entry, done: done) }
-        case .zip(_, let layout): make = { done in Self.makeZip(request, layout: layout, done: done) }
-        }
-        make { [weak self] result in
-            guard let self else { return }
-            self.setWorking(false)
-            switch result {
-            case .success(let files):
-                if let onMade = self.onMade { return onMade(files) }
-                self.share(files)
-            case .failure(let error):
-                let alert = UIAlertController(title: "書き出せませんでした", message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                self.present(alert, animated: true)
-            }
+        case .note(let note): NoteExporter.make(request, note: note, job: job, done: done)
+        case .entry(let entry): NoteExporter.make(request, entry: entry, job: job, done: done)
+        case .zip(_, let layout): NoteExporter.makeZip(request, layout: layout, job: job, done: done)
         }
     }
 
-    /// One note of the home screen: read in, made, then let go.
-    private static func make(_ request: ExportRequest, entry: NoteLibrary.Entry, done: @escaping (Result<[URL], Error>) -> Void) {
-        NoteLibrary.shared.open(entry.url) { opened in
-            switch opened {
-            case .failure(let error): done(.failure(error))
-            case .success(let note):
-                NoteExporter.make(request, note: note) { result in
-                    NoteLibrary.shared.close(note)
-                    done(result)
+    private func finished(_ job: ExportJob, _ result: Result<[URL], Error>) {
+        // On screen: the full bar for a moment.
+        if let shown = workingShown {
+            progressTimer?.invalidate()
+            progressTimer = nil
+            working.show(job.state, animated: true)
+            let wait = max(Self.workingLeast - (CACurrentMediaTime() - shown), 0.25)
+            workingShown = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, self.job === job else {
+                    return DispatchQueue.global(qos: .utility).async { job.cleanUp() }
                 }
+                self.finished(job, result)
             }
+            return
         }
-    }
-
-    /// The zip: each note made in turn (named after itself, in its folder of the zip), then the
-    /// zip with the folders' list. A note that fails stops the export (its name in the message).
-    private static func makeZip(_ request: ExportRequest, layout: FolderArchive.Layout,
-                                done: @escaping (Result<[URL], Error>) -> Void) {
-        var files: [(path: String, url: URL)] = []
-        var used = Set<String>()
-        func finish() {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { () throws -> [URL] in
-                    let data = try FolderArchive.zip(files, folders: layout.folders)
-                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    let file = folder.appendingPathComponent("\(NoteExporter.fileName(request.name)).zip")
-                    try data.write(to: file)
-                    return [file]
-                }
-                DispatchQueue.main.async { done(result) }
-            }
+        setWorking(false)
+        switch result {
+        case .success(let files):
+            if let onMade { return onMade(files) }
+            share(files)
+        case .failure(let error):
+            self.job = nil
+            if error is ExportJob.Cancelled { return }
+            let alert = UIAlertController(title: "書き出せませんでした", message: error.localizedDescription, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
         }
-        func next(_ rest: ArraySlice<FolderArchive.Job>) {
-            guard let job = rest.first else { return finish() }
-            var one = request
-            one.name = job.entry.title
-            make(one, entry: job.entry) { result in
-                switch result {
-                case .failure(let error):
-                    done(.failure(NoteFileError.io("\(job.entry.title): \(error.localizedDescription)")))
-                case .success(let made):
-                    files += FolderArchive.paths(for: made, title: job.entry.title, directory: job.directory, used: &used)
-                    next(rest.dropFirst())
-                }
-            }
-        }
-        next(layout.jobs[...])
     }
 
     private func share(_ files: [URL]) {
         guard view.window != nil else { return }
         let activity = UIActivityViewController(activityItems: files, applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = doneButton
-        activity.popoverPresentationController?.sourceRect = doneButton.bounds
         activity.completionWithItemsHandler = { [weak self] _, completed, _, _ in
             // Shared or saved: the export is done.
-            if completed { self?.dismiss(animated: true) }
+            guard completed, let self else { return }
+            self.job = nil
+            self.dismiss(animated: true)
         }
-        present(activity, animated: true)
+        activity.present(inMiddleBy: self)
     }
 }
 

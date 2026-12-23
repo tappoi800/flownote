@@ -48,8 +48,8 @@ extension RootViewController {
             urls = [write("第1回 配布資料.pdf", pdf), write("板書1.png", picture(.systemOrange, CGSize(width: 400, height: 300))),
                     write("板書2.png", picture(.systemIndigo, CGSize(width: 300, height: 400)))]
         case "zip":
-            let inside = write("配布.pdf", pdf)
-            urls = [write("書類.zip", (try? FolderArchive.zip([(path: "講義/配布.pdf", url: inside)], folders: ["講義"])) ?? Data())]
+            urls = [write("書類.zip", Zip.write([(path: FolderArchive.listFile, data: FolderArchive.listData(["講義"])),
+                                               (path: "講義/配布.pdf", data: pdf)]))]
         default:
             urls = [write("第1回 配布資料.pdf", pdf)]
         }

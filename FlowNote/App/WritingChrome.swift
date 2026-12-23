@@ -171,9 +171,16 @@ enum ChromeStyle {
 
 /// The open tab's shape: top corners rounded, the bottom flaring out on both sides into the tool
 /// bar under it (as Goodnotes). The flares reach `tabFlare` beyond the tab's bounds.
-final class TabShapeView: UIView {
+class TabShapeView: UIView {
     private let shape = CAShapeLayer()
-    var fill: UIColor? { didSet { shape.fillColor = fill?.cgColor } }
+    var fill: UIColor? {
+        didSet {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shape.fillColor = fill?.cgColor
+            CATransaction.commit()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -211,10 +218,11 @@ final class TabShapeView: UIView {
 /// stops at the strip's edge and the others pass under it.
 final class TabStripView: UIView, UIScrollViewDelegate {
     var onHome: (() -> Void)?
-    var onSelect: ((Int) -> Void)?
-    var onClose: ((Int) -> Void)?
+    /// (The tabs are told by their ids: their places change while a tab is closing.)
+    var onSelect: ((UUID) -> Void)?
+    var onClose: ((UUID) -> Void)?
     /// The open tab's chevron (or the open tab) tapped: its menu, pointing at the chevron.
-    var onMenu: ((Int, UIView) -> Void)?
+    var onMenu: ((UUID, UIView) -> Void)?
     /// A tab dragged to another place (long press, then along the strip): from, to.
     var onMove: ((Int, Int) -> Void)?
     /// The open tab's chevron now.
@@ -236,14 +244,22 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     /// around the open tab when it is held at an edge (they pass under it).
     private let closedTabs = CutView()
     private let closedMask = CALayer()
-    private var tabs: [UIView] = []
+    private var tabs: [StripTab] = []
     private var openIndex: Int?
+    private var laidOutWidth: CGFloat = 0
     /// The tabs' width now: narrower when two do not fit (`narrowTabRatio`).
     private var tabWidth = ChromeStyle.tabWidth
     /// The tabs as last set (made again when a theme changes their colours).
-    private var shown: (titles: [String], selected: Int?) = ([], nil)
-    fileprivate var shownTabs: (titles: [String], selected: Int?) { shown }
-    fileprivate var tabViews: [UIView] { tabs }
+    private var shown: (titles: [String], ids: [UUID], selected: Int?) = ([], [], nil)
+    fileprivate var shownTabs: (titles: [String], ids: [UUID], selected: Int?) { shown }
+    fileprivate var tabViews: [StripTab] { tabs }
+    /// The tabs closing, the newest last, and the touches meanwhile (`TabClosing.swift`).
+    private var leaving: [LeavingTab] = []
+    private let touches = TabTouches()
+    /// The tab whose close mark was pressed (the light when it goes).
+    private var pressedClose: UUID?
+    /// A tab was closed: the strip stays scrolled as it is until something else changes.
+    private var keepsScroll = false
     fileprivate var openTabIndex: Int? { openIndex }
     fileprivate var tabWidthNow: CGFloat { tabWidth }
     fileprivate var scrollView: UIScrollView { scroll }
@@ -276,6 +292,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         closedMask.backgroundColor = UIColor.black.cgColor
         closedTabs.layer.mask = closedMask
         scroll.addSubview(closedTabs)
+        touches.onTap = { [weak self] tab, part in self?.tapped(tab, part) }
+        scroll.insertSubview(touches, at: 0)
         [startLine, homeButton, scroll].forEach(addSubview)
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
         press.minimumPressDuration = 0.35
@@ -301,6 +319,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // The window's size changed while a tab closes: at its last place at once.
+        if !leaving.isEmpty, laidOutWidth != bounds.width { settle() }
+        laidOutWidth = bounds.width
         let home = homeX, h = bounds.height
         let line = home + ChromeStyle.tabsStart - ChromeStyle.homeCentre
         let tabTop = h - ChromeStyle.tabHeight
@@ -317,7 +338,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         // (While a tab is dragged the tabs stay where the drag put them.)
         for (i, tab) in tabs.enumerated() where drag == nil {
             tab.transform = .identity
-            tab.frame = CGRect(x: f + CGFloat(i) * tabWidth, y: tabTop, width: tabWidth, height: ChromeStyle.tabHeight)
+            tab.natural = f + CGFloat(i) * tabWidth
+            tab.frame = CGRect(x: tab.natural, y: tabTop, width: tabWidth, height: ChromeStyle.tabHeight)
         }
         scroll.contentSize = CGSize(width: CGFloat(tabs.count) * tabWidth + 2 * f, height: h)
         let maxOffset = max(scroll.contentSize.width - scroll.bounds.width, 0)
@@ -352,6 +374,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             if x < natural - 0.5 { to = min(to, x) }          // held at the right
             lineShown = x > lo + 0.5
         }
+        // While tabs slide they are cut only at the strip's ends (the open tab lies over them).
+        if !leaving.isEmpty { (from, to) = (offset + f, offset + scroll.bounds.width) }
         startLine.isHidden = !lineShown
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -366,101 +390,227 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         pinOpenTab()
     }
 
-    /// The tabs (titles), the open one (nil: the library is shown).
-    func setTabs(_ titles: [String], selected: Int?) {
-        shown = (titles, selected)
+    /// The tabs (titles, and an id each), the open one (nil: the library is shown). One tab less
+    /// than before: it closes (`close`); anything else is there at once.
+    func setTabs(_ titles: [String], ids: [UUID], selected: Int?) {
+        let old = shown
+        shown = (titles, ids, selected)
+        if old.ids == ids, drag == nil, !leaving.isEmpty || (keepsScroll && old.selected == selected) {
+            // The same tabs, still moving (or just closed one): not made again.
+            restyle()
+            if old.selected != selected {
+                keepsScroll = false
+                setNeedsLayout()
+                layoutIfNeeded()
+                scrollToOpenTab()
+            }
+            return
+        }
+        if let gone = Self.closed(old.ids, ids), tabs.count == old.ids.count, drag == nil, window != nil, !isHidden,
+           !UIAccessibility.isReduceMotionEnabled {
+            return close(gone)
+        }
+        rebuild()
+    }
+
+    /// The index of the one tab that is gone (nil: something else changed, or none is left).
+    static func closed(_ old: [UUID], _ new: [UUID]) -> Int? {
+        guard !new.isEmpty, old.count == new.count + 1 else { return nil }
+        let i = zip(old, new).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? new.count
+        return Array(old[(i + 1)...]) == Array(new[i...]) ? i : nil
+    }
+
+    /// Before a tab is dragged; when the theme changes.
+    fileprivate func endClosing() {
+        settle()
+        keepsScroll = false
+    }
+    fileprivate func makeAgain() { rebuild() }
+
+    /// Every tab made again, each at its place.
+    private func rebuild() {
+        clearLeaving()
+        keepsScroll = false
         tabs.forEach { $0.removeFromSuperview() }
-        tabs = titles.enumerated().map { i, title in
-            let isOpen = i == selected
-            // A thin line before a closed tab (none next to the open one).
-            let separated = i > 0 && !isOpen && i - 1 != selected
-            return tab(title, index: i, open: isOpen, separated: separated)
+        tabs = shown.ids.map { id in
+            let tab = StripTab(key: id)
+            tab.onTap = { [weak self] tab, part in self?.tapped(tab, part) }
+            return tab
         }
-        for (i, tab) in tabs.enumerated() {
-            (i == selected ? scroll : closedTabs).addSubview(tab)
-        }
-        openIndex = selected
+        restyle()
         setNeedsLayout()
         layoutIfNeeded()
-        if let selected, tabs.indices.contains(selected) {
-            let r = CGRect(x: CGFloat(selected) * tabWidth, y: 0, width: tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
-            scroll.scrollRectToVisible(r, animated: false)
-            pinOpenTab()
+        scrollToOpenTab()
+    }
+
+    private func scrollToOpenTab() {
+        guard let selected = openIndex, tabs.indices.contains(selected) else { return }
+        let r = CGRect(x: CGFloat(selected) * tabWidth, y: 0, width: tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
+        scroll.scrollRectToVisible(r, animated: false)
+        pinOpenTab()
+    }
+
+    /// The tabs' titles and looks as `shown` says (their places stay).
+    private func restyle() {
+        let selected = shown.selected
+        openChevron = nil
+        for (i, tab) in tabs.enumerated() {
+            let isOpen = i == selected
+            // A thin line before a closed tab (none next to the open one).
+            tab.style(shown.titles[i], index: i, open: isOpen, separated: i > 0 && !isOpen && i - 1 != selected)
+            if isOpen { openChevron = tab.chevron }
+            let home: UIView = isOpen ? scroll : closedTabs
+            if tab.superview !== home {
+                home.addSubview(tab)
+                tab.moves.play(on: tab.layer)  // (a layer taken out loses them)
+            }
+        }
+        openIndex = selected
+    }
+
+    private func tapped(_ tab: StripTab, _ part: StripTab.Part) {
+        guard tabs.contains(where: { $0 === tab }) else { return }  // (closing)
+        switch part {
+        case .close:
+            pressedClose = tab.key
+            onClose?(tab.key)
+        case .menu: onMenu?(tab.key, tab.chevron)
+        case .select: if tab.isOpen { onMenu?(tab.key, tab.chevron) } else { onSelect?(tab.key) }
         }
     }
 
-    private func tab(_ title: String, index: Int, open: Bool, separated: Bool) -> UIView {
-        let view = TabShapeView()
-        view.fill = open ? ChromeStyle.toolBar : nil
-        view.accessibilityIdentifier = "tab-\(index)"
+    // MARK: Closing a tab
 
-        let select = UIButton(type: .custom)
-        select.accessibilityLabel = title
-        select.accessibilityIdentifier = "tab-\(index)"
-        // The open tab: its menu (as its chevron); another: shown.
-        let chevron = UIButton(type: .system)
-        select.addAction(UIAction { [weak self, weak chevron] _ in
-            guard let self else { return }
-            if open, let chevron { self.onMenu?(index, chevron) } else { self.onSelect?(index) }
-        }, for: .touchUpInside)
-        if open { openChevron = chevron }
-        chevron.setImage(ChromeStyle.tabChevron, for: .normal)
-        chevron.tintColor = .white
-        chevron.accessibilityLabel = "タブのメニュー"
-        chevron.accessibilityIdentifier = "tab-menu"
-        chevron.addAction(UIAction { [weak self, weak chevron] _ in
-            guard let self, let chevron else { return }
-            self.onMenu?(index, chevron)
-        }, for: .touchUpInside)
-        let label = UILabel()
-        label.text = title
-        label.font = ChromeStyle.tabFont
-        label.textColor = open ? .white : ChromeStyle.tabTitle
-        label.lineBreakMode = .byTruncatingTail
-        let close = UIButton(type: .system)
-        close.setImage(ChromeStyle.tabCloseImage, for: .normal)
-        close.tintColor = open ? ChromeStyle.openTabClose : ChromeStyle.tabClose
-        close.accessibilityLabel = "タブを閉じる"
-        close.addAction(UIAction { [weak self] _ in self?.onClose?(index) }, for: .touchUpInside)
-        let line = UIView()
-        line.backgroundColor = ChromeStyle.tabSeparator
-        line.isHidden = !separated
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let parts: [UIView] = open ? [select, label, chevron, close, line] : [select, label, close, line]
-        for v in parts {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(v)
+    /// The tab at `index` goes: the others slide from where they are seen to their new places, it
+    /// stays by its left neighbour, goes under its right one and fades. The views are at their
+    /// last places at once; what is seen is the moves laid over them (`TabMoves`).
+    private func close(_ index: Int) {
+        // Those gone from sight already.
+        for gone in leaving where gone.slide.isDone { gone.cut.removeFromSuperview() }
+        leaving.removeAll { $0.slide.isDone }
+        let slide = TabSlide()
+        let gone = tabs[index]
+        let held = openIndex == index && abs(gone.frame.minX - gone.natural) > 0.5
+        let offset = scroll.contentOffset.x
+        let before = tabs.map { ($0, $0.frame.minX - offset) }
+        let goneBefore = gone.frame.minX - offset
+        let left = index > 0 && !held ? tabs[index - 1] : nil
+        let right = index + 1 < tabs.count && !held ? tabs[index + 1] : nil
+        tabs.remove(at: index)
+        openIndex = nil
+
+        let cut = UIView()
+        cut.clipsToBounds = true
+        cut.isUserInteractionEnabled = false
+        cut.accessibilityElementsHidden = true
+        closedTabs.addSubview(cut)
+        gone.transform = .identity
+        cut.addSubview(gone)
+        leaving.append(LeavingTab(tab: gone, left: left, right: right, slide: slide, cut: cut))
+
+        // A strip still rolling stops where it is.
+        if scroll.isDecelerating { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+        restyle()
+        setNeedsLayout()
+        layoutIfNeeded()
+        pinOpenTab()
+        let now = scroll.contentOffset.x
+        for (tab, x) in before where tab !== gone {
+            tab.moves.add(slide, by: x - (tab.frame.minX - now))
+            tab.moves.play(on: tab.layer)
         }
-        NSLayoutConstraint.activate([
-            select.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            select.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            select.topAnchor.constraint(equalTo: view.topAnchor),
-            select.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: ChromeStyle.tabTitleInset),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            close.centerXAnchor.constraint(equalTo: view.trailingAnchor, constant: -ChromeStyle.tabCloseCentre),
-            close.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 32),
-            close.heightAnchor.constraint(equalToConstant: 32),
-            line.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: -0.5),
-            line.widthAnchor.constraint(equalToConstant: 0.5),
-            line.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            line.heightAnchor.constraint(equalToConstant: ChromeStyle.tabSeparatorHeight),
-        ])
-        if open {
-            // The chevron right after the title (the title cut short before it when long).
-            NSLayoutConstraint.activate([
-                chevron.leadingAnchor.constraint(equalTo: label.trailingAnchor),
-                chevron.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -2),
-                chevron.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 1),
-                chevron.widthAnchor.constraint(equalToConstant: ChromeStyle.tabChevronBox),
-                chevron.heightAnchor.constraint(equalToConstant: 28),
-            ])
-        } else {
-            label.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -6).isActive = true
+        // The newest first: one closed before may hang on it.
+        for item in leaving.reversed() {
+            let tab = item.tab
+            let was = tab === gone ? goneBefore : tab.natural - offset
+            let x = item.left.map { $0.natural + tabWidth } ?? (was + now)
+            tab.natural = x
+            tab.moves.add(slide, by: was - (x - now))
         }
-        return view
+        for item in leaving {
+            let tab = item.tab
+            // Its right edge is the right neighbour's left one, wherever that goes.
+            let reach: CGFloat = 4000
+            let edge = item.right.map { place($0) } ?? (tab.natural + reach)
+            let moves = item.right?.moves ?? TabMoves()
+            item.cut.frame = CGRect(x: edge - 2 * reach, y: 0, width: 2 * reach, height: bounds.height)
+            tab.frame = CGRect(x: tab.natural - item.cut.frame.minX, y: bounds.height - ChromeStyle.tabHeight,
+                               width: tabWidth, height: ChromeStyle.tabHeight)
+            moves.play(on: item.cut.layer)
+            tab.moves.relative(to: moves).play(on: tab.layer)
+        }
+        gone.layoutIfNeeded()
+        if pressedClose == gone.key { gone.addLight() }
+        pressedClose = nil
+        slide.fade(gone.layer)
+        keepsScroll = true
+        settleLater()
     }
+
+    /// Where a tab's view is, in the scrolling tabs.
+    private func place(_ tab: StripTab) -> CGFloat {
+        leaving.contains(where: { $0.tab === tab }) ? tab.natural : tab.frame.minX
+    }
+
+    private func settleLater() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + TabSlide.length + 0.1) { [weak self] in
+            guard let self, let last = self.leaving.last else { return }
+            if last.slide.isDone { self.settle() } else { self.settleLater() }
+        }
+    }
+
+    /// Nothing moves any more: the closed tabs gone, the others at their places.
+    private func settle() {
+        guard !leaving.isEmpty else { return }
+        clearLeaving()
+        pinOpenTab()
+    }
+
+    private func clearLeaving() {
+        leaving.forEach { $0.cut.removeFromSuperview() }
+        leaving = []
+        for tab in tabs {
+            tab.moves = TabMoves()
+            tab.moves.play(on: tab.layer)
+        }
+    }
+
+    /// While tabs move: what is seen at a point of the scrolling tabs (nothing on a closing one).
+    func seen(at p: CGPoint) -> (tab: StripTab, part: StripTab.Part)? {
+        let offset = scroll.contentOffset.x
+        guard p.x >= offset + ChromeStyle.tabFlare, p.x < offset + scroll.bounds.width else { return nil }
+        func hit(_ tab: StripTab) -> (tab: StripTab, part: StripTab.Part)? {
+            let x = p.x - place(tab) - tab.moves.shift
+            guard x >= 0, x < tabWidth else { return nil }
+            return (tab, tab.part(at: CGPoint(x: x, y: p.y - (bounds.height - ChromeStyle.tabHeight))))
+        }
+        if let i = openIndex, tabs.indices.contains(i), let found = hit(tabs[i]) { return found }
+        for item in leaving where hit(item.tab) != nil {
+            if let right = item.right, p.x >= place(right) + right.moves.shift { continue }  // under that one
+            return nil
+        }
+        for tab in tabs {
+            if let found = hit(tab) { return found }
+        }
+        return nil
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !leaving.isEmpty, drag == nil, isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point),
+              scroll.frame.contains(point) else { return super.hitTest(point, with: event) }
+        if event == nil || event?.type == .touches { touches.target = seen(at: convert(point, to: scroll)) }
+        return touches
+    }
+
+    /// Tests: a finger tapping a point of the visible strip while tabs move.
+    func tapForTesting(x: CGFloat) {
+        let p = CGPoint(x: scroll.contentOffset.x + x, y: bounds.height - ChromeStyle.tabHeight / 2)
+        if let found = seen(at: p) { tapped(found.tab, found.part) }
+    }
+
+    /// Tests: each tab's left edge as seen (in the visible strip), and how many are closing.
+    var placesForTesting: [CGFloat] { tabs.map { place($0) + $0.moves.shift - scroll.contentOffset.x } }
+    var leavingForTesting: Int { leaving.count }
 }
 
 // MARK: Moving a tab (long press, then drag along the strip)
@@ -489,6 +639,7 @@ extension TabStripView {
     /// Lifts the tab at `p` (in the scrolling tabs): the open one first where it lies over others.
     func beginDrag(at p: CGPoint) {
         guard drag == nil, tabViews.count > 1 else { return }
+        endClosing()
         let order = (openTabIndex.map { [$0] } ?? []) + tabViews.indices.filter { $0 != openTabIndex }
         guard let i = order.first(where: { tabViews[$0].frame.contains(p) }) else { return }
         let tab = tabViews[i]
@@ -612,7 +763,7 @@ extension TabStripView {
             if commit, target != drag.index {
                 self.onMove?(drag.index, target)
             } else {
-                self.setTabs(self.shownTabs.titles, selected: self.shownTabs.selected)
+                self.setTabs(self.shownTabs.titles, ids: self.shownTabs.ids, selected: self.shownTabs.selected)
             }
         }
     }
@@ -1223,7 +1374,6 @@ extension TabStripView {
         backgroundColor = ChromeStyle.band
         homeButton.tintColor = ChromeStyle.home
         startLine.backgroundColor = ChromeStyle.tabSeparator
-        let (titles, selected) = shown
-        setTabs(titles, selected: selected)
+        makeAgain()
     }
 }

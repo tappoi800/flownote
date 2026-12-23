@@ -112,14 +112,27 @@ enum FolderArchive {
         return (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     }
 
-    /// The zip of the files made for the notes (each at its path) and the folders' list.
-    static func zip(_ files: [(path: String, url: URL)], folders: [String]) throws -> Data {
-        var entries: [(path: String, data: Data)] = [(listFile, listData(folders))]
-        for file in files {
-            entries.append((file.path, try Data(contentsOf: file.url)))
+    /// The zip of the files made for the notes (each at its path) and the folders' list, written
+    /// into `target` a file at a time. `removing`: each file is deleted once it is in the zip.
+    /// `step` gets how much is in (0...1), and throws to stop.
+    static func zip(_ files: [(path: String, url: URL)], folders: [String], to target: URL, removing: Bool = false,
+                    limits: Zip.Limits = Zip.Limits(), step: @escaping (Double) throws -> Void = { _ in }) throws {
+        let total = files.reduce(0) { $0 + ((try? $1.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        var taken = 0
+        let zip = try ZipWriter(target, limits: limits) { count in
+            taken += count
+            try step(min(Double(taken) / Double(max(total, 1)), 1))
         }
-        return Zip.write(entries)
+        try zip.add(listData(folders), path: listFile)
+        for file in files {
+            try zip.add(contentsOf: file.url, path: file.path, compress: !packed.contains(file.url.pathExtension.lowercased()))
+            if removing { try? FileManager.default.removeItem(at: file.url) }
+        }
+        try zip.finish()
     }
+
+    /// Files that are compressed already: stored as they are.
+    private static let packed: Set<String> = [NoteFormat.archiveExtension, "zip", "jpg"]
 }
 
 // MARK: - Exporting from the home screen

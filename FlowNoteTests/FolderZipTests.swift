@@ -143,7 +143,12 @@ final class FolderZipTests: XCTestCase {
                                          directory: job.directory, used: &used)
         }
         XCTAssertEqual(Set(files.map(\.path)), ["メモ.flownotez", "理科/まとめ.flownotez", "理科/化学/講義.flownotez"])
-        let zip = try FolderArchive.zip(files, folders: layout.folders)
+        let zip = root.appendingPathExtension("zip"), big = root.appendingPathExtension("big.zip")
+        defer { [zip, big].forEach { try? FileManager.default.removeItem(at: $0) } }
+        // The Zip64 form (as over 4 GB and 65,534 files), then the plain one.
+        try FolderArchive.zip(files, folders: layout.folders, to: big, limits: Zip.Limits(size: 50, count: 2))
+        try FolderArchive.zip(files, folders: layout.folders, to: zip, removing: true)
+        XCTAssertFalse(files.contains { FileManager.default.fileExists(atPath: $0.url.path) }, "each deleted once it is in")
 
         // One folder alone: the zip has its name; inner folders keep their places.
         let inner = try XCTUnwrap(folders.first { $0.path == "理科/化学" })
@@ -152,11 +157,18 @@ final class FolderZipTests: XCTestCase {
         XCTAssertEqual(Set(single.folders), ["化学", "化学/空"])
         XCTAssertEqual(single.jobs.map(\.directory), ["化学"])
 
-        let other = FileManager.default.temporaryDirectory.appendingPathComponent("FolderZipTests-back-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: other) }
-        let back = NoteLibrary(root: other)
-        let outcome = try FolderZipImporter.run(zip, name: "書類", library: back, into: "")
-        XCTAssertEqual(outcome.imported, 3)
-        XCTAssertEqual(tree(other), ["理科/化学|講義", "理科|まとめ", "|メモ", "📁理科", "📁理科/化学", "📁理科/化学/空"].sorted())
+        for made in [zip, big] {
+            let other = FileManager.default.temporaryDirectory.appendingPathComponent("FolderZipTests-back-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: other) }
+            let back = NoteLibrary(root: other)
+            let outcome = try FolderZipImporter.run(.file(ZipFile(made)), name: "書類", library: back, into: "")
+            XCTAssertEqual(outcome.imported, 3)
+            XCTAssertEqual(tree(other), ["理科/化学|講義", "理科|まとめ", "|メモ", "📁理科", "📁理科/化学", "📁理科/化学/空"].sorted())
+            // Every note as it was.
+            for entry in NoteLibrary.scan(root: other, open: [:], thumbnails: false).entries {
+                let original = try XCTUnwrap(entries.first { $0.title == entry.title })
+                XCTAssertEqual(try NoteFileStore.readTOC(at: entry.url), try NoteFileStore.readTOC(at: original.url))
+            }
+        }
     }
 }
