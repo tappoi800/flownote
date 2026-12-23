@@ -238,6 +238,16 @@ final class HomeSelectionBar: UIView {
     }
 
     var onAction: ((Action, UIView) -> Void)?
+    /// The icons' and names' opacity (the bar itself is always solid).
+    var buttonsAlpha: CGFloat = 1 {
+        didSet {
+            guard buttonsAlpha != oldValue else { return }
+            for item in buttons {
+                item.icon.alpha = buttonsAlpha
+                item.label.alpha = buttonsAlpha
+            }
+        }
+    }
     private var buttons: [(action: Action, icon: UIImageView, label: UILabel, button: UIButton)] = []
     private let line = UIView()
 

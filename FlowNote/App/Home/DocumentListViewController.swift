@@ -4,7 +4,8 @@ import UIKit
 /// A page has the large title; a folder has its name small and bold at the top from the start,
 /// and the round back button. Then the row with the filter, ＋新規 and the view menu (it scrolls
 /// away with the list), then the folders and notes as a list or a grid. Selection mode (from
-/// the view menu) shows the four buttons under the navigation bar. Notes and folders are
+/// the view menu) draws a bar with four buttons out from under the title row; it pushes the
+/// list down (`SelectionLook`). Notes and folders are
 /// dragged onto a folder to move them into it.
 final class DocumentListViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
     UICollectionViewDataSourcePrefetching, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
@@ -38,6 +39,29 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
     private let emptyLabel = UILabel()
     private(set) var selecting = false
     private var checked: Set<String> = []
+    /// Those chosen when selection mode was left: their circles fade out as they are.
+    private var leavingChecks: Set<String> = []
+    /// Selection mode as seen now, and on its way in or out.
+    private var look = SelectionLook()
+    private var move: SelectionMove?
+    private var ticker: FrameTicker?
+    /// Cuts the bar where the title row ends (it comes out from under it).
+    private let barClip = UIView()
+    /// The large title while it goes or comes (the navigation bar has its small one then).
+    private let titleClip = UIView()
+    private let bigTitle = UILabel()
+    /// The large title goes: the room it leaves is taken over (`takeTopChange`).
+    private var collapsing = false
+    private var openedAtTop = false
+    /// The safe area's top that `look` was worked out with, and the list's place with it.
+    private var knownTop: CGFloat = 0
+    private var heldY: CGFloat = 0
+    /// The large title is back: the list stays at its very top until that is laid out.
+    private var settlesAtTop = false
+    /// The large title in the navigation bar, as last seen: its left edge, how far its top is
+    /// over the bar's bottom, its font; and the room it takes.
+    private static var titlePlace = (x: CGFloat(20), up: CGFloat(48), font: UIFont.systemFont(ofSize: 34, weight: .bold))
+    private static var titleRoom: CGFloat = 52
     private var observers: [NSObjectProtocol] = []
 
     init(page: HomePage, library: LibraryViewController, folder: String? = nil) {
@@ -84,9 +108,16 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.register(UICollectionReusableView.self, forSupplementaryViewOfKind: Self.headerKind, withReuseIdentifier: Self.headerKind)
         collectionView.accessibilityIdentifier = isFolder ? "home.folder" : "home.\(page.rawValue)"
         view.addSubview(collectionView)
-        selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action, source in self?.run(action, from: source) }
-        view.addSubview(selectionBar)
+        for clip in [titleClip, barClip] {
+            clip.clipsToBounds = true
+            clip.isHidden = true
+            view.addSubview(clip)
+        }
+        titleClip.isUserInteractionEnabled = false
+        titleClip.accessibilityElementsHidden = true
+        titleClip.addSubview(bigTitle)
+        barClip.addSubview(selectionBar)
         emptyLabel.text = "よく使う項目はありません\n書類の ☆ を押すとここに出ます"
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
@@ -124,7 +155,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         guard ciSelectPending, page == .documents, !isFolder, canChange,
               let first = items.first(where: { !$0.isFolder }) ?? items.first else { return }
         ciSelectPending = false
-        setSelecting(true)
+        setSelecting(true, animated: false)
         checked.insert(first.key)
         collectionView.reloadData()
         selectionChanged()
@@ -132,10 +163,9 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        selectionBar.frame = CGRect(x: 0, y: view.safeAreaInsets.top, width: view.bounds.width, height: HomeSelectionBar.height)
-        let top = selecting ? HomeSelectionBar.height : 0
-        if collectionView.contentInset.top != top { collectionView.contentInset.top = top }
-        collectionView.verticalScrollIndicatorInsets.top = top
+        takeTopChange()
+        if settlesAtTop { toTop() }
+        placeSelection()
     }
 
     private func themeChanged() {
@@ -259,6 +289,22 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         // (Nothing that can wait runs while the list moves.)
         if onScreen, scrollView.contentOffset != lastOffset { UserActivity.shared.moved() }
         lastOffset = scrollView.contentOffset
+        if view.safeAreaInsets.top == knownTop { heldY = scrollView.contentOffset.y }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        settlesAtTop = false
+    }
+
+    /// A cell made ahead, before selection mode came in or went.
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard items.indices.contains(indexPath.item), let cell = cell as? HomeSelectingCell else { return }
+        cell.show(checked: isChecked(items[indexPath.item]))
+        cell.show(selection: look.chosen, selecting: selecting)
+    }
+
+    private func isChecked(_ item: HomeItem) -> Bool {
+        (selecting ? checked : leavingChecks).contains(item.key)
     }
     private var lastOffset = CGPoint.zero
 
@@ -276,8 +322,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         } else {
             date = HomeDate.text(item.modified, withTime: !gridNarrow)
         }
-        return HomeCellModel(item: item, starred: starred(item), selecting: selecting, checked: checked.contains(item.key),
-                             dateText: date, canStar: item.isFolder || item.entry?.id != nil)
+        return HomeCellModel(item: item, starred: starred(item), selecting: selecting, checked: isChecked(item),
+                             dateText: date, canStar: item.isFolder || item.entry?.id != nil, selection: look.chosen)
     }
 
     // MARK: Layout
@@ -548,7 +594,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             showDoneButton(true)
             return
         }
-        showDoneButton(false)
+        // (While it fades out, it goes at the end: `endMove`.)
+        if look.chosen == 0 { showDoneButton(false) }
         navigationItem.leftBarButtonItems = nil
         let settings = UIBarButtonItem(image: HomeIcon.image("home-settings"), primaryAction: UIAction { [weak self] _ in
             self?.navigationController?.pushViewController(SettingsViewController(style: .insetGrouped), animated: true)
@@ -597,6 +644,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        letGoOfTop()
         ciMenuIfAsked()
     }
 
@@ -633,26 +681,246 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if selecting { setSelecting(false) }
+        if selecting { setSelecting(false, animated: false) }
+        // Already on its way out: at once.
+        if let move {
+            show(move.to)
+            endMove(laysOut: false)
+        }
     }
 
-    func setSelecting(_ on: Bool) {
+    /// Into or out of selection mode. The list's own scroll position is moved at every frame (so
+    /// it can be tapped and scrolled where it is seen, and rows come in at its ends as in any
+    /// scrolling), and the bar, the title and the cells with it, all from one `SelectionLook`.
+    func setSelecting(_ on: Bool, animated: Bool = true) {
         guard on != selecting else { return }
+        let animated = animated && onScreen && view.window != nil
+        let fadesOnly = animated && UIAccessibility.isReduceMotionEnabled
+        if fadesOnly, let stack = navigationController { Self.crossFade(stack.view.layer) }
+        if animated, !fadesOnly { fadeBarButtons() }
+        settlesAtTop = false
         selecting = on
-        checked.removeAll()
-        navigationItem.largeTitleDisplayMode = on || isFolder ? .never : .always
-        selectionBar.isHidden = !on
-        updateBarItems()
-        selectionChanged()
-        view.setNeedsLayout()
-        navigationController?.navigationBar.setNeedsLayout()
-        collectionView.reloadData()
+        let turnedRound = move != nil
+        var target = SelectionLook(chosen: on ? 1 : 0)
+        if on {
+            checked.removeAll()
+            leavingChecks = []
+            for case let cell as HomeSelectingCell in collectionView.visibleCells { cell.show(checked: false) }
+            navigationItem.titleView = nil
+            updateBarItems()
+            selectionChanged()
+            if !turnedRound { startOpening() }
+        } else {
+            leavingChecks = checked
+            checked.removeAll()
+            let atTop = abs(collectionView.contentOffset.y + view.safeAreaInsets.top + look.pushed) < 1
+            if atTop, !isFolder {
+                // The large title comes back: no small one meanwhile.
+                target.title = Self.titleRoom
+                navigationItem.titleView = UIView()
+            }
+            if atTop { keepBarClear() }
+            updateBarItems()
+        }
+        selectionBar.isUserInteractionEnabled = on
+        doneButton.isUserInteractionEnabled = on
+        guard animated, !fadesOnly else {
+            show(target)
+            return endMove(laysOut: onScreen && view.window != nil && navigationController?.topViewController === self)
+        }
+        move = SelectionMove(from: look, to: target)
+        show(look)
+        if ticker == nil { ticker = FrameTicker { [weak self] link in self?.step(link) } }
+    }
+
+    private func step(_ link: CADisplayLink) {
+        guard var move else { return endMove() }
+        let start = move.start ?? link.timestamp
+        move.start = start
+        self.move = move
+        show(move.look(at: link.targetTimestamp))
+        if link.targetTimestamp - start >= SelectionMove.length { endMove() }
+    }
+
+    /// The large title goes from the navigation bar at once; its picture and its room stay where
+    /// they were, to go with the rest.
+    private func startOpening() {
+        let y = collectionView.contentOffset.y
+        openedAtTop = abs(y + collectionView.adjustedContentInset.top) < 1
+        if openedAtTop { keepBarClear() }
+        if !isFolder, let bar = navigationController?.navigationBar, let real = largeTitle(in: bar) {
+            let frame = real.convert(real.bounds, to: view)
+            Self.titlePlace = (frame.minX, view.safeAreaInsets.top - frame.minY, real.font ?? Self.titlePlace.font)
+        }
+        bigTitle.text = title
+        knownTop = view.safeAreaInsets.top
+        heldY = y
+        collapsing = !isFolder
+        // The room for the bar from the start: the list is then moved within it.
+        collectionView.contentInset.top = HomeSelectionBar.height
+        if !isFolder { setTitleMode(.never, laysOut: view.window != nil) }
+        takeTopChange()
+        collectionView.contentOffset.y = y
+    }
+
+    /// The navigation bar got lower without its large title: the list stays where it is seen.
+    private func takeTopChange() {
+        let top = view.safeAreaInsets.top
+        guard top != knownTop else { return }
+        let gone = knownTop - top
+        knownTop = top
+        guard collapsing, gone > 0 else { return }
+        look.title += gone
+        move?.from.title += gone
+        if openedAtTop { Self.titleRoom = look.title }
+        if collectionView.contentOffset.y != heldY { collectionView.contentOffset.y = heldY }
+    }
+
+    /// Everything as `new` says: the list moved by as much as the bar comes out or goes in.
+    private func show(_ new: SelectionLook) {
+        let by = new.pushed - look.pushed
+        look = new
+        if by != 0 {
+            var y = collectionView.contentOffset.y - by
+            if by < 0, !collectionView.isTracking, !collectionView.isDecelerating {
+                // Up, but not past the list's end.
+                let end = collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+                y = min(y, max(end, collectionView.contentOffset.y, -(view.safeAreaInsets.top + new.pushed)))
+            }
+            collectionView.contentOffset.y = y
+        }
+        placeSelection()
+        for case let cell as HomeSelectingCell in collectionView.visibleCells {
+            cell.show(selection: look.chosen, selecting: selecting)
+        }
+    }
+
+    /// The bar hangs from the title row (from the large title while there is one), the list's
+    /// first row from the bar.
+    private func placeSelection() {
+        let top = view.safeAreaInsets.top, width = view.bounds.width
+        let out = HomeSelectionBar.height * look.chosen
+        barClip.isHidden = look.chosen == 0
+        barClip.frame = CGRect(x: 0, y: top + look.title, width: width, height: out)
+        selectionBar.frame = CGRect(x: 0, y: out - HomeSelectionBar.height, width: width, height: HomeSelectionBar.height)
+        selectionBar.buttonsAlpha = look.chosen
+        doneButton.alpha = look.chosen
+        titleClip.isHidden = look.title == 0
+        if look.title > 0 {
+            let place = Self.titlePlace
+            titleClip.frame = CGRect(x: 0, y: top, width: width, height: look.title)
+            bigTitle.text = title
+            bigTitle.font = place.font
+            bigTitle.textColor = .label
+            let size = bigTitle.intrinsicContentSize
+            bigTitle.frame = CGRect(x: place.x, y: look.title - place.up, width: min(size.width, max(width - place.x - 16, 0)), height: size.height)
+            bigTitle.alpha = 1 - look.chosen
+        }
+        let inset = selecting || move != nil || look.chosen > 0 ? HomeSelectionBar.height : 0
+        if collectionView.contentInset.top != inset {
+            let y = collectionView.contentOffset.y
+            collectionView.contentInset.top = inset
+            if collectionView.contentOffset.y != y { collectionView.contentOffset.y = y }
+        }
+        if collectionView.verticalScrollIndicatorInsets.top != look.pushed {
+            collectionView.verticalScrollIndicatorInsets.top = look.pushed
+        }
+    }
+
+    /// There: selection mode in; or out, the navigation bar with its large title again.
+    private func endMove(laysOut: Bool = true) {
+        ticker?.stop()
+        ticker = nil
+        move = nil
+        collapsing = false
+        if navigationItem.standardAppearance != nil { navigationItem.standardAppearance = nil }
+        guard !selecting else { return }
+        let y = collectionView.contentOffset.y
+        let titleBack = look.title > 0
+        let atTop = titleBack && abs(y + view.safeAreaInsets.top + look.title) < 1
+        look = SelectionLook()
+        leavingChecks = []
+        navigationItem.titleView = nil
+        showDoneButton(false)
+        placeSelection()
+        if !isFolder { setTitleMode(.always, laysOut: laysOut, opens: atTop) }
+        knownTop = view.safeAreaInsets.top
+        if atTop {
+            settlesAtTop = true
+            toTop()
+            if laysOut { letGoOfTop() }
+        } else {
+            if collectionView.contentOffset.y != y { collectionView.contentOffset.y = y }
+            // Scrolled up meanwhile, into the bar's room.
+            let top = -collectionView.adjustedContentInset.top
+            if y < top, !collectionView.isTracking, !collectionView.isDecelerating {
+                collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: top), animated: laysOut)
+            }
+        }
+    }
+
+    private func toTop() {
+        let top = -collectionView.adjustedContentInset.top
+        if collectionView.contentOffset.y != top { collectionView.contentOffset.y = top }
+    }
+
+    private func letGoOfTop() {
+        guard settlesAtTop else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.settlesAtTop = false }
+    }
+
+    private func setTitleMode(_ mode: UINavigationItem.LargeTitleDisplayMode, laysOut: Bool, opens: Bool = false) {
+        guard navigationItem.largeTitleDisplayMode != mode else { return }
+        UIView.performWithoutAnimation {
+            navigationItem.largeTitleDisplayMode = mode
+            guard let stack = navigationController else { return }
+            stack.navigationBar.setNeedsLayout()
+            view.setNeedsLayout()
+            guard laysOut else { return }
+            if opens { stack.navigationBar.sizeToFit() }  // (the large title at its full height)
+            stack.view.setNeedsLayout()
+            stack.view.layoutIfNeeded()
+        }
+    }
+
+    /// At the list's top the navigation bar has no background; it gets none either while the list
+    /// is on its way there.
+    private func keepBarClear() {
+        let clear = UINavigationBarAppearance()
+        clear.configureWithTransparentBackground()
+        navigationItem.standardAppearance = clear
+    }
+
+    private func largeTitle(in view: UIView) -> UILabel? {
+        if let label = view as? UILabel, label.text == title, label.font.pointSize >= 28, !label.isHidden, label.alpha > 0 { return label }
+        for inner in view.subviews where !inner.isHidden && inner.alpha > 0 {
+            if let found = largeTitle(in: inner) { return found }
+        }
+        return nil
+    }
+
+    private static func crossFade(_ layer: CALayer) {
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = SelectionMove.length
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: "selection-fade")
+    }
+
+    /// The title row's buttons and small title: the old ones fade into the new ones. Only that
+    /// row (the bar itself changes its height with the large title).
+    private func fadeBarButtons() {
+        guard let bar = navigationController?.navigationBar else { return }
+        let rows = bar.subviews.filter { abs($0.frame.minY) < 10 && (30...64).contains($0.frame.height) && !($0 is UIVisualEffectView) }
+        (rows.isEmpty ? [bar] : rows).forEach { Self.crossFade($0.layer) }
     }
 
     private func toggleAll() {
         let all = Set(items.map(\.key))
         checked = checked == all ? [] : all
-        collectionView.reloadData()
+        for path in collectionView.indexPathsForVisibleItems where items.indices.contains(path.item) {
+            (collectionView.cellForItem(at: path) as? HomeSelectingCell)?.show(checked: isChecked(items[path.item]))
+        }
         selectionChanged()
     }
 

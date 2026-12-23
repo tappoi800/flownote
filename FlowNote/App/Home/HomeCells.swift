@@ -137,10 +137,12 @@ struct HomeCellModel {
     let checked: Bool
     let dateText: String
     let canStar: Bool
+    /// How far selection mode has come in (0…1).
+    var selection: CGFloat = 0
 }
 
 /// One row of the list (84 high, Goodnotes' measured places).
-final class HomeListCell: UICollectionViewCell {
+final class HomeListCell: UICollectionViewCell, HomeSelectingCell {
     static let id = "home.list"
     static let height: CGFloat = 84
 
@@ -153,7 +155,7 @@ final class HomeListCell: UICollectionViewCell {
     let star = UIButton(type: .custom)
     private let circle = HomeSelectionCircle()
     private let line = UIView()
-    private var selecting = false
+    private var selection: CGFloat = 0
     private var isFolder = false
     var onChevron: ((UIView) -> Void)?
     var onStar: (() -> Void)?
@@ -186,11 +188,10 @@ final class HomeListCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func configure(_ model: HomeCellModel) {
-        selecting = model.selecting
         isFolder = model.item.isFolder
         preview.isHidden = isFolder
         folderPicture.isHidden = !isFolder
-        opens.isHidden = !isFolder || model.selecting
+        opens.isHidden = !isFolder
         if isFolder {
             folderPicture.image = HomeFolderPicture.image(size: CGSize(width: 63, height: 54.5))
             opens.image = HomeIcon.image("home-chevron-right")
@@ -207,9 +208,9 @@ final class HomeListCell: UICollectionViewCell {
         star.setImage(HomeIcon.image(model.starred ? "home-star-filled" : "home-star"), for: .normal)
         star.tintColor = model.starred ? HomeColors.star : HomeColors.label
         star.accessibilityLabel = model.starred ? "よく使う項目から外す" : "よく使う項目に入れる"
-        star.isHidden = model.selecting || !model.canStar
-        circle.isHidden = !model.selecting
+        star.isHidden = !model.canStar
         circle.isChecked = model.checked
+        show(selection: model.selection, selecting: model.selecting)
         line.backgroundColor = HomeColors.separator
         accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : (model.item.isShortcut ? "shortcut-" : "note-") + model.item.title
         setNeedsLayout()
@@ -218,24 +219,48 @@ final class HomeListCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = contentView.bounds.width, mid = contentView.bounds.midY
-        let shift: CGFloat = selecting ? 50 : 0
         circle.center = CGPoint(x: 32, y: mid)
-        preview.place(in: CGRect(x: 18 + shift, y: mid - 27.5, width: 63, height: 55), bottom: false)
-        folderPicture.frame = CGRect(x: 18 + shift, y: mid - 27.25, width: 63, height: 54.5)
+        preview.place(in: CGRect(x: 18, y: mid - 27.5, width: 63, height: 55), bottom: false)
+        folderPicture.frame = CGRect(x: 18, y: mid - 27.25, width: 63, height: 54.5)
         opens.frame = CGRect(x: w - 20 - 15, y: mid - 15, width: 30, height: 30)
         chevron.frame = CGRect(x: w - 104 - 22, y: mid - 22, width: 44, height: 44)
         star.frame = CGRect(x: w - 60 - 22, y: mid - 22, width: 44, height: 44)
         let textRight = w - 104 - 30
-        name.frame = CGRect(x: 96 + shift, y: mid - 7.5 - 11, width: max(0, textRight - 96 - shift), height: 22)
-        date.frame = CGRect(x: 96 + shift, y: mid + 10 - 9, width: max(0, textRight - 96 - shift), height: 18)
+        name.frame = CGRect(x: 96, y: mid - 7.5 - 11, width: max(0, textRight - 96), height: 22)
+        date.frame = CGRect(x: 96, y: mid + 10 - 9, width: max(0, textRight - 96), height: 18)
+        slide()
+    }
+
+    /// The picture, the name and the date 50 to the right for the circle (into the room of the
+    /// chevron and the star, gone then: the name keeps its width and is not drawn again).
+    private func slide() {
+        let shift = 50 * selection
+        for (view, x) in [(preview, 18), (folderPicture, 18), (name, 96), (date, 96)] as [(UIView, CGFloat)] {
+            view.frame.origin.x = x + shift
+        }
         let hair = 1 / max(1, traitCollection.displayScale)
-        line.frame = CGRect(x: 18 + shift, y: contentView.bounds.height - hair, width: max(0, w - 34 - shift), height: hair)
+        line.frame = CGRect(x: 18 + shift, y: contentView.bounds.height - hair,
+                            width: max(0, contentView.bounds.width - 34 - shift), height: hair)
+    }
+
+    func show(selection: CGFloat, selecting: Bool) {
+        self.selection = selection
+        circle.alpha = selection
+        for view in [chevron, star, opens] as [UIView] {
+            view.alpha = 1 - selection
+            view.isUserInteractionEnabled = !selecting && view !== opens
+        }
+        slide()
+    }
+
+    func show(checked: Bool) {
+        if circle.isChecked != checked { circle.isChecked = checked }
     }
 }
 
 /// One note in the grid: the cover at the bottom of its box, the name (centred, two lines at
 /// most) with a small chevron, the date; the star on the cover's corner.
-final class HomeGridCell: UICollectionViewCell {
+final class HomeGridCell: UICollectionViewCell, HomeSelectingCell {
     static let id = "home.grid"
 
     let preview = HomePreview()
@@ -307,9 +332,9 @@ final class HomeGridCell: UICollectionViewCell {
         star.layer.shadowRadius = 1.5
         star.layer.shadowOffset = .zero
         star.accessibilityLabel = model.starred ? "よく使う項目から外す" : "よく使う項目に入れる"
-        star.isHidden = model.selecting || !model.canStar
-        circle.isHidden = !model.selecting
+        star.isHidden = !model.canStar
         circle.isChecked = model.checked
+        show(selection: model.selection, selecting: model.selecting)
         accessibilityIdentifier = isFolder ? "folder-\(model.item.title)" : (model.item.isShortcut ? "shortcut-" : "note-") + model.item.title
         setNeedsLayout()
     }
@@ -338,5 +363,17 @@ final class HomeGridCell: UICollectionViewCell {
         let lastLine = name.font.lineHeight / 2
         chevron.frame = CGRect(x: name.frame.maxX + 1, y: name.frame.maxY - lastLine - 11, width: 22, height: 22)
         date.frame = CGRect(x: 4, y: name.frame.maxY + 2, width: w - 8, height: 17)
+    }
+
+    func show(selection: CGFloat, selecting: Bool) {
+        circle.alpha = selection
+        for button in [chevron, star] {
+            button.alpha = 1 - selection
+            button.isUserInteractionEnabled = !selecting
+        }
+    }
+
+    func show(checked: Bool) {
+        if circle.isChecked != checked { circle.isChecked = checked }
     }
 }
