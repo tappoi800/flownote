@@ -760,12 +760,7 @@ final class NoteLibrary {
             NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)
             try document.saveNow()
         }
-        let data = try NoteExport.archive(url)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).\(NoteFormat.archiveExtension)")
-        try data.write(to: file)
-        return file
+        return try writeArchive(url)
     }
 
     /// A name that can be a file name: no "/" and the like, no dot first (hidden), not ending in
@@ -1074,7 +1069,7 @@ final class NoteLibrary {
         inBackground({ () throws -> URL in
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
             if source.pathExtension.lowercased() == NoteFormat.archiveExtension {
-                return try self.importArchive(Data(contentsOf: source), name: source.deletingPathExtension().lastPathComponent,
+                return try self.importArchive(Data(contentsOf: source, options: .mappedIfSafe), name: source.deletingPathExtension().lastPathComponent,
                                               in: folder)
             }
             return try self.importNote(from: source, in: folder)
@@ -1111,11 +1106,14 @@ final class NoteLibrary {
     }
 
     private func writeArchive(_ url: URL) throws -> URL {
-        let data = try NoteExport.archive(url)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).\(NoteFormat.archiveExtension)")
-        try data.write(to: file)
+        do {
+            try NoteExport.archive(url, to: file)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw ExportJob.plain(error)
+        }
         return file
     }
 

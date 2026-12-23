@@ -167,9 +167,15 @@ final class RootViewController: UIViewController {
                 self?.statusBand.backgroundColor = ChromeStyle.band
             }
             tabStrip.onHome = { [weak self] in self?.showHome() }
-            tabStrip.onSelect = { [weak self] i in self?.select(i) }
-            tabStrip.onClose = { [weak self] i in self?.closeTab(i, byHand: true) }
-            tabStrip.onMenu = { [weak self] i, chevron in self?.showTabMenu(i, from: chevron) }
+            tabStrip.onSelect = { [weak self] id in
+                if let self, let i = self.tabIndex(id) { self.select(i) }
+            }
+            tabStrip.onClose = { [weak self] id in
+                if let self, let i = self.tabIndex(id) { self.closeTab(i, byHand: true) }
+            }
+            tabStrip.onMenu = { [weak self] id, chevron in
+                if let self, let i = self.tabIndex(id) { self.showTabMenu(i, from: chevron) }
+            }
             tabStrip.onMove = { [weak self] from, to in self?.moveTab(from, to: to) }
             for v in [statusBand, tabStrip] as [UIView] {
                 v.translatesAutoresizingMaskIntoConstraints = false
@@ -616,15 +622,9 @@ final class RootViewController: UIViewController {
 
     // MARK: - Export
 
-    /// The share sheet (save to Files, AirDrop, other apps).
-    func share(_ file: URL, from source: UIView?, presenter: UIViewController? = nil) {
-        let host = presenter.flatMap { $0.viewIfLoaded?.window == nil ? nil : $0 } ?? self
-        let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = source ?? host.view
-        if source == nil {
-            activity.popoverPresentationController?.sourceRect = CGRect(x: host.view.bounds.midX, y: 80, width: 1, height: 1)
-        }
-        host.present(activity, animated: true)
+    /// The share sheet (save to Files, AirDrop, other apps) for an exported file.
+    func share(_ file: URL) {
+        UIActivityViewController(activityItems: [file], applicationActivities: nil).present(inMiddleBy: self)
     }
 
     // MARK: - PDF picker for "PDFを挿入"
@@ -961,11 +961,12 @@ final class RootViewController: UIViewController {
         showChrome()
         if usesTabStrip {
             if let demo = Self.demoTabs(tabTitles) {
-                tabStrip.setTabs(demo.titles, selected: demo.open)
+                let ids = demo.titles.indices.map { tabs.indices.contains($0) ? tabs[$0].key : UUID() }
+                tabStrip.setTabs(demo.titles, ids: ids, selected: demo.open)
                 tabStrip.scrollTabs(to: demo.offset)
                 return
             }
-            tabStrip.setTabs(tabTitles, selected: selected ?? waitingIndex)
+            tabStrip.setTabs(tabTitles, ids: tabs.map(\.key), selected: selected ?? waitingIndex)
             return
         }
         guard tabPanel != nil else { return }
@@ -1092,6 +1093,8 @@ final class RootViewController: UIViewController {
             note?.title ?? NoteLibrary.shared.entry(tab.noteID)?.title ?? tab.title ?? "読み込み中…"
         }
     }
+
+    private func tabIndex(_ id: UUID) -> Int? { tabs.firstIndex { $0.key == id } }
 
     private var waitingIndex: Int? { waiting.flatMap { key in tabs.firstIndex { $0.key == key } } }
 
@@ -1460,7 +1463,7 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, share url: URL, from view: UIView?) {
-        share(url, from: view)
+        share(url)
     }
 
     func library(_ library: LibraryViewController, open url: URL, newTab: Bool) {
@@ -1704,7 +1707,12 @@ extension RootViewController {
     }
 
     /// CI, tests: a tab's close button tapped.
-    func ciTapClose(_ index: Int) { tabStrip.onClose?(index) }
+    func ciTapClose(_ index: Int) {
+        if tabs.indices.contains(index) { tabStrip.onClose?(tabs[index].key) }
+    }
+    /// Tests: the tabs' ids, and one's close button tapped by it (though it may be gone).
+    var ciTabIDs: [UUID] { tabs.map(\.key) }
+    func ciTapClose(id: UUID) { tabStrip.onClose?(id) }
     /// CI: a tab shown.
     func ciSelect(_ index: Int) { select(index) }
     var ciRestoring: Bool { restoringSession }

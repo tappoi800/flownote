@@ -34,60 +34,166 @@ enum NoteExporter {
             .replacingOccurrences(of: ":", with: "-")
     }
 
-    /// Makes the files in a new temporary folder; `done` gets them on the main thread. The note's
-    /// editors have handed over their changes before this (main thread).
-    static func make(_ request: ExportRequest, note: NoteDocument, done: @escaping (Result<[URL], Error>) -> Void) {
+    typealias Done = (Result<[URL], Error>) -> Void
+
+    /// Makes the files in the job's folder; `done` gets them on the main thread. The note's
+    /// editors have handed over their changes before this (main thread). Stopped or failed:
+    /// `done` gets the error (`ExportJob.Cancelled` when stopped) once nothing of it is left.
+    static func make(_ request: ExportRequest, note: NoteDocument, job: ExportJob = ExportJob(), done: @escaping Done) {
+        job.begin(0, title: note.title)
+        one(request, note: note, into: job.folder, job: job) { end($0, job, done) }
+    }
+
+    /// One note of the home screen: read in, made, then let go.
+    static func make(_ request: ExportRequest, entry: NoteLibrary.Entry, library: NoteLibrary = .shared,
+                     job: ExportJob = ExportJob(), done: @escaping Done) {
+        job.begin(0, title: entry.title)
+        one(request, entry: entry, library: library, into: job.folder, job: job) { end($0, job, done) }
+    }
+
+    /// The zip: each note made in turn (named after itself, in its folder of the zip), then the
+    /// zip with the folders' list. A note that fails stops the export (its name in the message).
+    static func makeZip(_ request: ExportRequest, layout: FolderArchive.Layout, library: NoteLibrary = .shared,
+                        job: ExportJob = ExportJob(), done: @escaping Done) {
+        // (A note's files are quick to pack beside drawing its pages.)
+        job.plan(pages: layout.jobs.map(\.entry.pageCount), packing: request.format == .flownote ? 0.3 : 0.1)
+        let notes = job.folder.appendingPathComponent("notes")
+        var files: [(path: String, url: URL)] = []
+        var used = Set<String>()
+        func pack() {
+            job.beginPacking()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { () throws -> [URL] in
+                    try FileManager.default.createDirectory(at: job.folder, withIntermediateDirectories: true)
+                    let target = job.folder.appendingPathComponent("\(fileName(request.name)).zip")
+                    try FolderArchive.zip(files, folders: layout.folders, to: target, removing: true) { part in
+                        try job.check()
+                        job.advance(part)
+                    }
+                    try? FileManager.default.removeItem(at: notes)
+                    return [target]
+                }
+                DispatchQueue.main.async { end(result, job, done) }
+            }
+        }
+        func next(_ index: Int) {
+            guard index < layout.jobs.count else { return pack() }
+            let item = layout.jobs[index]
+            job.begin(index, title: item.entry.title)
+            var named = request
+            named.name = item.entry.title
+            one(named, entry: item.entry, library: library, into: notes.appendingPathComponent("\(index)"), job: job) { result in
+                switch result {
+                case .failure(let error):
+                    end(.failure(job.isCancelled ? error : NoteFileError.io("\(item.entry.title): \(ExportJob.plain(error).localizedDescription)")), job, done)
+                case .success(let made):
+                    files += FolderArchive.paths(for: made, title: item.entry.title, directory: item.directory, used: &used)
+                    next(index + 1)
+                }
+            }
+        }
+        next(0)
+    }
+
+    /// The end of an export (main thread): whole, or nothing of it left.
+    private static func end(_ result: Result<[URL], Error>, _ job: ExportJob, _ done: @escaping Done) {
+        if case .success = result, !job.isCancelled {
+            job.finish()
+            return done(result)
+        }
+        var error: Error = ExportJob.Cancelled()
+        if case .failure(let failure) = result, !job.isCancelled { error = ExportJob.plain(failure) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            job.cleanUp()
+            DispatchQueue.main.async { done(.failure(error)) }
+        }
+    }
+
+    private static func one(_ request: ExportRequest, entry: NoteLibrary.Entry, library: NoteLibrary, into folder: URL,
+                            job: ExportJob, done: @escaping Done) {
+        if job.isCancelled { return done(.failure(ExportJob.Cancelled())) }
+        library.open(entry.url) { opened in
+            switch opened {
+            case .failure(let error): done(.failure(error))
+            case .success(let note):
+                one(request, note: note, into: folder, job: job) { result in
+                    library.close(note)
+                    done(result)
+                }
+            }
+        }
+    }
+
+    /// After the saves asked for so far; `done` on the main thread.
+    private static func background(_ done: @escaping Done, _ work: @escaping () throws -> [URL]) {
+        NoteDocument.saveQueue.async(qos: .userInitiated) {
+            let result = Result { try work() }
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+
+    private static func one(_ request: ExportRequest, note: NoteDocument, into folder: URL, job: ExportJob, done: @escaping Done) {
+        if job.isCancelled { return done(.failure(ExportJob.Cancelled())) }
         let name = fileName(request.name)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)")
         let pages = request.pages.map { Array(Set($0)).sorted() }
         let whole = pages == nil || pages?.count == note.pageCount
         switch request.format {
         case .pdf:
             let source = note.exportSource(pages: pages)
-            NoteDocument.saveQueue.async(qos: .userInitiated) {
-                let result = Result { () throws -> [URL] in
-                    let data = NoteExport.pdf(source, width: request.originalSize ? .original : .widest, ink: request.includeInk)
-                    return [try write(data, to: folder, name: "\(name).pdf")]
+            background(done) {
+                let count = Double(max(source.pages.count, 1))
+                let data = try NoteExport.makePDF(source, width: request.originalSize ? .original : .widest, ink: request.includeInk) { page in
+                    try job.check()
+                    job.advance(Double(page) / count * 0.95)
                 }
-                DispatchQueue.main.async { done(result) }
+                try job.check()
+                return [try write(data, to: folder, name: "\(name).pdf")]
             }
         case .image:
             let source = note.exportSource(pages: pages)
             let width = request.highQuality ? highWidth : standardWidth
-            NoteDocument.saveQueue.async(qos: .userInitiated) {
-                let result = Result { () throws -> [URL] in
-                    var files: [(String, Data)] = []
-                    for (i, page) in source.pages.enumerated() {
-                        let data = try autoreleasepool { () throws -> Data in
-                            guard let data = NoteExport.jpeg(page, source: source, width: width) else {
-                                throw NoteFileError.io("イメージを作れません")
-                            }
-                            return data
+            background(done) {
+                let loose = request.zip ? folder.appendingPathComponent("images") : folder
+                let count = Double(max(source.pages.count, 1)), drawing = request.zip ? 0.9 : 1
+                var files: [URL] = []
+                for (i, page) in source.pages.enumerated() {
+                    try job.check()
+                    try autoreleasepool {
+                        guard let data = NoteExport.jpeg(page, source: source, width: width) else {
+                            throw NoteFileError.io("イメージを作れません")
                         }
-                        files.append(("\(name) \(i + 1).jpg", data))
+                        files.append(try write(data, to: loose, name: "\(name) \(i + 1).jpg"))
                     }
-                    if request.zip {
-                        return [try write(Zip.write(files.map { (path: $0.0, data: $0.1) }), to: folder, name: "\(name).zip")]
-                    }
-                    return try files.map { try write($0.1, to: folder, name: $0.0) }
+                    job.advance(Double(i + 1) / count * drawing)
                 }
-                DispatchQueue.main.async { done(result) }
+                guard request.zip else { return files }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let target = folder.appendingPathComponent("\(name).zip")
+                let zip = try ZipWriter(target) { _ in try job.check() }
+                for (i, file) in files.enumerated() {
+                    try zip.add(contentsOf: file, path: file.lastPathComponent, compress: false)
+                    try? FileManager.default.removeItem(at: file)
+                    job.advance(drawing + Double(i + 1) / count * (1 - drawing))
+                }
+                try zip.finish()
+                try? FileManager.default.removeItem(at: loose)
+                return [target]
             }
         case .flownote:
-            let file = "\(name).\(NoteFormat.archiveExtension)"
-            if whole {
-                NoteLibrary.shared.exportArchive(note.url) { result in
-                    done(result.flatMap { made in
-                        Result { () throws -> [URL] in
-                            let target = folder.appendingPathComponent(file)
-                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            try FileManager.default.moveItem(at: made, to: target)
-                            return [target]
-                        }
-                    })
+            let target = folder.appendingPathComponent("\(name).\(NoteFormat.archiveExtension)")
+            guard whole else { return partialArchive(note, pages: pages ?? [], folder: folder, target: target, job: job, done: done) }
+            // Its editors hand over their changes, and it is saved first.
+            NotificationCenter.default.post(name: .flowNoteFlushEdits, object: nil)
+            note.save {
+                let package = note.url
+                background(done) {
+                    try job.check()
+                    try NoteExport.archive(package, to: target) { part in
+                        try job.check()
+                        job.advance(part)
+                    }
+                    return [target]
                 }
-            } else {
-                partialArchive(note, pages: pages ?? [], folder: folder, file: file, done: done)
             }
         }
     }
@@ -99,10 +205,27 @@ enum NoteExporter {
         return file
     }
 
+    /// A folder copied a file at a time (`step` before each, with how many of all are done).
+    private static func copy(_ source: URL, to target: URL, step: (Double) throws -> Void) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let paths = try fm.subpathsOfDirectory(atPath: source.path)
+        for (i, path) in paths.enumerated() {
+            try step(Double(i) / Double(paths.count))
+            let from = source.appendingPathComponent(path), to = target.appendingPathComponent(path)
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: from.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                try fm.createDirectory(at: to, withIntermediateDirectories: true)
+            } else {
+                try fm.copyItem(at: from, to: to)
+            }
+        }
+    }
+
     /// Only some pages as a note of their own: the note (saved) is copied, the other pages are
     /// deleted from the copy, and the copy is packed. The note itself is not changed.
-    private static func partialArchive(_ note: NoteDocument, pages: [Int], folder: URL, file: String,
-                                       done: @escaping (Result<[URL], Error>) -> Void) {
+    private static func partialArchive(_ note: NoteDocument, pages: [Int], folder: URL, target: URL,
+                                       job: ExportJob, done: @escaping Done) {
         let keep = Set(pages.compactMap { note.toc.pages.indices.contains($0) ? note.toc.pages[$0].id : nil })
         let work = folder.appendingPathComponent("work")
         let copy = work.appendingPathComponent(note.url.lastPathComponent)
@@ -110,12 +233,15 @@ enum NoteExporter {
         note.save {
             DispatchQueue.global(qos: .userInitiated).async {
                 let copied = Result {
-                    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-                    try FileManager.default.copyItem(at: package, to: copy)
+                    try Self.copy(package, to: copy) { part in
+                        try job.check()
+                        job.advance(part * 0.4)
+                    }
                 }
                 DispatchQueue.main.async {
                     let trimmed = copied.flatMap { _ in
                         Result { () throws -> Void in
+                            try job.check()
                             let part = try NoteDocument(url: copy)
                             let others = part.toc.pages.enumerated().filter { !keep.contains($0.element.id) }.map(\.offset)
                             if !others.isEmpty, part.trashPages(others) { part.emptyTrash() }
@@ -125,15 +251,14 @@ enum NoteExporter {
                         }
                     }
                     // After everything the copy still had to write.
-                    NoteDocument.saveQueue.async(qos: .userInitiated) {
-                        let result = trimmed.flatMap { _ in
-                            Result { () throws -> [URL] in
-                                let target = try write(NoteExport.archive(copy), to: folder, name: file)
-                                try? FileManager.default.removeItem(at: work)
-                                return [target]
-                            }
+                    background(done) {
+                        try trimmed.get()
+                        try NoteExport.archive(copy, to: target) { part in
+                            try job.check()
+                            job.advance(0.4 + part * 0.6)
                         }
-                        DispatchQueue.main.async { done(result) }
+                        try? FileManager.default.removeItem(at: work)
+                        return [target]
                     }
                 }
             }

@@ -467,4 +467,38 @@ final class LaunchWorkTests: XCTestCase {
         XCTAssertEqual(root.ciOpenNote?.title, "閉じる試験2")
         root.ciCloseAllTabs()
     }
+
+    /// Tabs closed one right after another: always the ones whose close marks were pressed.
+    func testTabsClosedQuicklyAreTheOnesPressed() throws {
+        let shared = NoteLibrary.shared, store = TabSessionStore(defaults: .standard)
+        let last = UserDefaults.standard.data(forKey: TabSessionStore.lastKey), id = "続けて閉じる"
+        defer {
+            for entry in shared.list() where entry.title.hasPrefix("続けて閉じる") { try? shared.delete(entry.url) }
+            store.forget(window: id)
+            UserDefaults.standard.set(last, forKey: TabSessionStore.lastKey)
+        }
+        store.forget(window: id)
+        UserDefaults.standard.removeObject(forKey: TabSessionStore.lastKey)
+        let urls = try (1...5).map { try shared.createBlank(title: "続けて閉じる\($0)", pages: 1) }
+        let (window, root) = window(id)
+        defer { window.isHidden = true }
+        wait(until: { !root.ciRestoring })
+        for url in urls {
+            let opened = expectation(description: "open")
+            root.openNote(at: url, newTab: true) { opened.fulfill() }
+            wait(for: [opened], timeout: 20)
+            pause(0.3)
+        }
+        let ids = root.ciTabIDs
+        XCTAssertEqual(ids.count, 5)
+        root.ciTapClose(id: ids[1])
+        root.ciTapClose(id: ids[1])  // (tapped twice: the next one stays)
+        root.ciTapClose(id: ids[2])
+        root.ciTapClose(id: ids[4])  // the open one
+        wait(until: { root.ciTabIDs.count == 2 && root.ciTabs.selected == 1 })
+        pause(0.5)
+        XCTAssertEqual(root.ciTabs.titles, ["続けて閉じる1", "続けて閉じる4"])
+        XCTAssertEqual(root.ciOpenNote?.title, "続けて閉じる4")
+        root.ciCloseAllTabs()
+    }
 }
