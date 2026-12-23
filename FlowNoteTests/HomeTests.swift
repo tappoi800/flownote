@@ -92,6 +92,74 @@ final class HomeTests: XCTestCase {
         XCTAssertFalse(HomeFavorites(defaults: defaults).contains(id))
     }
 
+    private var gridByDate: HomeViewOptions {
+        var options = HomeViewOptions()
+        options.layout = .grid
+        options.choose(.modified)
+        options.filter = .documents
+        return options
+    }
+
+    func testStarsAndTheFavouritesPageSettingsDoNotReplaceEachOther() {
+        let first = UUID(), second = UUID()
+        let favorites = HomeFavorites(defaults: defaults)
+        gridByDate.save(.favorites, to: defaults)
+        favorites.set(first, starred: true)
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), gridByDate, "starring keeps the settings")
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, [first])
+
+        var list = gridByDate
+        list.layout = .list
+        list.save(.favorites, to: defaults)
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, [first], "changing the settings keeps the stars")
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), list)
+
+        favorites.set(second, starred: true)
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), list)
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, [first, second])
+    }
+
+    func testStarsUnderTheOldKeyMoveWhateverComesFirst() {
+        let ids: Set<UUID> = [UUID(), UUID()]
+        let old = "FlowNoteHome.favorites", list = ids.map(\.uuidString)
+
+        defaults.set(list, forKey: old)
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, ids, "the stars read first")
+        XCTAssertNil(defaults.object(forKey: old))
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, ids, "read again")
+
+        defaults.removeObject(forKey: HomeFavorites.key)
+        defaults.set(list, forKey: old)
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), HomeViewOptions(), "the settings read first")
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, ids)
+
+        defaults.removeObject(forKey: HomeFavorites.key)
+        defaults.set(list, forKey: old)
+        gridByDate.save(.favorites, to: defaults)
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, ids, "the settings written first")
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), gridByDate)
+    }
+
+    func testStarsUnderTheOldKeyDoNotReplaceNewerOnes() {
+        let newer = UUID()
+        HomeFavorites(defaults: defaults).set(newer, starred: true)
+        defaults.set([UUID().uuidString], forKey: "FlowNoteHome.favorites")
+        XCTAssertEqual(HomeFavorites(defaults: defaults).ids, [newer])
+    }
+
+    func testSettingsUnderTheOldKeyStaySettings() {
+        defaults.set(["layout": "grid", "sort": "modified", "ascending": "no", "filter": "documents"],
+                     forKey: "FlowNoteHome.favorites")
+        XCTAssertTrue(HomeFavorites(defaults: defaults).ids.isEmpty)
+        XCTAssertEqual(HomeViewOptions.load(.favorites, from: defaults), gridByDate)
+    }
+
+    func testTheHomeScreensKeysAreAllDifferent() {
+        let keys = HomePage.allCases.map { HomeViewOptions.key($0) } + [HomeFavorites.key, HomeFavorites.foldersKey]
+        XCTAssertEqual(Set(keys).count, keys.count, "\(keys)")
+        XCTAssertFalse(keys.contains { $0.hasPrefix(HomeViewOptions.folderPrefix) }, "nor a folder's")
+    }
+
     // MARK: Dates
 
     func testDatesSayTodayYesterdayAndTheDayBefore() {

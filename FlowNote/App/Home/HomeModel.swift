@@ -140,6 +140,7 @@ struct HomeViewOptions: Equatable {
     static let folderPrefix = "FlowNoteHome.folder."
 
     static func load(_ page: HomePage, folder: String = "", from defaults: UserDefaults = .standard) -> HomeViewOptions {
+        HomeFavorites.moveOldList(in: defaults)
         var options = HomeViewOptions()
         guard let saved = defaults.dictionary(forKey: key(page, folder: folder)) as? [String: String] else { return options }
         if let layout = saved["layout"].flatMap(HomeLayout.init) { options.layout = layout }
@@ -150,6 +151,7 @@ struct HomeViewOptions: Equatable {
     }
 
     func save(_ page: HomePage, folder: String = "", to defaults: UserDefaults = .standard) {
+        HomeFavorites.moveOldList(in: defaults)
         defaults.set(["layout": layout.rawValue, "sort": sort.rawValue, "ascending": ascending ? "yes" : "no",
                       "filter": filter.rawValue], forKey: Self.key(page, folder: folder))
     }
@@ -213,13 +215,26 @@ final class HomeFavorites {
     static let shared = HomeFavorites()
     /// Posted (main thread) when a note is starred or unstarred.
     static let changed = Notification.Name("FlowNoteFavoritesChanged")
-    static let key = "FlowNoteHome.favorites"
+    static let key = "FlowNoteHome.favoriteNotes"
+
+    /// Up to build 110 the starred notes were kept under the favourites page's settings' key, each
+    /// writing over the other. A list still there goes to its own key (unless stars are there
+    /// already); settings there stay. Called before either is read or written.
+    static func moveOldList(in defaults: UserDefaults) {
+        let old = HomeViewOptions.key(.favorites)
+        guard let list = defaults.object(forKey: old) as? [Any] else { return }
+        if (defaults.stringArray(forKey: key) ?? []).isEmpty {
+            defaults.set(list.compactMap { $0 as? String }, forKey: key)
+        }
+        defaults.removeObject(forKey: old)
+    }
 
     private let defaults: UserDefaults
     private(set) var ids: Set<UUID>
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        Self.moveOldList(in: defaults)
         ids = Set((defaults.stringArray(forKey: Self.key) ?? []).compactMap(UUID.init(uuidString:)))
         folders = Set(defaults.stringArray(forKey: Self.foldersKey) ?? [])
     }
