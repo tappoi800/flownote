@@ -39,6 +39,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // What every app run needs before the first note can show, done while the library is on screen.
         RendererResources.warmUp()
         NoteLibrary.shared.warmUp()
+        _ = NotePlaces.shared
         self.root = root
         if UserDefaults.standard.bool(forKey: "FlowNoteWindowWatch") { CIWindows.watch() }
         // CI: windows smaller than the screen (if iPadOS keeps to it), each a little different.
@@ -119,6 +120,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         root?.saveSession()
+        root?.keepPlace()
         NoteLibrary.shared.saveAll()
         // The app to the background: the handwriting written in this run is read in the time iOS
         // gives; what is left over, later (charging).

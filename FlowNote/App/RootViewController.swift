@@ -57,6 +57,8 @@ final class RootViewController: UIViewController {
     /// nil: the library is shown.
     private var selected: Int?
     private var editor: InkNoteViewController?
+    /// When the note on screen was last looked at (shown, scrolled or zoomed).
+    private var seenAt = Date()
     /// The last picture of tabs left (their canvas as it was), shown first when they come back
     /// (see `InkNoteViewController.showPicture`): the most recently left `maxPictures` tabs, each
     /// one screen-sized image (about 23 MB on a 13-inch iPad); all dropped when memory is short.
@@ -282,6 +284,7 @@ final class RootViewController: UIViewController {
         }
         checkObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChecked, object: nil, queue: .main) { [weak self] _ in
             self?.followLibrary()
+            NotePlaces.shared.tidy(NoteLibrary.shared)
         }
     }
 
@@ -289,8 +292,9 @@ final class RootViewController: UIViewController {
 
     /// Opens a note in a new tab (or selects the tab already showing it, unless `newTab`). The
     /// note is read in the background; `opened` runs once its tab is shown. The note is there
-    /// at once (no fade), from the home screen too.
-    func openNote(at url: URL, newTab: Bool = false, fades: Bool = true, opened: (() -> Void)? = nil) {
+    /// at once (no fade), from the home screen too. A new tab starts where the note was last
+    /// looked at (`NotePlaces`); `resumes` false: at the top (the page to show is known).
+    func openNote(at url: URL, newTab: Bool = false, fades: Bool = true, resumes: Bool = true, opened: (() -> Void)? = nil) {
         if selected == nil, fades { openPressedAt = CACurrentMediaTime() }
         showLoading(true)
         NoteLibrary.shared.open(url) { [weak self] result in
@@ -302,7 +306,7 @@ final class RootViewController: UIViewController {
                     if self.tabNotes[index] == nil { self.tabNotes[index] = note } else { NoteLibrary.shared.close(note) }
                     self.select(index)
                 } else {
-                    self.tabs.append(Tab(noteID: note.id, state: nil))
+                    self.tabs.append(Tab(noteID: note.id, state: resumes ? self.lastPlace(of: note.id) : nil))
                     self.tabNotes.append(note)
                     self.select(self.tabs.count - 1)
                 }
@@ -320,10 +324,48 @@ final class RootViewController: UIViewController {
                         return self.showMessage("ノートが見つかりません", "このノートは、アプリを閉じている間に削除されたか、ほかの場所に移されています。")
                     }
                     guard NoteLibrary.key(now) != key else { return self.showError(error) }
-                    self.openNote(at: now, newTab: newTab, fades: fades, opened: opened)
+                    self.openNote(at: now, newTab: newTab, fades: fades, resumes: resumes, opened: opened)
                 }
             }
         }
+    }
+
+    /// Opens a note at a page: there from its first frame.
+    private func openNote(at url: URL, page: Int) {
+        openNote(at: url, resumes: false) { [weak self] in
+            let editor = self?.editor
+            editor?.whenReady { [weak editor] in editor?.showPage(page) }
+        }
+    }
+
+    // MARK: - Where notes were last looked at
+
+    /// Where a new tab of the note starts (nil: at the top): the last place, of the windows
+    /// showing it now too.
+    private func lastPlace(of note: UUID) -> NoteViewState? {
+        guard !isDemo else { return nil }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for case let root as RootViewController in scene.windows.map(\.rootViewController) where root.shownNoteID == note {
+                root.rememberPlace(seen: root.seenAt)
+            }
+        }
+        return NotePlaces.shared.place(of: note)
+    }
+
+    private var shownNoteID: UUID? {
+        guard editor != nil, let selected, tabs.indices.contains(selected) else { return nil }
+        return tabs[selected].noteID
+    }
+
+    private func rememberPlace(seen: Date) {
+        guard !isDemo, let editor, let id = shownNoteID else { return }
+        NotePlaces.shared.set(editor.currentViewState(), of: id, seen: seen)
+    }
+
+    /// The window goes to the background.
+    func keepPlace() {
+        rememberPlace(seen: seenAt)
+        NotePlaces.shared.save()
     }
 
     /// The note a link goes to, only to read, over the tab (`LinkViewerViewController`): at the
@@ -351,11 +393,7 @@ final class RootViewController: UIViewController {
             viewer.onOpenInTab = { [weak self, weak viewer] note, shown in
                 guard let self else { return }
                 let noteURL = note.url
-                viewer?.dismiss(animated: true) {
-                    self.openNote(at: noteURL) { [weak self] in
-                        self?.editor?.whenReady { self?.editor?.showPage(shown) }
-                    }
-                }
+                viewer?.dismiss(animated: true) { self.openNote(at: noteURL, page: shown) }
             }
             self.present(viewer, animated: true)
         }
@@ -464,9 +502,7 @@ final class RootViewController: UIViewController {
             guard let self else { return }
             if let open {
                 let (url, page) = open
-                self.openNote(at: url) { [weak self] in
-                    if let page { self?.editor?.showPage(page) }
-                }
+                if let page { self.openNote(at: url, page: page) } else { self.openNote(at: url) }
             }
             if let report {
                 self.showMessage(report.0, report.1)
@@ -711,6 +747,8 @@ final class RootViewController: UIViewController {
             && view.window != nil && current === library ? view.snapshotView(afterScreenUpdates: false) : nil
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
+            rememberPlace(seen: Date())
+            NotePlaces.shared.save()
             // Leaving a note: its changes are saved right away.
             editor.flushEdits()
             editor.note.save()
@@ -724,6 +762,7 @@ final class RootViewController: UIViewController {
             editor.onViewStateChange = { [weak self, weak editor] state in
                 guard let self, let editor, let i = self.selected, self.editor === editor else { return }
                 self.tabs[i].state = state
+                self.seenAt = Date()
                 self.saveSession()
             }
             editor.onShowPageList = { [weak self, weak editor] in
@@ -761,6 +800,7 @@ final class RootViewController: UIViewController {
                 while let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index) }
             }
             self.editor = editor
+            seenAt = Date()
             show(editor)
             if LaunchLog.isOn {
                 LaunchLog.mark("最初の画面（ノート）")
@@ -885,6 +925,12 @@ final class RootViewController: UIViewController {
     /// Takes a tab out and lets its note go (saved then, if no other tab or window has it).
     @discardableResult
     private func letGo(_ index: Int) -> Tab {
+        if selected == index, editor != nil {
+            rememberPlace(seen: Date())
+        } else if !isDemo, let state = tabs[index].state {
+            NotePlaces.shared.setFirst(state, of: tabs[index].noteID)
+        }
+        NotePlaces.shared.save()
         let note = tabNotes.remove(at: index)
         let tab = tabs.remove(at: index)
         if let note { NoteLibrary.shared.close(note) }
@@ -1390,14 +1436,15 @@ extension RootViewController: LibraryViewControllerDelegate {
     }
 
     func library(_ library: LibraryViewController, openFromSearch url: URL, query: String?) {
-        openNote(at: url) { [weak self] in
+        // (Found by a word in it: its first match is gone to.)
+        openNote(at: url, resumes: query == nil) { [weak self] in
             guard let query, let editor = self?.editor else { return }
             editor.continueSearch(query)
         }
     }
 
     func library(_ library: LibraryViewController, openMovedInto url: URL, at page: Int) {
-        openNote(at: url) { [weak self] in self?.editor?.showPage(page) }
+        openNote(at: url, page: page)
     }
 
     /// Pages moved from a note: into a note, it opened at the first of them (in its tab, or a
@@ -1405,7 +1452,7 @@ extension RootViewController: LibraryViewControllerDelegate {
     fileprivate func showMoved(_ target: PageTransfer.Target, url: URL, page: Int) {
         switch target {
         case .note:
-            openNote(at: url) { [weak self] in self?.editor?.showPage(page) }
+            openNote(at: url, page: page)
         case .folder(let path):
             select(nil)
             library.showFolder(path, animated: true)

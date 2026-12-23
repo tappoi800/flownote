@@ -2315,7 +2315,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func apply(_ state: NoteViewState) {
-        scrollView.zoomScale = snappedZoom(min(max(CGFloat(state.zoom), 1), Self.maxZoomFactor))
+        scrollView.zoomScale = snappedZoom(min(max(CGFloat(state.zoom), scrollView.minimumZoomScale), Self.maxZoomFactor))
         let width = scrollView.contentSize.width
         var y = CGFloat(state.y) * width
         // Back to the page it was on, wherever that page is now.
