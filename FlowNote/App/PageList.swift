@@ -225,6 +225,13 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
 
     private(set) var selecting = false
     private(set) var chosen: [UUID] = []
+    /// Selection mode's sweep (`PageSweep`): the finger, what it has swept, the scrolling near the
+    /// list's top and bottom.
+    private let sweepPan = UIPanGestureRecognizer()
+    private let hold = UILongPressGestureRecognizer()
+    private var sweep: PageSweep?
+    private var sweepLink: CADisplayLink?
+    private var sweepTime: CFTimeInterval = 0
     /// A drag is moving a page: the list is laid out by the drag, not by the note's notice.
     private var moving = false
 
@@ -316,10 +323,16 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         grid.addGestureRecognizer(tap)
-        let hold = UILongPressGestureRecognizer(target: self, action: #selector(drag(_:)))
+        hold.addTarget(self, action: #selector(drag(_:)))
         hold.minimumPressDuration = 0.3
         hold.delegate = self
         grid.addGestureRecognizer(hold)
+        sweepPan.addTarget(self, action: #selector(swept(_:)))
+        sweepPan.maximumNumberOfTouches = 1
+        sweepPan.delegate = self
+        grid.addGestureRecognizer(sweepPan)
+        // Sideways first: a sweep; else (it fails at once) the list scrolls.
+        grid.panGestureRecognizer.require(toFail: sweepPan)
         view.addSubview(grid)
 
         toast.font = .systemFont(ofSize: 15, weight: .medium)
@@ -390,6 +403,8 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         countLabel.isHidden = !selecting
         doneButton.isHidden = !selecting
         toolbar.isHidden = !selecting
+        sweepPan.isEnabled = selecting
+        hold.isEnabled = !selecting
         updateChosen()
     }
 
@@ -404,9 +419,93 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     private func selectAll() {
         chosen = chosen.count == note.pageCount ? [] : note.toc.pages.map(\.id)
         updateChosen()
+        updateChecks()
+    }
+
+    /// The circles of the pages on screen (nothing else is drawn again).
+    private func updateChecks() {
+        let now = Set(chosen)
         for case let cell as PageGridCell in grid.visibleCells {
-            cell.check.isChecked = cell.pageID.map(chosen.contains) ?? false
+            let isChosen = cell.pageID.map(now.contains) ?? false
+            if cell.check.isChecked != isChosen { cell.check.isChecked = isChosen }
         }
+    }
+
+    // MARK: Sweeping over pages (selection mode)
+
+    /// The page at or nearest `point` (in the grid): the gaps belong to the page beside them,
+    /// everything after the last page to the last one.
+    func nearestPage(to point: CGPoint) -> Int {
+        let layout = PagePanelStyle.grid(width: grid.bounds.width)
+        let last = max(note.pageCount - 1, 0)
+        let column = Int(((point.x - layout.side + layout.gap / 2) / (layout.box.width + layout.gap)).rounded(.down))
+        let row = Int(((point.y - Self.gridTop) / layout.rowPitch).rounded(.down))
+        if row > last / layout.count { return last }
+        return min(max(row, 0) * layout.count + min(max(column, 0), layout.count - 1), last)
+    }
+
+    /// The finger went sideways from `point` (in the grid): false when no page is there.
+    @discardableResult
+    func beginSweep(at point: CGPoint) -> Bool {
+        guard selecting, let path = grid.indexPathForItem(at: point) else { return false }
+        sweep = PageSweep(pages: note.toc.pages.map(\.id), chosen: chosen, from: path.item)
+        moveSweep(to: point)
+        return true
+    }
+
+    /// The finger is at `point` now: every page from the first one to there, in page order.
+    func moveSweep(to point: CGPoint) {
+        guard var sweep, sweep.move(to: nearestPage(to: point)) else { return }
+        self.sweep = sweep
+        chosen = sweep.chosen
+        updateChosen()
+        updateChecks()
+    }
+
+    func endSweep() {
+        sweep = nil
+        sweepLink?.invalidate()
+        sweepLink = nil
+    }
+
+    @objc private func swept(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            let p = pan.location(in: grid), moved = pan.translation(in: grid)
+            guard beginSweep(at: CGPoint(x: p.x - moved.x, y: p.y - moved.y)) else { return }
+            moveSweep(to: p)
+            let link = CADisplayLink(target: SweepTicker(self), selector: #selector(SweepTicker.tick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            sweepTime = 0
+            sweepLink = link
+        case .changed: moveSweep(to: pan.location(in: grid))
+        case .ended, .cancelled, .failed: endSweep()
+        default: break
+        }
+    }
+
+    /// Near the list's top or bottom the list scrolls that way, the faster the nearer; the pages
+    /// coming under the finger are swept too.
+    fileprivate func sweepTick(_ link: CADisplayLink) {
+        guard sweep != nil else { return endSweep() }
+        let dt = sweepTime == 0 ? link.targetTimestamp - link.timestamp : link.timestamp - sweepTime
+        sweepTime = link.timestamp
+        let y = sweepPan.location(in: grid).y - grid.contentOffset.y
+        let speed = PageSweep.scrollSpeed(fingerY: y, height: grid.bounds.height)
+        guard speed != 0 else { return }
+        let end = max(grid.contentSize.height - grid.bounds.height, 0)
+        let to = min(max(grid.contentOffset.y + speed * CGFloat(min(dt, 0.05)), 0), end)
+        guard to != grid.contentOffset.y else { return }
+        grid.contentOffset.y = to
+        moveSweep(to: CGPoint(x: sweepPan.location(in: grid).x, y: to + y))
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === sweepPan else { return true }
+        let p = sweepPan.location(in: grid), moved = sweepPan.translation(in: grid)
+        return selecting && abs(moved.x) > abs(moved.y)
+            && grid.indexPathForItem(at: CGPoint(x: p.x - moved.x, y: p.y - moved.y)) != nil
     }
 
     private func toggle(_ id: UUID) {
@@ -592,8 +691,10 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         insetForSectionAt section: Int) -> UIEdgeInsets {
         let side = PagePanelStyle.grid(width: collectionView.bounds.width).side
-        return UIEdgeInsets(top: 12, left: side, bottom: 8, right: side)
+        return UIEdgeInsets(top: Self.gridTop, left: side, bottom: 8, right: side)
     }
+
+    private static let gridTop: CGFloat = 12
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         minimumInteritemSpacingForSectionAt section: Int) -> CGFloat {
@@ -688,6 +789,7 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
 
     func noteDidChangeStructure(_ note: NoteDocument) {
         let ids = Set(note.toc.pages.map(\.id))
+        endSweep()  // (the pages under the finger are others now)
         chosen.removeAll { !ids.contains($0) }
         updateChosen()
         if !moving { grid.reloadData() }
@@ -729,6 +831,63 @@ final class PageListViewController: UIViewController, UICollectionViewDataSource
         default:
             break
         }
+    }
+}
+
+/// Pages swept over with a finger in selection mode (as in Photos): from the page it started on to
+/// the one it is at, all in page order; the ones it goes back from are as they were before. Started
+/// on a page not chosen it chooses, on a chosen one it lets go.
+struct PageSweep {
+    private let pages: [UUID]
+    private let before: [UUID]
+    private let wasChosen: Set<UUID>
+    private let start: Int
+    private var end: Int?
+    let adds: Bool
+
+    init(pages: [UUID], chosen: [UUID], from start: Int) {
+        self.pages = pages
+        before = chosen
+        wasChosen = Set(chosen)
+        self.start = min(max(start, 0), max(pages.count - 1, 0))
+        adds = pages.indices.contains(start) ? !wasChosen.contains(pages[start]) : true
+    }
+
+    /// The finger is at page `index`: false when it was there already.
+    mutating func move(to index: Int) -> Bool {
+        guard pages.indices.contains(index), index != end else { return false }
+        end = index
+        return true
+    }
+
+    var chosen: [UUID] {
+        guard let end else { return before }
+        let swept = pages[min(start, end)...max(start, end)]
+        if adds { return before + swept.filter { !wasChosen.contains($0) } }
+        let gone = Set(swept)
+        return before.filter { !gone.contains($0) }
+    }
+
+    static let edgeZone: CGFloat = 90
+    static let edgeSpeed: CGFloat = 1400
+
+    /// The list's scroll speed (points a second, minus: up) for a finger this far from its top.
+    static func scrollSpeed(fingerY y: CGFloat, height: CGFloat) -> CGFloat {
+        let zone = min(edgeZone, height / 3)
+        guard zone > 0 else { return 0 }
+        if y < zone { let f = min((zone - y) / zone, 1); return -edgeSpeed * f * f }
+        if y > height - zone { let f = min((y - (height - zone)) / zone, 1); return edgeSpeed * f * f }
+        return 0
+    }
+}
+
+/// The display link's target (it holds its target strongly: this one holds the list weakly).
+private final class SweepTicker: NSObject {
+    weak var list: PageListViewController?
+    init(_ list: PageListViewController) { self.list = list }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let list else { return link.invalidate() }
+        list.sweepTick(link)
     }
 }
 

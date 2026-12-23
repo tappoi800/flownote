@@ -338,4 +338,76 @@ final class PageListDataTests: XCTestCase {
         list.tap(at: CGPoint(x: picture.midX, y: picture.midY))
         XCTAssertEqual(opened, [0], "a tap on the picture opens the page")
     }
+
+    // MARK: Sweeping in selection mode
+
+    func testASweepChoosesInPageOrderAndGoesBack() {
+        let pages = (0..<10).map { _ in UUID() }
+        var sweep = PageSweep(pages: pages, chosen: [pages[8]], from: 5)
+        XCTAssertTrue(sweep.adds)
+        XCTAssertTrue(sweep.move(to: 2))
+        XCTAssertFalse(sweep.move(to: 2), "nothing new")
+        XCTAssertEqual(sweep.chosen, [pages[8]] + pages[2...5])
+        _ = sweep.move(to: 9)
+        XCTAssertEqual(Set(sweep.chosen), Set(pages[5...9]), "the other way; chosen before stays, once")
+        XCTAssertEqual(sweep.chosen.count, 5)
+        _ = sweep.move(to: 5)
+        XCTAssertEqual(sweep.chosen, [pages[8], pages[5]], "gone back: as before the sweep")
+        // The list scrolls near its top and bottom, the faster the nearer.
+        XCTAssertEqual(PageSweep.scrollSpeed(fingerY: 300, height: 600), 0)
+        XCTAssertLessThan(PageSweep.scrollSpeed(fingerY: 5, height: 600), PageSweep.scrollSpeed(fingerY: 60, height: 600))
+        XCTAssertGreaterThan(PageSweep.scrollSpeed(fingerY: 595, height: 600), PageSweep.scrollSpeed(fingerY: 540, height: 600))
+    }
+
+    func testSweepingOverTheList() throws {
+        let note = try library.open(try library.createBlank(title: "なぞる", pages: 10))
+        defer { library.close(note) }
+        let list = PageListViewController(note: note, current: 0) { _ in }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 580, height: 660))
+        window.rootViewController = list
+        window.isHidden = false
+        defer { window.isHidden = true }
+        list.setSelecting(true)
+        list.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(list.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        grid.setContentOffset(.zero, animated: false)
+        grid.layoutIfNeeded()
+        let ids = note.toc.pages.map(\.id)
+        func box(_ i: Int) throws -> CGRect { try XCTUnwrap(grid.layoutAttributesForItem(at: IndexPath(item: i, section: 0))).frame }
+        func middle(_ i: Int) throws -> CGPoint { let b = try box(i); return CGPoint(x: b.midX, y: b.midY) }
+        func chosen() -> [Int] { list.chosen.compactMap { ids.firstIndex(of: $0) }.sorted() }
+
+        for i in ids.indices { XCTAssertEqual(list.nearestPage(to: try middle(i)), i) }
+        let first = try box(0), second = try box(1), last = try box(9)
+        XCTAssertTrue([0, 1].contains(list.nearestPage(to: CGPoint(x: (first.maxX + second.minX) / 2, y: first.midY))), "the gap")
+        XCTAssertEqual(list.nearestPage(to: CGPoint(x: last.maxX + 200, y: last.midY)), 9, "the last row's empty places")
+        XCTAssertEqual(list.nearestPage(to: CGPoint(x: 5, y: last.maxY + 300)), 9)
+        XCTAssertEqual(list.nearestPage(to: CGPoint(x: 5, y: -300)), 0)
+
+        // Sideways, then down: the rows between too. Back up: let go again.
+        XCTAssertTrue(list.beginSweep(at: try middle(1)))
+        list.moveSweep(to: try middle(2))
+        XCTAssertEqual(chosen(), [1, 2])
+        list.moveSweep(to: try middle(7))
+        XCTAssertEqual(chosen(), Array(1...7))
+        for case let cell as PageGridCell in grid.visibleCells {
+            XCTAssertEqual(cell.check.isChecked, cell.pageID.map(list.chosen.contains) ?? false)
+        }
+        list.moveSweep(to: try middle(4))
+        XCTAssertEqual(chosen(), Array(1...4))
+        list.endSweep()
+        // From a chosen page: let go.
+        list.beginSweep(at: try middle(3))
+        list.moveSweep(to: try middle(5))
+        list.endSweep()
+        XCTAssertEqual(chosen(), [1, 2])
+        // Another sweep adds to it; a tap goes on as before.
+        list.beginSweep(at: try middle(8))
+        list.moveSweep(to: try middle(6))
+        list.endSweep()
+        XCTAssertEqual(chosen(), [1, 2, 6, 7, 8])
+        list.setSelecting(false)
+        XCTAssertFalse(list.beginSweep(at: try middle(0)), "only in selection mode")
+        XCTAssertTrue(list.chosen.isEmpty)
+    }
 }
