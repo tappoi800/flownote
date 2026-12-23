@@ -669,7 +669,9 @@ final class RootViewController: UIViewController {
         editor?.hidePageNumber()
         // Something else was chosen in between: the tab is closed all the same, with no fade.
         let only = { [weak self] in
-            guard let self, let key else { return }
+            guard let self else { return }
+            self.editor?.showsColourStrip = true
+            guard let key else { return }
             self.closingLast = nil
             if let index = self.tabs.firstIndex(where: { $0.key == key }) { self.closeTab(index) }
         }
@@ -861,21 +863,21 @@ final class RootViewController: UIViewController {
     }
 
     /// The note screen coming in under the home screen fading out (its opacity the going-home
-    /// one turned round): the pen's colour strip once it is over; writing works all along.
+    /// one turned round), all its bars in their places from the first frame; writing works all along.
     private func fadeIn(_ editor: InkNoteViewController, under homePicture: UIView, pressed: CFTimeInterval) {
+        UIView.performWithoutAnimation {
+            view.layoutIfNeeded()
+            editor.layOutBars()
+        }
         let fade = ContentFade(homePicture, over: view, from: pressed, skipUpTo: ContentFade.times[2])
         self.fade = fade
-        editor.showsColourStrip = false
         statusBarStaysDark = true
         let half = max(pressed + ContentFade.halfGone - CACurrentMediaTime(), 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
             guard let self, let fade, self.fade === fade else { return }
             self.statusBarStaysDark = false
         }
-        fade.whenDone { [weak self, weak editor] in
-            self?.statusBarStaysDark = false
-            editor?.showsColourStrip = true
-        }
+        fade.whenDone { [weak self] in self?.statusBarStaysDark = false }
     }
 
     /// `byHand`: the person closed it (the last one: as with the home button, `closeLastTab`).

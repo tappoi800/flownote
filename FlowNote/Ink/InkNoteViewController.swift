@@ -811,6 +811,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var showsColourStrip = true {
         didSet { subBarView?.isHidden = !showsColourStrip }
     }
+    /// The sub bar with its contents laid out for the window now (before the screen fades in).
+    func layOutBars() {
+        subBarView?.setNeedsLayout()
+        subBarView?.layoutIfNeeded()
+    }
     private var usesChrome: Bool { !viewingOnly }
     // The eraser's size (screen points across: `PenSettings.eraserDiameters`), the pen's widths
     // and colours: `PenSettings` (the same in every window).
