@@ -194,7 +194,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let target = hit.rects.reduce(CGRect.null) { $0.union($1) }
         let zoom = scrollView.zoomScale
         let y = (target.isNull ? frame.minY : frame.minY + target.midY * k - scrollView.bounds.height / zoom / 3)
-        scrollView.setContentOffset(snapped(CGPoint(x: scrollView.contentOffset.x, y: y * zoom)), animated: true)
+        jumpedPage = hit.pageID
+        scrollView.setContentOffset(snapped(CGPoint(x: scrollView.contentOffset.x, y: y * zoom + pagesDown)), animated: true)
         updateLoadedPages()
     }
 
@@ -500,7 +501,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var frameLogContext: String {
         var kind = "-"
         if let layout {
-            let mid = (scrollView.contentOffset.y + scrollView.bounds.height / 2) / scrollView.zoomScale
+            let mid = (scrollView.contentOffset.y - pagesDown + scrollView.bounds.height / 2) / scrollView.zoomScale
             if let index = layout.pages.firstIndex(where: { $0.frame.maxY >= mid }), note.toc.pages.indices.contains(index) {
                 kind = note.toc.pages[index].background.kind == .pdf ? "PDF" : "テンプレート"
             }
@@ -652,10 +653,28 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         flushEdits()
     }
 
-    /// The page in the middle of the screen.
+    /// The page gone to last (page list, search, a link, a page added), until the note is scrolled
+    /// by hand: it is the current one, though it may not come as far as the middle.
+    private var jumpedPage: UUID?
+
+    /// The page in the middle of the screen. In a note whose first or last page does not reach
+    /// the middle when scrolled all the way there (low pages), the place looked at goes towards
+    /// that end near it (`PagePlacement.look`).
     var currentPageIndex: Int {
+        if let jumpedPage, let index = note.toc.pages.firstIndex(where: { $0.id == jumpedPage }) { return index }
         let zoom = max(scrollView.zoomScale, 0.0001)
-        return pageIndex(atY: (scrollView.contentOffset.y + scrollView.bounds.height / 2) / zoom)
+        let down = pagesDown
+        let middle = pageIndex(atY: (scrollView.contentOffset.y - down + (scrollView.bounds.height + (down > 0 ? topCovered : 0)) / 2) / zoom)
+        let height = scrollView.bounds.height - topCovered
+        let range = scrollView.contentSize.height - height
+        // (A point or less: every page is in the window.)
+        guard range > 1, height > 0, let count = layout?.pages.count, count > 1 else { return middle }
+        let top = pageIndex(atY: height / 2 / zoom) > 0
+        let bottom = pageIndex(atY: (range + height / 2) / zoom) < count - 1
+        guard top || bottom else { return middle }
+        let scrolled = min(max(scrollView.contentOffset.y + topCovered, 0), range)
+        let look = PagePlacement.look(scrolled: scrolled, range: range, height: height, top: top, bottom: bottom)
+        return pageIndex(atY: (scrolled + look * height) / zoom)
     }
 
     private func currentPageSize() -> CGSize {
@@ -688,7 +707,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard let layout, layout.pages.indices.contains(index) else { return }
         let zoom = max(scrollView.zoomScale, 0.0001)
         let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
-        let from = CGRect(origin: CGPoint(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom), size: size)
+        let from = CGRect(origin: CGPoint(x: scrollView.contentOffset.x / zoom, y: (scrollView.contentOffset.y - pagesDown) / zoom), size: size)
         let to = CGRect(origin: CGPoint(x: from.minX, y: layout.pages[index].frame.minY), size: size)
         let level = PDFTileCache.level(forPixelsPerUnit: zoom * screenScale)
         var started = false
@@ -743,6 +762,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var topCovered: CGFloat = 0 {
         didSet {
             guard topCovered != oldValue, isViewLoaded else { return }
+            updateZoomOutLimit()
             centerContent()
             if scrollView.contentOffset.y < -topCovered { scrollView.contentOffset.y = -topCovered }
         }
@@ -1553,6 +1573,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             relayout(forWidth: width)
         }
         updateZoomOutLimit()
+        placePages()
         applyDebugOptionsIfNeeded()
         // Turned, or the window resized: the line written on kept above the keyboard.
         if textEditor != nil { DispatchQueue.main.async { self.keepCaretAboveKeyboard() } }
@@ -1959,12 +1980,25 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // A taller (or shorter) column; the zoom and the spot on screen stay. Zoomed out, the
         // pages stay in the middle (`centerContent`), not at the left edge.
         let zoom = scrollView.zoomScale
-        let offset = scrollView.contentOffset
+        let offset = scrollView.contentOffset, down = pagesDown
         contentView.bounds = CGRect(origin: .zero, size: newLayout.contentSize)
         contentView.center = CGPoint(x: newLayout.contentSize.width * zoom / 2, y: newLayout.contentSize.height * zoom / 2)
         scrollView.contentSize = CGSize(width: newLayout.contentSize.width * zoom, height: newLayout.contentSize.height * zoom)
         centerContent()
-        scrollView.contentOffset = snapped(offset)
+        scrollView.contentOffset = snapped(CGPoint(x: offset.x, y: offset.y + pagesDown - down))
+        updateZoomOutLimit()
+        placePages()
+        // Pages that were in the middle of the window (or are now): they glide to their new place.
+        let jump = (down - offset.y) - (pagesDown - scrollView.contentOffset.y)
+        if view.window != nil, down > 0 || pagesDown > 0, abs(jump) > 1, abs(scrollView.zoomScale - zoom) < 0.0001 {
+            let glide = CABasicAnimation(keyPath: "position.y")
+            glide.isAdditive = true
+            glide.fromValue = jump
+            glide.toValue = 0
+            glide.duration = 0.25
+            glide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            contentView.layer.add(glide, forKey: "pages-glide")
+        }
         renderer.setNeedsRender()
         updateLoadedPages()
     }
@@ -2141,7 +2175,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func visiblePages() -> ClosedRange<Int>? {
         guard let layout, !layout.pages.isEmpty else { return nil }
         let zoom = max(scrollView.zoomScale, 0.0001)
-        let visible = CGRect(x: scrollView.contentOffset.x / zoom, y: scrollView.contentOffset.y / zoom,
+        let visible = CGRect(x: scrollView.contentOffset.x / zoom, y: (scrollView.contentOffset.y - pagesDown) / zoom,
                              width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
         let hits = layout.pages.indices.filter { layout.pages[$0].frame.intersects(visible) }
         if let first = hits.first, let last = hits.last { return first...last }
@@ -2299,12 +2333,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Not laid out yet: still where it is going to be (not at the top).
         if let pendingViewState { return pendingViewState }
         let width = max(scrollView.contentSize.width, 1)
+        // (Pages in the middle of the window, all of them shown: at their top.)
+        let offsetY = pagesDown > 0 ? 0 : scrollView.contentOffset.y
         var state = NoteViewState(zoom: Double(scrollView.zoomScale),
                                   x: Double(scrollView.contentOffset.x / width),
-                                  y: Double(scrollView.contentOffset.y / width))
+                                  y: Double(offsetY / width))
         // The page at the screen's top (or the first one below it, in the gap between pages).
         if let layout, layout.pages.count == layoutPageIDs.count, scrollView.zoomScale > 0 {
-            let top = scrollView.contentOffset.y / scrollView.zoomScale
+            let top = offsetY / scrollView.zoomScale
             if let i = layout.pages.firstIndex(where: { $0.frame.maxY > top }) ?? layout.pages.indices.last {
                 let frame = layout.pages[i].frame
                 state.page = layoutPageIDs[i]
@@ -2315,6 +2351,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func apply(_ state: NoteViewState) {
+        jumpedPage = nil
         scrollView.zoomScale = snappedZoom(min(max(CGFloat(state.zoom), scrollView.minimumZoomScale), Self.maxZoomFactor))
         let width = scrollView.contentSize.width
         var y = CGFloat(state.y) * width
@@ -2325,12 +2362,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             y = (frame.minY + CGFloat(pageY) * frame.height) * scrollView.zoomScale
         }
         let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+        // (`snapped`: pages in the middle of the window stay there.)
         scrollView.contentOffset = snapped(CGPoint(x: CGFloat(state.x) * width, y: min(max(y, 0), maxY)))
         renderer.setNeedsRender()
     }
 
     /// Scrolls by `dy` points on screen (CI: steady scrolling to compare with).
     func scrollBy(_ dy: CGFloat) {
+        jumpedPage = nil
         scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y + dy))
     }
 
@@ -2338,18 +2377,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func zoomForTesting(_ scale: CGFloat) {
         let old = max(scrollView.zoomScale, 0.0001)
         let size = scrollView.bounds.size
-        let mid = CGPoint(x: (scrollView.contentOffset.x + size.width / 2) / old, y: (scrollView.contentOffset.y + size.height / 2) / old)
+        let mid = CGPoint(x: (scrollView.contentOffset.x + size.width / 2) / old, y: (scrollView.contentOffset.y - pagesDown + size.height / 2) / old)
         scrollView.zoomScale = scale
         let z = scrollView.zoomScale
-        scrollView.contentOffset = CGPoint(x: max(mid.x * z - size.width / 2, 0), y: max(mid.y * z - size.height / 2, 0))
+        scrollView.contentOffset = CGPoint(x: max(mid.x * z - size.width / 2, 0), y: max(mid.y * z + pagesDown - size.height / 2, 0))
     }
 
     /// Scrolls so that page `index` is at the top (CI and tests).
     func showPage(_ index: Int, animated: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         let zoom = scrollView.zoomScale
+        jumpedPage = layoutPageIDs.indices.contains(index) ? layoutPageIDs[index] : nil
         // The page's top just below what covers the top (the link viewer's buttons).
-        let target = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom - topCovered))
+        let target = snapped(CGPoint(x: scrollView.contentOffset.x, y: layout.pages[index].frame.minY * zoom + pagesDown - topCovered))
         if animated {
             scrollView.setContentOffset(target, animated: true)
         } else {
@@ -2370,7 +2410,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let factor = layoutWidth > 0 ? width / layoutWidth : 1
         let zoom = scrollView.zoomScale
         // (Measured from below what covers the top: at the top, it stays at the top.)
-        let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: (scrollView.contentOffset.y + topCovered) / zoom)
+        let offsetInUnits = CGPoint(x: scrollView.contentOffset.x / zoom, y: (scrollView.contentOffset.y - pagesDown + topCovered) / zoom)
 
         let hadLayout = layout != nil
         let oldPageIDs = layoutPageIDs
@@ -2410,7 +2450,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.zoomScale = snappedZoom(min(max(zoom, scrollView.minimumZoomScale), Self.maxZoomFactor))
         centerContent()
         let z = scrollView.zoomScale
-        scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z - topCovered))
+        scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z + pagesDown - topCovered))
         if let state = pendingViewState {
             pendingViewState = nil
             apply(state)
@@ -2452,12 +2492,53 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// UIKit move the content to keep the pinch where it was, frame after frame, and back again
     /// (the pages and the ink then shake). The render thread reads where the view is, so the
     /// pages, their PDF, the shadows and the ink all follow the same place.
+    ///
+    /// Pages shorter than the visible height (a slide or two, at fit width) are in its middle from
+    /// top to bottom in the same way: `pagesDown` is then between the scroll position and the
+    /// pages, for everything that goes from one to the other.
     private func centerContent() {
-        let insets = UIEdgeInsets(top: topCovered, left: 0, bottom: keyboardInset, right: 0)
+        // (Pages shorter than the window: the room for the keyboard counts from its bottom.)
+        let spare = keyboardInset > 0 ? max(scrollView.bounds.height - scrollView.contentSize.height, 0) : 0
+        let insets = UIEdgeInsets(top: topCovered, left: 0, bottom: keyboardInset + spare, right: 0)
         if scrollView.contentInset != insets { scrollView.contentInset = insets }
         if scrollView.verticalScrollIndicatorInsets.top != topCovered { scrollView.verticalScrollIndicatorInsets.top = topCovered }
         let x = max(scrollView.bounds.width, scrollView.contentSize.width) / 2
         if abs(contentView.center.x - x) > 0.0001 { contentView.center.x = x }
+        let down = PagePlacement.shift(contentHeight: scrollView.contentSize.height, height: scrollView.bounds.height - topCovered,
+                                       covered: max(barBottom - topCovered, 0))
+        if down > 0 || pagesDown > 0 {
+            let y = scrollView.contentSize.height / 2 + down
+            if abs(contentView.center.y - y) > 0.0001 { contentView.center.y = y }
+        }
+    }
+
+    /// How far below the scroll view's content the first page's place starts (points): 0 unless
+    /// the pages are shorter than the window (`centerContent`). A scroll offset less this, over
+    /// the zoom, is a canvas height.
+    private var pagesDown: CGFloat {
+        let y = contentView.frame.minY
+        return y > 0.01 ? y : 0
+    }
+
+    /// The floating toolbar's lower edge (iPhone), from the top of the pages' view.
+    private var barBottom: CGFloat = 0
+
+    /// The window or the pages changed: the zoom not under its limit, short pages in the middle.
+    private func placePages() {
+        guard let layout, !scrollView.isZooming, !scrollView.isZoomBouncing else { return }
+        // Only where the limit is all the pages' height (else as it always was).
+        let whole = PagePlacement.zoomOutLimit(0, visibleHeight: scrollView.bounds.height - max(barBottom, topCovered),
+                                               contentHeight: layout.contentSize.height)
+        let limit = scrollView.minimumZoomScale
+        if whole >= limit - 0.0001, scrollView.zoomScale < limit - 0.0001 {
+            let top = (scrollView.contentOffset.y - pagesDown + topCovered) / scrollView.zoomScale
+            scrollView.zoomScale = snappedZoom(limit)
+            centerContent()
+            scrollView.contentOffset = snapped(CGPoint(x: scrollView.contentOffset.x,
+                                                       y: top * scrollView.zoomScale + pagesDown - topCovered))
+        } else {
+            centerContent()
+        }
     }
 
     /// The zoom-out limit for this window and these pages (see `zoomOutLimit`).
@@ -2465,7 +2546,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         guard let layout, let tallest = layout.pages.map(\.frame.height).max() else { return }
         let toolbarBottom = toolbarPanel.map { scrollView.convert(CGPoint(x: 0, y: $0.frame.maxY), from: view).y - scrollView.contentOffset.y } ?? 0
         let available = scrollView.bounds.height - max(0, toolbarBottom)
-        let limit = Self.zoomOutLimit(availableHeight: available, pageHeight: tallest, pages: CGFloat(zoomOutPagesSlider.value))
+        barBottom = max(0, toolbarBottom)
+        let limit = PagePlacement.zoomOutLimit(
+            Self.zoomOutLimit(availableHeight: available, pageHeight: tallest, pages: CGFloat(zoomOutPagesSlider.value)),
+            visibleHeight: scrollView.bounds.height - max(barBottom, topCovered), contentHeight: layout.contentSize.height)
         if abs(scrollView.minimumZoomScale - limit) > 0.0001 { scrollView.minimumZoomScale = limit }
     }
 
@@ -2498,7 +2582,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func zoom(to target: CGFloat, keepingCanvasY canvasY: CGFloat, atScreenY screenY: CGFloat) {
         scrollView.zoomScale = target
         centerContent()
-        scrollView.contentOffset = snapped(Self.zoomOffset(canvasY: canvasY, screenY: screenY, zoom: scrollView.zoomScale))
+        var offset = Self.zoomOffset(canvasY: canvasY, screenY: screenY, zoom: scrollView.zoomScale)
+        offset.y += pagesDown
+        scrollView.contentOffset = snapped(offset)
     }
 
     /// The scroll offset at `zoom` that keeps canvas height `canvasY` at `screenY` (centred or
@@ -2509,13 +2595,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// Tests: a double tap at `point` (canvas units), without the animation.
     func doubleTapForTesting(at point: CGPoint) {
-        let screenY = point.y * scrollView.zoomScale - scrollView.contentOffset.y
+        let screenY = point.y * scrollView.zoomScale + pagesDown - scrollView.contentOffset.y
         zoom(to: doubleTapZoom, keepingCanvasY: point.y, atScreenY: screenY)
     }
 
     /// Tests: fit width again, as a double tap does when zoomed in or out.
     func fitWidthForTesting(tapAt point: CGPoint) {
-        let screenY = point.y * scrollView.zoomScale - scrollView.contentOffset.y
+        let screenY = point.y * scrollView.zoomScale + pagesDown - scrollView.contentOffset.y
         zoom(to: 1, keepingCanvasY: point.y, atScreenY: screenY)
     }
     var minimumZoomForTesting: CGFloat { scrollView.minimumZoomScale }
@@ -2540,7 +2626,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     func redrawForTesting() { renderer.setNeedsRender() }
     var contentOffsetForTesting: CGPoint {
         get { scrollView.contentOffset }
-        set { scrollView.contentOffset = newValue }
+        set {
+            jumpedPage = nil  // (as scrolled by hand)
+            scrollView.contentOffset = newValue
+        }
+    }
+    /// Tests: the page in the middle of the window, nothing else looked at.
+    var middlePageForTesting: Int {
+        pageIndex(atY: (scrollView.contentOffset.y + scrollView.bounds.height / 2) / max(scrollView.zoomScale, 0.0001))
     }
     var pagesFrameForTesting: CGRect { scrollView.frame }
     // The lasso, for tests: circle a rectangle (canvas units), press a button, put it down.
@@ -2634,6 +2727,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let x = min(max(scrollView.contentOffset.x, minX), maxX)
             if x != scrollView.contentOffset.x { scrollView.contentOffset.x = x }
         }
+        if scrollView.isDragging { jumpedPage = nil }  // (the scroll bar's knob too)
         if !isViewer { pageNumber.scrolled(scrollView, page: { currentPageIndex }, count: note.pageCount) }
         if textEditor == nil, caretScrollTarget == nil { shrinkKeyboardInset() }
         defer { if Self.scrollProbe { recordScrollProbe() } }
@@ -2727,7 +2821,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func snapped(_ offset: CGPoint) -> CGPoint {
         let minX: CGFloat = 0
         let maxX = max(scrollView.contentSize.width - scrollView.bounds.width, minX)
-        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height + keyboardInset, 0)
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, -topCovered) + keyboardInset
         let p = pixel
         return CGPoint(
             x: (min(max(offset.x, minX), maxX) / p).rounded() * p,
@@ -3787,6 +3881,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        jumpedPage = nil
         pageNumber.dragBegan(scrollView)
         caretScrollTarget = nil
         dropPicture("scroll")
@@ -4056,7 +4151,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         if factor > 1 {
             scrollView.zoomScale = snappedZoom(min(CGFloat(factor), Self.maxZoomFactor))
             let z = scrollView.zoomScale
-            scrollView.contentOffset = snapped(CGPoint(x: (page.minX + 180) * z, y: (page.minY + 110) * z))
+            scrollView.contentOffset = snapped(CGPoint(x: (page.minX + 180) * z, y: (page.minY + 110) * z + pagesDown))
             renderer.setNeedsRender()
         }
     }
@@ -5080,7 +5175,7 @@ extension InkNoteViewController {
     func zoomForTesting(_ zoom: CGFloat, around c: CGPoint) {
         setZoomForTesting(zoom)
         scrollView.contentOffset = CGPoint(x: max(c.x * zoom - scrollView.bounds.width / 2, 0),
-                                           y: max(c.y * zoom - scrollView.bounds.height / 2, 0))
+                                           y: max(c.y * zoom + pagesDown - scrollView.bounds.height / 2, 0))
         updateOverlay()
     }
     /// The text box on top (the last made), as laid out for selecting.
