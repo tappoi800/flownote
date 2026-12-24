@@ -1284,7 +1284,10 @@ final class NoteDocument: NSObject {
             guard let strokes = kept[id], let there = onDisk[id] else { return false }
             if strokes.isEmpty { return there.ink == nil }
             guard let file = unsaved.files?[id] else { return false }
-            return there.ink == file || (there.history ?? []).contains(file)
+            if there.ink == file || (there.history ?? []).contains(file) { return true }
+            // A later save of this device got through (its copy could not be kept).
+            guard let saved = NoteFormat.parsePageFile(there.inkMark), let mine = NoteFormat.parsePageFile(file) else { return false }
+            return saved.page == mine.page && saved.device == mine.device && saved.revision > mine.revision
         }
         for id in Array(kept.keys) where gotThrough(id) {
             kept[id] = nil
