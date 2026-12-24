@@ -241,25 +241,140 @@ final class TextSelectionTests: XCTestCase {
         override var allTouches: Set<UITouch>? { touches }
     }
 
-    /// The Pencil held over text: no text cursor. A finger (and a trackpad's pointer) as ever.
-    func testThePencilHeldOverTextIsNotTheTextsTouch() throws {
+    private func hit(_ editor: InkNoteViewController, _ c: CGPoint, _ event: UIEvent?) -> UIView? {
+        let text = editor.textSelection
+        return text.hitTest(text.convert(editor.screenPointForTesting(c), from: editor.view), with: event)
+    }
+
+    /// Nothing on the view that could show a cursor (its own watch for fingers only), and no text.
+    private func checkBare(_ editor: InkNoteViewController, _ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        let text = editor.textSelection
+        XCTAssertEqual(text.interactions.map { String(describing: type(of: $0)) }, [], when, file: file, line: line)
+        XCTAssertEqual(text.gestureRecognizers?.count, 1, when, file: file, line: line)
+        XCTAssertFalse(text.isReady, when, file: file, line: line)
+        XCTAssertFalse(text.canBecomeFirstResponder, when, file: file, line: line)
+        XCTAssertNil(text.closestPosition(to: .zero), when, file: file, line: line)
+    }
+
+    /// Anything but a touch: not found, whatever is held (the Pencil, a pointer, nothing known).
+    private func checkOnlyTouchesFind(_ editor: InkNoteViewController, _ c: CGPoint, _ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(hit(editor, c, nil), when, file: file, line: line)
+        for kind in [UITouch.TouchType.pencil, .indirectPointer, .direct] {
+            XCTAssertNil(hit(editor, c, Event(.hover, kind)), when, file: file, line: line)
+        }
+        XCTAssertNil(hit(editor, c, Event(.scroll, .indirectPointer)), when, file: file, line: line)
+    }
+
+    /// The text interaction is there for a finger and for selected text only (PDF and box).
+    func testNothingIsOnTheTextUntilAFingerTouchesIt() throws {
         let (editor, window, _) = try open("かざし")
         defer { window.isHidden = true }
-        let word = try middle(try XCTUnwrap(editor.pdfTextForTesting(0)), TextSelectProbe.pdfWord)
         let text = editor.textSelection
-        func hit(_ event: UIEvent?) -> UIView? {
-            text.hitTest(text.convert(editor.screenPointForTesting(word), from: editor.view), with: event)
+        checkBare(editor, "at first")
+        let box = try writeBox(editor, "Hello selection world", at: 0.1, 0.5)
+        let pdf = try XCTUnwrap(editor.pdfTextForTesting(0))
+        for (name, source, word) in [("pdf", pdf as SelectableText, TextSelectProbe.pdfWord), ("box", box, "selection")] {
+            let c = try middle(source, word)
+            checkOnlyTouchesFind(editor, c, name)
+            checkBare(editor, "\(name): held over")
+
+            // A finger: found, the interaction there with its gestures, for fingers only.
+            XCTAssertTrue(hit(editor, c, Event(.touches, .direct)) === text, name)
+            XCTAssertTrue(text.isReady, name)
+            XCTAssertTrue(text.interactions.contains { $0 is UITextInteraction }, name)
+            XCTAssertGreaterThan(text.gestureRecognizers?.count ?? 0, 1, "\(name): the long press's gestures")
+            for g in text.gestureRecognizers ?? [] {
+                XCTAssertEqual(g.allowedTouchTypes, [NSNumber(value: UITouch.TouchType.direct.rawValue)], "\(name) \(g)")
+            }
+            for case let pointer as UIPointerInteraction in text.interactions { XCTAssertFalse(pointer.isEnabled, name) }
+            text.fingerForTesting(down: true)
+            XCTAssertEqual(text.caretRect(for: text.beginningOfDocument).width, 2, "\(name): a finger's caret (the magnifier's)")
+            spin(TextSelectionView.lingers + 0.2)
+            XCTAssertTrue(text.isReady, "\(name): as long as the finger is down")
+
+            // Selected, the finger lifted: it stays; the Pencil held over it finds nothing.
+            XCTAssertTrue(editor.selectTextForTesting(at: c))
+            text.fingerForTesting(down: false)
+            spin(TextSelectionView.lingers + 0.2)
+            XCTAssertTrue(text.isReady, "\(name): text is selected")
+            XCTAssertEqual(editor.selectedTextForTesting, word)
+            checkOnlyTouchesFind(editor, c, "\(name) selected")
+            let caret = text.caretRect(for: text.beginningOfDocument)
+            XCTAssertEqual(caret.width, 0, "\(name): no caret to see")
+            XCTAssertGreaterThan(caret.height, 0, name)
+            let at = text.convert(editor.screenPointForTesting(c), from: editor.view)
+            XCTAssertNotNil(text.closestPosition(to: at), name)
+            text.penMoved(to: text.convert(at, to: text.superview))
+            XCTAssertNil(text.closestPosition(to: at), "\(name): none for the Pencil held over it")
+            text.penLeft()
+            XCTAssertEqual(text.selectionRects(for: try XCTUnwrap(text.selectedTextRange)).count, 1, "\(name): the handles' rectangles")
+
+            // The selection ended: all gone.
+            text.clear()
+            checkBare(editor, "\(name): the selection ended")
+            checkOnlyTouchesFind(editor, c, "\(name) ended")
         }
-        XCTAssertNil(hit(Event(.hover, .pencil)), "held over the text")
-        XCTAssertTrue(hit(Event(.touches, .direct)) === text, "a finger on it")
-        XCTAssertNil(hit(Event(.hover, .pencil)), "held over it after a finger, too")
-        for case let pointer as UIPointerInteraction in text.interactions { XCTAssertFalse(pointer.isEnabled) }
-        XCTAssertTrue(hit(Event(.hover, .indirectPointer)) === text, "a trackpad")
-        // Text selected: the Pencil held over the selection neither.
-        XCTAssertTrue(editor.selectTextForTesting(at: word))
-        XCTAssertNil(hit(Event(.hover, .pencil)))
-        XCTAssertNotNil(hit(Event(.touches, .direct)))
-        XCTAssertEqual(editor.selectedTextForTesting, TextSelectProbe.pdfWord)
+
+        // A finger that selected nothing: gone a moment after it lifts (a second tap may come).
+        spin(0.2)  // (the Pencil was here a moment ago)
+        let c = try middle(pdf, TextSelectProbe.pdfWord)
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .direct)))
+        text.fingerForTesting(down: true)
+        text.fingerForTesting(down: false)
+        XCTAssertTrue(text.isReady)
+        spin(TextSelectionView.lingers + 0.2)
+        checkBare(editor, "after a tap")
+        // At once when the Pencil comes; and also when the touch never came.
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .direct)))
+        text.fingerForTesting(down: true)
+        text.fingerForTesting(down: false)
+        text.penMoved(to: .zero)
+        checkBare(editor, "the Pencil came")
+        text.penLeft()
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .direct)))
+        spin(TextSelectionView.lingers + 0.2)
+        checkBare(editor, "no touch came")
+    }
+
+    /// The Pencil's own touch on text: nothing is put on for it (it writes, as fast as ever).
+    func testNothingIsPutOnForThePencilsTouch() throws {
+        let (editor, window, _) = try open("ペンのタッチ")
+        defer { window.isHidden = true }
+        let text = editor.textSelection
+        let c = try middle(try XCTUnwrap(editor.pdfTextForTesting(0)), TextSelectProbe.pdfWord)
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .pencil)))
+        checkBare(editor, "the event tells")
+        // The event does not tell: it was held over this place just now.
+        let p = text.convert(text.convert(editor.screenPointForTesting(c), from: editor.view), to: text.superview)
+        text.penMoved(to: p)
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .direct)))
+        checkBare(editor, "held over it")
+        // Held over another place: this one is a finger's.
+        text.penMoved(to: CGPoint(x: p.x + 200, y: p.y))
+        XCTAssertNotNil(hit(editor, c, Event(.touches, .direct)))
+        XCTAssertTrue(text.isReady)
+    }
+
+    /// What iOS asked while the Pencil was held over: once each, kinds only.
+    func testWhatIsAskedOfTheTextIsNotedOnceWithoutTheText() throws {
+        let (editor, window, _) = try open("かざしの記録")
+        defer { window.isHidden = true }
+        HoverLog.forget()
+        defer { HoverLog.forget() }
+        let text = editor.textSelection
+        let c = try middle(try XCTUnwrap(editor.pdfTextForTesting(0)), TextSelectProbe.pdfWord)
+        text.penMoved(to: .zero)
+        for _ in 0..<50 {
+            _ = hit(editor, c, Event(.hover, .pencil))
+            _ = text.closestPosition(to: .zero)
+            _ = text.caretRect(for: text.beginningOfDocument)
+        }
+        let lines = HoverLog.linesForTesting
+        print("TEXTSELECT hover log: \(lines.sorted())")
+        XCTAssertEqual(lines.filter { $0.hasPrefix("hitTest event hover touch pencil / かざし中") && $0.hasSuffix("interaction なし") }.count, 1)
+        XCTAssertEqual(lines.filter { $0.hasPrefix("closestPosition / かざし中") }.count, 1)
+        XCTAssertEqual(lines.filter { $0.hasPrefix("caretRect / かざし中") }.count, 1)
+        XCTAssertFalse(lines.contains { $0.contains(TextSelectProbe.pdfWord) || $0.contains("かざしの記録") })
     }
 
     private func count(_ f: Frame, _ editor: InkNoteViewController, _ rect: CGRect, _ match: (SIMD3<Float>) -> Bool) -> Int {

@@ -1,5 +1,6 @@
 import PDFKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Web addresses in a text box's text: found each time the text is drawn or tapped (the note keeps
 /// only the text). iOS's own finder (`NSDataDetector`, links), web pages only (http / https; "www."
@@ -284,6 +285,11 @@ final class PDFText: SelectableText {
 /// magnifier and menu. A clear view in the scroll view over the text chosen (`source`); it takes
 /// touches only on text and on the selection (others go on to the page). Its own coordinates:
 /// the text's own space times the zoom (so the handles keep their size), turned with a box.
+///
+/// The interaction is there only while a finger touches text (put on in the touch's hit test,
+/// before iOS collects the gestures the touch goes to) and while text is selected. Else the view
+/// has no interaction and no text at all: a Pencil held over text finds nothing that could show a
+/// text cursor, however iOS looks for it.
 final class TextSelectionView: UIView, UITextInput {
     /// The text under a point of the scroll view (nil: none there; this view then takes no touch).
     var finder: ((CGPoint) -> SelectableText?)?
@@ -312,7 +318,20 @@ final class TextSelectionView: UIView, UITextInput {
     static var emptyIsCaret = false
     private var zoom: CGFloat = 1
     private var selected = NSRange(location: 0, length: 0)
-    private let interaction = UITextInteraction(for: .nonEditable)
+    /// iOS's text interaction (nil: not on the view).
+    private var interaction: UITextInteraction?
+    /// A finger is on the view; or its touch was just hit-tested and is about to come.
+    private var fingerDown = false, fingerExpected = false
+    /// Each look whether the interaction can go replaces the one before.
+    private var settleNumber = 0
+    /// How long after the finger the interaction stays (a double tap selects a word).
+    static let lingers: TimeInterval = 0.5
+    private let fingers = FingerWatch()
+    private let penHover = PenHover()
+    /// The Pencil held over the page: where last (the scroll view's points), when it left (nil:
+    /// still there).
+    private var pen: (at: CGPoint, left: TimeInterval?)?
+    private var penIsOver: Bool { pen != nil && pen?.left == nil }
     private let noKeyboard = UIView(frame: .zero)
 
     static func isSpace(_ c: unichar) -> Bool {
@@ -325,41 +344,171 @@ final class TextSelectionView: UIView, UITextInput {
         // The selection's colour as in Safari (the system's blue, not the app's tint).
         tintColor = .systemBlue
         accessibilityIdentifier = "textSelection"
-        interaction.textInput = self
-        addInteraction(interaction)
+        fingers.onChange = { [weak self] in self?.fingerChanged($0) }
+        fingers.cancelsTouchesInView = false
+        fingers.delaysTouchesEnded = false
+        fingers.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(fingers)
+        penHover.addTarget(self, action: #selector(penHovered(_:)))
         inputAssistantItem.leadingBarButtonGroups = []
         inputAssistantItem.trailingBarButtonGroups = []
-        fingersOnly()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// The interaction's gestures take fingers only: the Pencil writes on text as anywhere.
+    /// Nothing of it follows a pointer or anything held over the text.
     private func fingersOnly() {
-        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        for g in (gestureRecognizers ?? []) + interaction.gesturesForFailureRequirements where g.allowedTouchTypes != fingers {
-            g.allowedTouchTypes = fingers
+        let direct = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        let gestures: [UIGestureRecognizer] = (gestureRecognizers ?? []) + (interaction?.gesturesForFailureRequirements ?? [])
+        for g in gestures {
+            if g.allowedTouchTypes != direct { g.allowedTouchTypes = direct }
+            if g is UIHoverGestureRecognizer, g.isEnabled { g.isEnabled = false }
+        }
+        for case let pointer as UIPointerInteraction in interactions where pointer.isEnabled { pointer.isEnabled = false }
+    }
+
+    // MARK: The interaction, there only for a finger
+
+    /// The interaction is on the view.
+    var isReady: Bool { interaction != nil }
+
+    private func attach() {
+        if interaction == nil {
+            let made = UITextInteraction(for: .nonEditable)
+            made.textInput = self
+            addInteraction(made)
+            interaction = made
+        }
+        fingersOnly()
+    }
+
+    /// The interaction and all that came with it gone, and the text let go, unless a finger is
+    /// there or text is selected.
+    private func detachIfIdle() {
+        guard interaction != nil, !fingerDown, !fingerExpected, !hasSelectedText else { return }
+        if isFirstResponder { _ = resignFirstResponder() }
+        if let interaction { removeInteraction(interaction) }
+        interaction = nil
+        for left in interactions { removeInteraction(left) }
+        for left in gestureRecognizers ?? [] where left !== fingers { removeGestureRecognizer(left) }
+        source = nil
+        selected = NSRange(location: 0, length: 0)
+        transform = .identity
+        bounds = .zero
+    }
+
+    /// A finger's touch is about to come to the view (its hit test).
+    private func expectFinger() {
+        fingerExpected = true
+        attach()
+        settleLater()
+    }
+
+    private func fingerChanged(_ down: Bool) {
+        fingerDown = down
+        fingerExpected = false
+        if down { settleNumber += 1 } else { settleLater() }
+    }
+
+    private func settleLater(_ delay: TimeInterval = TextSelectionView.lingers) {
+        settleNumber += 1
+        let number = settleNumber
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.settleNumber == number else { return }
+            self.fingerExpected = false
+            self.detachIfIdle()
         }
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        fingersOnly()
-        setPointer(false)
+    /// Tests: as a finger put down on the view, or lifted.
+    func fingerForTesting(down: Bool) { fingerChanged(down) }
+
+    /// Follows the fingers on the view; never recognizes anything and stands in no gesture's way.
+    private final class FingerWatch: UIGestureRecognizer {
+        var onChange: ((Bool) -> Void)?
+        private var down = 0
+
+        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            if down == 0 { onChange?(true) }
+            down += touches.count
+        }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lifted(touches.count) }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lifted(touches.count) }
+        private func lifted(_ count: Int) {
+            down = max(down - count, 0)
+            if down == 0 { state = .failed }
+        }
+        override func reset() {
+            super.reset()
+            down = 0
+            onChange?(false)
+        }
     }
 
-    /// The pointer turned into a text cursor over the text: for a mouse or trackpad only. The
-    /// Pencil held over the page moves the same pointer, but it writes there as anywhere.
-    private func setPointer(_ on: Bool) {
-        for case let pointer as UIPointerInteraction in interactions where pointer.isEnabled != on { pointer.isEnabled = on }
+    // MARK: The Pencil held over the page
+
+    private final class PenHover: UIHoverGestureRecognizer {
+        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
     }
 
-    /// Something held over the screen that is not a mouse or trackpad (so: the Pencil).
-    static func isPencilHover(_ event: UIEvent?) -> Bool {
-        guard let event, event.type == .hover else { return false }
-        let touches = event.allTouches ?? []
-        return touches.isEmpty || touches.contains { $0.type != .indirectPointer }
+    override func willMove(toSuperview new: UIView?) {
+        super.willMove(toSuperview: new)
+        penHover.view?.removeGestureRecognizer(penHover)
+        penHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        penHover.cancelsTouchesInView = false
+        new?.addGestureRecognizer(penHover)
+    }
+
+    @objc private func penHovered(_ hover: UIHoverGestureRecognizer) {
+        guard let superview else { return }
+        switch hover.state {
+        case .began, .changed: penMoved(to: hover.location(in: superview))
+        default: penLeft()
+        }
+    }
+
+    /// The Pencil is held over `p` (the scroll view's points).
+    func penMoved(to p: CGPoint) {
+        let came = !penIsOver
+        pen = (p, nil)
+        guard came else { return }
+        HoverLog.note(1) {
+            // Whatever else around here could show a cursor.
+            var around: [String] = []
+            var view: UIView? = superview
+            while let v = view {
+                if !v.interactions.isEmpty { around.append("\(type(of: v)):\(HoverLog.interactions(v))") }
+                view = v.superview
+            }
+            return "ペンのかざしを検出 / まわりの interaction \(around.isEmpty ? "なし" : around.joined(separator: " < "))"
+        }
+        // (No waiting for a second tap.)
+        detachIfIdle()
+    }
+
+    func penLeft() { pen?.left = ProcessInfo.processInfo.systemUptime }
+
+    /// The touch hit-tested at `point` is the Pencil's: the event says so, or it was held over
+    /// this very place a moment ago. (Nothing is put on for it: it writes.)
+    private func isPens(_ event: UIEvent, _ point: CGPoint) -> Bool {
+        if let touches = event.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) { return true }
+        guard let pen, let superview else { return false }
+        if let left = pen.left, ProcessInfo.processInfo.systemUptime - left > 0.15 { return false }
+        let p = convert(point, to: superview)
+        return hypot(p.x - pen.at.x, p.y - pen.at.y) < 40
+    }
+
+    /// What was asked while no finger touches (`HoverLog`).
+    private func noteAsked(_ number: Int, _ what: () -> String) {
+        guard !fingerDown, !fingerExpected else { return }
+        HoverLog.note(number * 1000 + (penIsOver ? 100 : 0) + (hasSelectedText ? 200 : 0) + min(interactions.count, 99)) {
+            "\(what()) / かざし\(penIsOver ? "中" : "なし") / 選択\(hasSelectedText ? "あり" : "なし") / interaction \(HoverLog.interactions(self))"
+        }
     }
 
     var hasSelectedText: Bool { source != nil && selected.length > 0 }
@@ -396,9 +545,10 @@ final class TextSelectionView: UIView, UITextInput {
         inputDelegate?.textWillChange(self)
         source = nil
         inputDelegate?.textDidChange(self)
+        detachIfIdle()
     }
 
-    /// The selection gone (the text kept).
+    /// The selection gone (and, no finger there, the interaction and the text with it).
     func clear() {
         guard selected.length > 0 || isFirstResponder else { return }
         inputDelegate?.selectionWillChange(self)
@@ -407,10 +557,12 @@ final class TextSelectionView: UIView, UITextInput {
         refresh()
         if isFirstResponder { _ = resignFirstResponder() }
         onChange?()
+        detachIfIdle()
     }
 
     /// Selects `range` (tests; as a long press on it).
     func selectRange(_ range: NSRange) {
+        attach()
         inputDelegate?.selectionWillChange(self)
         selected = range
         selectionBegan = ProcessInfo.processInfo.systemUptime
@@ -433,15 +585,16 @@ final class TextSelectionView: UIView, UITextInput {
     private func own(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / max(zoom, 0.0001), y: p.y / max(zoom, 0.0001)) }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isUserInteractionEnabled, !isHidden, let superview, let finder else { return nil }
-        if Self.isPencilHover(event) {
-            setPointer(false)
+        // Only a touch finds this view: nothing held over it, no pointer, no other question.
+        guard let event, event.type == .touches else {
+            noteHit(event)
             return nil
         }
-        if event?.type == .hover { setPointer(true) }
-        fingersOnly()
+        guard isUserInteractionEnabled, !isHidden, let superview, let finder else { return nil }
+        let pens = isPens(event, point)
         // On the selection or near it (its handles): the interaction's.
         if hasSelectedText, selectionRectsNow.contains(where: { $0.insetBy(dx: -36, dy: -36).contains(point) }) {
+            if !pens { expectFinger() }
             return super.hitTest(point, with: event) ?? self
         }
         // Elsewhere while text is selected: on to the page (it scrolls, zooms; a tap ends the
@@ -451,9 +604,20 @@ final class TextSelectionView: UIView, UITextInput {
             log?("hit none")
             return nil
         }
+        if pens { return self }
         if text !== source, let place = placer { place(text) }
+        expectFinger()
         log?("hit \(text is BoxText ? "box" : "pdf") \(Int(point.x)),\(Int(point.y)) in \(Int(bounds.width))x\(Int(bounds.height))")
         return self
+    }
+
+    private func noteHit(_ event: UIEvent?) {
+        var kinds = 0
+        for touch in event?.allTouches ?? [] { kinds |= 1 << min(max(touch.type.rawValue, 0), 7) }
+        noteAsked(10_000 + (event.map { $0.type.rawValue + 1 } ?? 0) * 256 + kinds, {
+            let touches = Set((event?.allTouches ?? []).map { HoverLog.name($0.type) }).sorted()
+            return "hitTest event \(HoverLog.name(event?.type)) touch \(touches.isEmpty ? "なし" : touches.joined(separator: ","))"
+        })
     }
 
     /// Places this view over a text found by a touch.
@@ -461,7 +625,7 @@ final class TextSelectionView: UIView, UITextInput {
 
     // MARK: Menu
 
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { isReady }
     override var inputView: UIView? { noKeyboard }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -543,6 +707,8 @@ final class TextSelectionView: UIView, UITextInput {
             return selected.length > 0 || Self.emptyIsCaret ? Span(selected.location, NSMaxRange(selected)) : nil
         }
         set {
+            // (Set by iOS, in the middle of its own work: the interaction goes a little later.)
+            defer { if selected.length == 0, !fingerDown, !fingerExpected { settleLater() } }
             guard let r = newValue as? Span else {
                 selected = NSRange(location: 0, length: 0)
                 onChange?()
@@ -626,9 +792,12 @@ final class TextSelectionView: UIView, UITextInput {
 
     func caretRect(for position: UITextPosition) -> CGRect { timed { caretRectNow(position) } }
     private func caretRectNow(_ position: UITextPosition) -> CGRect {
+        noteAsked(2, { "caretRect" })
         guard let source else { return .null }
         var r = scaled(source.caretRect(index(position)))
-        r.size.width = 2
+        // No finger there: a caret that cannot be seen (the text is read only; the handles are
+        // drawn from the selection's rectangles).
+        r.size.width = fingerDown || fingerExpected ? 2 : 0
         log?("caret \(index(position)) \(Int(r.minX)),\(Int(r.minY)) h\(Int(r.height))")
         return r
     }
@@ -643,6 +812,9 @@ final class TextSelectionView: UIView, UITextInput {
 
     func closestPosition(to point: CGPoint) -> UITextPosition? { timed { closestNow(point) } }
     private func closestNow(_ point: CGPoint) -> UITextPosition? {
+        noteAsked(3, { "closestPosition" })
+        // The Pencil held over selected text asks for no place in it.
+        if penIsOver, !fingerDown, !fingerExpected { return nil }
         guard let source else { return nil }
         let i = source.closestIndex(own(point))
         log?("closest \(Int(point.x)),\(Int(point.y)) -> \(i)")
