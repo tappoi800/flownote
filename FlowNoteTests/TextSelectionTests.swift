@@ -336,6 +336,104 @@ final class TextSelectionTests: XCTestCase {
         checkBare(editor, "no touch came")
     }
 
+    /// A finger put down at `c` (as iOS: the hit test, the page's tap, the touch), `during` while
+    /// it is down, lifted: the page's tap recognized too.
+    private func touch(_ editor: InkNoteViewController, _ c: CGPoint, during: () -> Void = {}) {
+        let text = editor.textSelection
+        _ = hit(editor, c, Event(.touches, .direct))
+        editor.tapLandedForTesting(at: c)
+        text.fingerForTesting(down: true)
+        during()
+        text.fingerForTesting(down: false)
+        editor.tapEndedForTesting(at: c)
+    }
+
+    /// A finger put down on the selection or a handle never ends it, whatever it or iOS does;
+    /// one put down elsewhere does.
+    func testOnlyAFingerPutDownOffTheSelectionEndsIt() throws {
+        let (editor, window, _) = try open("つまみ")
+        defer { window.isHidden = true }
+        let text = editor.textSelection
+        let box = try writeBox(editor, "I select a word here", at: 0.02, 0.5)
+        let pdf = try XCTUnwrap(editor.pdfTextForTesting(0))
+        let page = editor.pageFrameForTesting(0)
+        let away = CGPoint(x: page.midX, y: page.minY + page.height * 0.85)
+        // A word; the text's first (left edge); one letter (the handles lie on each other).
+        for (name, source, range) in [("pdf", pdf as SelectableText, pdf.string.range(of: TextSelectProbe.pdfWord)),
+                                      ("line start", pdf, pdf.string.range(of: "The")),
+                                      ("box", box, box.string.range(of: "select")),
+                                      ("one letter", box, NSRange(location: 0, length: 1))] {
+            func pick() throws {
+                let r = try XCTUnwrap(source.lineRects(range).first)
+                XCTAssertTrue(editor.selectTextForTesting(at: CGPoint(x: r.midX, y: r.midY).applying(source.toCanvas), range: range), name)
+            }
+            func canvas(_ p: CGPoint) -> CGPoint { editor.canvasForScreenPointForTesting(text.convert(p, to: editor.view)) }
+            try pick()
+            let line = try XCTUnwrap(text.selectionRectsNow.first)
+            let left = CGPoint(x: line.minX - 6, y: line.minY - 8), right = CGPoint(x: line.maxX + 6, y: line.maxY + 8)
+            XCTAssertEqual(text.place(at: left), .handle, name)
+            XCTAssertEqual(text.place(at: right), .handle, name)
+            XCTAssertTrue(text.place(at: CGPoint(x: line.midX, y: line.midY)).keeps, name)
+            XCTAssertEqual(text.place(at: CGPoint(x: line.midX, y: line.maxY + 60)), .outside, name)
+
+            for (where_, p) in [("left", left), ("right", right), ("middle", CGPoint(x: line.midX, y: line.midY))] {
+                let c = canvas(p)
+                // Nothing changed while it was down.
+                touch(editor, c)
+                XCTAssertEqual(text.selectedRangeNow, range, "\(name) \(where_): touched only")
+                // iOS ends it while the finger is down, and after it lifted.
+                touch(editor, c) {
+                    text.selectedTextRange = nil
+                    text.selectedTextRange = TextSelectionView.Span(range.location, range.location)
+                }
+                text.selectedTextRange = nil
+                XCTAssertEqual(text.selectedRangeNow, range, "\(name) \(where_): kept")
+                spin(0.1)
+                text.selectedTextRange = nil
+                XCTAssertEqual(text.selectedRangeNow, range, "\(name) \(where_): kept a moment later")
+                XCTAssertTrue(text.isFirstResponder, "\(name) \(where_): the handles are active")
+                XCTAssertTrue(try XCTUnwrap(text.lastNoteForTesting).contains("残した"))
+            }
+
+            // Moved, empty on the way (one handle passes the other), ended by iOS: the last range.
+            let last = NSRange(location: range.location, length: range.length + 2)
+            touch(editor, canvas(right)) {
+                text.selectedTextRange = TextSelectionView.Span(range.location, range.location)
+                XCTAssertEqual(text.selectedRangeNow, range, name)
+                text.selectedTextRange = TextSelectionView.Span(last.location, NSMaxRange(last))
+                text.selectedTextRange = nil
+            }
+            XCTAssertEqual(text.selectedRangeNow, source.selectable(last), "\(name): the last range")
+            spin(0.7)
+            XCTAssertEqual(text.selectedRangeNow, source.selectable(last), "\(name): and stays")
+            XCTAssertTrue(text.isReady, name)
+
+            // Elsewhere: ended, right after the touch before too; all gone.
+            touch(editor, canvas(right))
+            touch(editor, away)
+            XCTAssertFalse(text.hasSelectedText, "\(name): a tap elsewhere")
+            let line2 = try XCTUnwrap(text.lastNoteForTesting)
+            XCTAssertTrue(line2.contains("ページのタップ") && line2.contains("指を置いた場所 外"), line2)
+            checkBare(editor, "\(name): ended")
+            spin(TextSelectionView.lingers + 0.1)
+            checkBare(editor, "\(name): still")
+
+            // Long after a touch, iOS may end it (noted); so does the Pencil.
+            try pick()
+            text.selectedTextRange = nil
+            XCTAssertFalse(text.hasSelectedText, name)
+            XCTAssertTrue(try XCTUnwrap(text.lastNoteForTesting).contains("iOSからの変更"))
+            try pick()
+            touch(editor, canvas(right))
+            editor.handle(.down, [.init(location: away, time: 1)])
+            editor.handle(.cancel, [])
+            XCTAssertFalse(text.hasSelectedText, "\(name): the Pencil")
+            let line3 = try XCTUnwrap(text.lastNoteForTesting)
+            XCTAssertTrue(line3.contains("理由 ペン"), line3)
+            if range.length > 1 { XCTAssertFalse(line3.contains(source.string.substring(with: range)), line3) }
+        }
+    }
+
     /// The Pencil's own touch on text: nothing is put on for it (it writes, as fast as ever).
     func testNothingIsPutOnForThePencilsTouch() throws {
         let (editor, window, _) = try open("ペンのタッチ")

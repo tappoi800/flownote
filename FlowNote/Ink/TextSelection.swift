@@ -413,6 +413,7 @@ final class TextSelectionView: UIView, UITextInput {
         if isFirstResponder { _ = resignFirstResponder() }
         if let interaction { removeInteraction(interaction) }
         interaction = nil
+        menu = nil
         for left in interactions { removeInteraction(left) }
         for left in gestureRecognizers ?? [] where left !== fingers { removeGestureRecognizer(left) }
         source = nil
@@ -429,9 +430,14 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     private func fingerChanged(_ down: Bool) {
+        let lifted = fingerDown && !down
         fingerDown = down
         fingerExpected = false
         if down { settleNumber += 1 } else { settleLater() }
+        if lifted {
+            liftedAt = ProcessInfo.processInfo.systemUptime
+            restoreSoon()
+        }
     }
 
     private func settleLater(_ delay: TimeInterval = TextSelectionView.lingers) {
@@ -462,7 +468,9 @@ final class TextSelectionView: UIView, UITextInput {
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lifted(touches.count) }
         private func lifted(_ count: Int) {
             down = max(down - count, 0)
-            if down == 0 { state = .failed }
+            guard down == 0 else { return }
+            onChange?(false)
+            state = .failed
         }
         override func reset() {
             super.reset()
@@ -470,6 +478,140 @@ final class TextSelectionView: UIView, UITextInput {
             onChange?(false)
         }
     }
+
+    // MARK: Where the finger was put down
+
+    /// Where a finger was put down, by the selection there was at that moment. Only this decides
+    /// whether its touch may end the selection: not how far or how long it moved, nor whether the
+    /// range changed.
+    enum Place: String {
+        case handle = "つまみ", selection = "選択の上", outside = "外", nothingSelected = "選択なし"
+        var keeps: Bool { self == .handle || self == .selection }
+    }
+
+    /// Why a selection ended (the log).
+    enum End: String {
+        case pageTap = "ページのタップ", system = "iOSからの変更", pen = "ペン", other = "その他"
+    }
+
+    /// How far around the selection a touch is still its (the handles stick out of it).
+    private static let reach: CGFloat = 36
+    /// How long after the finger lifted iOS may still end the selection for that touch (its tap
+    /// waits for a second one).
+    static let keepsAfterLift: TimeInterval = 1
+    private var landed = Place.nothingSelected
+    private var landedAt: TimeInterval = 0, liftedAt: TimeInterval = 0
+    /// How often iOS tried to end the selection in this touch; when last.
+    private var refused = 0, refusedAt: TimeInterval = 0
+    private var restoring = false, restores = 0, restoreNumber = 0
+    /// When a menu for the selection was last put together (it asks for "copy").
+    private var menuAskedAt: TimeInterval = 0
+    private var menu: UIEditMenuInteraction?
+
+    private func isNear(_ point: CGPoint) -> Bool {
+        hasSelectedText && selectionRectsNow.contains { $0.insetBy(dx: -Self.reach, dy: -Self.reach).contains(point) }
+    }
+
+    /// What is at `point` (this view's coordinates).
+    func place(at point: CGPoint) -> Place {
+        guard hasSelectedText else { return .nothingSelected }
+        guard isNear(point) else { return .outside }
+        let lines = selectionRectsNow
+        func isHandle(_ x: CGFloat, _ line: CGRect) -> Bool {
+            abs(point.x - x) <= 22 && point.y >= line.minY - 24 && point.y <= line.maxY + 24
+        }
+        if let first = lines.first, isHandle(first.minX, first) { return .handle }
+        if let last = lines.last, isHandle(last.maxX, last) { return .handle }
+        return .selection
+    }
+
+    /// A finger is put down at `point` (its hit test; asked more than once for one touch). A
+    /// second finger changes nothing.
+    private func fingerLands(at point: CGPoint) {
+        guard !fingerDown else { return }
+        landed = place(at: point)
+        landedAt = ProcessInfo.processInfo.systemUptime
+        refused = 0
+        restores = 0
+        restoreNumber += 1
+    }
+
+    /// The touch now (or just lifted) began on the selection: iOS may not end it.
+    private var touchKeeps: Bool {
+        landed.keeps && hasSelectedText
+            && (fingerDown || fingerExpected || ProcessInfo.processInfo.systemUptime - liftedAt < Self.keepsAfterLift)
+    }
+
+    /// iOS set no selection, or an empty one, for a touch on the selection: the last range stays.
+    private func refuseEnd() {
+        refused += 1
+        refusedAt = ProcessInfo.processInfo.systemUptime
+        if refused == 1 { note("iOSが選択を消そうとしたので残した") }
+        if !fingerDown, !fingerExpected, !restoring { restoreSoon() }
+    }
+
+    /// The finger that was on the selection lifted: iOS is told again what is selected if it had
+    /// let it go, and the menu comes if iOS shows none itself.
+    private func restoreSoon() {
+        guard landed.keeps, hasSelectedText else { return }
+        restoreNumber += 1
+        let number = restoreNumber
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.canRestore(number) else { return }
+            self.tellAgain()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.canRestore(number), self.menuAskedAt < max(self.liftedAt, self.refusedAt) else { return }
+            self.showMenu()
+        }
+    }
+
+    private func canRestore(_ number: Int) -> Bool {
+        number == restoreNumber && landed.keeps && hasSelectedText && !fingerDown && !fingerExpected && window != nil
+    }
+
+    private func tellAgain() {
+        // (A few times at most: iOS may answer by ending it again.)
+        guard refused > 0 || !isFirstResponder, restores < 3 else { return }
+        restores += 1
+        restoring = true
+        if !isFirstResponder { _ = becomeFirstResponder() }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.selectionDidChange(self)
+        for case let display as UITextSelectionDisplayInteraction in interactions { display.isActivated = true }
+        refresh()
+        restoring = false
+    }
+
+    private func showMenu() {
+        guard let rect = menuRect else { return }
+        let shown = menu ?? UIEditMenuInteraction(delegate: self)
+        if menu == nil {
+            addInteraction(shown)
+            menu = shown
+            fingersOnly()
+        }
+        shown.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: rect.midX, y: rect.minY)))
+    }
+
+    /// The selection's part on the screen (nil: none).
+    private var menuRect: CGRect? {
+        guard let superview else { return nil }
+        let all = selectionRectsNow.reduce(CGRect.null) { $0.union($1) }
+        let seen = all.intersection(convert(superview.bounds, from: superview))
+        return seen.isNull || seen.isEmpty ? nil : seen
+    }
+
+    /// One line in the log that 「ログを書き出す」 gives: kinds only, no text, no names.
+    private func note(_ what: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let recent = fingerDown || fingerExpected || now - max(landedAt, liftedAt) < 2
+        let finger = recent ? "\(landed.rawValue)（置いてから\(String(format: "%.2f", now - landedAt))秒、\(fingerDown ? "触っている間" : "離したあと")）" : "なし"
+        let line = "文字選択の記録 \(what) / 指を置いた場所 \(finger)"
+        lastNoteForTesting = line
+        FrameLog.shared.append(line + "\n")
+    }
+    private(set) var lastNoteForTesting: String?
 
     // MARK: The Pencil held over the page
 
@@ -571,8 +713,12 @@ final class TextSelectionView: UIView, UITextInput {
     }
 
     /// The selection gone (and, no finger there, the interaction and the text with it).
-    func clear() {
+    func clear(_ why: End = .other) {
         guard selected.length > 0 || isFirstResponder else { return }
+        if selected.length > 0 { note("選択が消えた 理由 \(why.rawValue)") }
+        landed = .nothingSelected
+        restoreNumber += 1
+        menu?.dismissMenu()
         inputDelegate?.selectionWillChange(self)
         selected = NSRange(location: 0, length: 0)
         inputDelegate?.selectionDidChange(self)
@@ -614,8 +760,9 @@ final class TextSelectionView: UIView, UITextInput {
         }
         guard isUserInteractionEnabled, !isHidden, let superview, let finder else { return nil }
         let pens = isPens(event, point)
+        if !pens { fingerLands(at: point) }
         // On the selection or near it (its handles): the interaction's.
-        if hasSelectedText, selectionRectsNow.contains(where: { $0.insetBy(dx: -36, dy: -36).contains(point) }) {
+        if isNear(point) {
             if !pens { expectFinger() }
             return super.hitTest(point, with: event) ?? self
         }
@@ -631,6 +778,11 @@ final class TextSelectionView: UIView, UITextInput {
         expectFinger()
         log?("hit \(text is BoxText ? "box" : "pdf") \(Int(point.x)),\(Int(point.y)) in \(Int(bounds.width))x\(Int(bounds.height))")
         return self
+    }
+
+    /// The handles of a selection at the page's edge stick out of the view: they are its too.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || isNear(point)
     }
 
     private func noteHit(_ event: UIEvent?) {
@@ -651,7 +803,10 @@ final class TextSelectionView: UIView, UITextInput {
     override var inputView: UIView? { noKeyboard }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.copy(_:)) { return hasSelectedText }
+        if action == #selector(UIResponderStandardEditActions.copy(_:)) {
+            menuAskedAt = ProcessInfo.processInfo.systemUptime
+            return hasSelectedText
+        }
         let editing: [Selector] = [#selector(UIResponderStandardEditActions.cut(_:)), #selector(UIResponderStandardEditActions.paste(_:)),
                                    #selector(UIResponderStandardEditActions.delete(_:)), #selector(UIResponderStandardEditActions.select(_:)),
                                    #selector(UIResponderStandardEditActions.selectAll(_:))]
@@ -732,11 +887,18 @@ final class TextSelectionView: UIView, UITextInput {
             // (Set by iOS, in the middle of its own work: the interaction goes a little later.)
             defer { if selected.length == 0, !fingerDown, !fingerExpected { settleLater() } }
             guard let r = newValue as? Span else {
+                if touchKeeps { return refuseEnd() }
+                if hasSelectedText { note("選択が消えた 理由 \(End.system.rawValue) nil") }
                 selected = NSRange(location: 0, length: 0)
                 onChange?()
                 return
             }
             let a = min(max(r.a, 0), length), b = min(max(r.b, 0), length)
+            if a == b {
+                // (Also in the middle of a drag, one handle passing the other.)
+                if touchKeeps { return refuseEnd() }
+                if hasSelectedText { note("選択が消えた 理由 \(End.system.rawValue) 空の範囲") }
+            }
             let range = NSRange(location: a, length: b - a)
             selected = source?.selectable(range) ?? range
             log?("set \(a)-\(b)")
@@ -875,4 +1037,10 @@ final class TextSelectionView: UIView, UITextInput {
     var hasText: Bool { length > 0 }
     func insertText(_ text: String) {}
     func deleteBackward() {}
+}
+
+extension TextSelectionView: UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        menuRect ?? .null
+    }
 }
