@@ -20,6 +20,7 @@ final class TabSlide {
     private var began: CFTimeInterval?
     /// A layer with an animation of this name (put there as the closing starts).
     private weak var layer: CALayer?
+    private var marked = false
 
     deinit { layer?.removeAnimation(forKey: name) }
 
@@ -40,14 +41,18 @@ final class TabSlide {
         let spring = spring(key, from: from, to: to)
         spring.isRemovedOnCompletion = false
         layer.add(spring, forKey: name)
+        marked = true
     }
 
     /// When it started (nil: not on screen yet).
     var start: CFTimeInterval? {
         if began == nil {
-            if let shown = layer?.animation(forKey: name)?.beginTime, shown > 0 {
-                began = shown
-            } else if CACurrentMediaTime() - made > 2 {
+            if let animation = layer?.animation(forKey: name) {
+                if animation.beginTime > 0 { began = animation.beginTime }
+            } else if marked {
+                began = made  // (gone from its layer: it had begun)
+            }
+            if began == nil, CACurrentMediaTime() - made > 2 {
                 began = made  // (never shown: the app went away)
             }
         }

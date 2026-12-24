@@ -184,6 +184,31 @@ final class TabClosingTests: XCTestCase {
         }
     }
 
+    /// The tab left of the open one closed, then (its moves over) the open one, held at the left:
+    /// the moves before are not made once more, even with the first slide's animation gone.
+    func testMovesThatAreOverAreNotMadeAgain() {
+        start(5, selected: 1)
+        narrow(4, by: 98)
+        strip.scrollTabs(to: 98)
+        strip.onClose?(ids[0])
+        pause(0.3)
+        func forget(_ layer: CALayer) {
+            for key in layer.animationKeys() ?? [] where key.hasPrefix("tab-slide-") { layer.removeAnimation(forKey: key) }
+            layer.sublayers?.forEach(forget)
+        }
+        forget(strip.layer)
+        pause(0.7)
+        strip.scrollTabs(to: 98)
+        CATransaction.flush()
+        let before = strip.seenForTesting
+        XCTAssertEqual(before[0], ChromeStyle.tabFlare, accuracy: 0.5, "held at the left")
+        XCTAssertEqual(before[1], ChromeStyle.tabFlare + 98, accuracy: 0.5)
+        strip.onClose?(ids[0])
+        assertSeen(before, without: 0)
+        settle()
+        assertInRow()
+    }
+
     /// Held at the right edge; tabs on either side of a held one; one after another at all times.
     func testNothingJumpsWhateverIsClosed() {
         start(12, selected: 11)
