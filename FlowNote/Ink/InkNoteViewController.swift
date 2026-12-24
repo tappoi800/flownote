@@ -1224,6 +1224,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private var boxTexts: [ObjectIdentifier: BoxText] = [:]
     /// When the finger of the tap now ending touched down (`tappedCanvas`).
     private var tapTouchBegan: TimeInterval = 0
+    /// Where it was put down: on the selected text (or its handles), elsewhere.
+    private var tapPlace = TextSelectionView.Place.nothingSelected
     /// Web links opened (or, CI, only noted) and text copied, in order.
     private(set) var openedLinksForTesting: [URL] = []
     private(set) var copiedTextsForTesting: [String] = []
@@ -3057,7 +3059,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             finishResizing()
         }
         // The Pencil writes: text selected with a finger is let go.
-        if phase == .down, textSelection.hasSelectedText { textSelection.clear() }
+        if phase == .down, textSelection.hasSelectedText { textSelection.clear(.pen) }
         defer {
             if (phase == .up || phase == .cancel), inkView.live == nil, !afterPenUp.isEmpty {
                 let actions = afterPenUp
@@ -3995,16 +3997,35 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === tapToCommit { tapTouchBegan = touch.timestamp }
+        if gestureRecognizer === tapToCommit {
+            tapLanded(at: touch.location(in: scrollView), time: touch.timestamp)
+        }
         return true
     }
 
-    @objc private func tappedCanvas(_ tap: UITapGestureRecognizer) {
-        // The finger selected text while it was down (a long press): not a tap on the page.
-        if tapTouchBegan > 0, textSelection.selectionBegan >= tapTouchBegan { return }
-        overlay.hidePaste()
-        fingerTap(at: tap.location(in: contentView))
+    private func tapLanded(at p: CGPoint, time: TimeInterval) {
+        tapTouchBegan = time
+        tapPlace = textSelection.place(at: textSelection.convert(p, from: scrollView))
     }
+
+    @objc private func tappedCanvas(_ tap: UITapGestureRecognizer) {
+        tapEnded(at: tap.location(in: contentView))
+    }
+
+    private func tapEnded(at p: CGPoint) {
+        // Put down on the selected text or a handle: the selection's touch, whatever it did.
+        if tapPlace.keeps { return }
+        // The finger selected text while it was down (a long press): not a tap on the page.
+        if tapPlace == .nothingSelected, tapTouchBegan > 0, textSelection.selectionBegan >= tapTouchBegan { return }
+        overlay.hidePaste()
+        fingerTap(at: p)
+    }
+
+    /// Tests: the page's tap, its finger put down and lifted at canvas points.
+    func tapLandedForTesting(at c: CGPoint) {
+        tapLanded(at: contentView.convert(c, to: scrollView), time: ProcessInfo.processInfo.systemUptime)
+    }
+    func tapEndedForTesting(at c: CGPoint) { tapEnded(at: c) }
 
     @objc private func longPressed(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, !InkClipboard.shared.isEmpty else { return }
@@ -4482,7 +4503,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
         if textEditor == nil {
             // Text selected with a finger: a tap elsewhere only ends it (as in Safari).
             if textSelection.hasSelectedText {
-                textSelection.clear()
+                textSelection.clear(.pageTap)
                 return
             }
             // A web link (in a text box, or the PDF's): opened in Safari, whatever the tool.
