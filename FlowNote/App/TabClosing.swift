@@ -20,20 +20,39 @@ final class TabSlide {
     private var began: CFTimeInterval?
     /// A layer with an animation of this name (put there as the closing starts).
     private weak var layer: CALayer?
+    private var marked = false
+
+    deinit { layer?.removeAnimation(forKey: name) }
 
     /// The closed tab fades on the same spring.
     func fade(_ layer: CALayer) {
-        self.layer = layer
         layer.opacity = 0
-        layer.add(spring("opacity", from: 1, to: 0), forKey: name)
+        mark(layer, "opacity", from: 1, to: 0)
+    }
+
+    /// Only tells when it started (no tab is closing with it).
+    func mark(_ layer: CALayer) { mark(layer, "zPosition", from: 0, to: 0) }
+
+    /// The animation stays on the layer when it is over: the start is read from it, maybe only
+    /// then. (Gone, the slide counted as not begun, and its moves were made all over again when
+    /// the next tab was closed: everything jumped.)
+    private func mark(_ layer: CALayer, _ key: String, from: CGFloat, to: CGFloat) {
+        self.layer = layer
+        let spring = spring(key, from: from, to: to)
+        spring.isRemovedOnCompletion = false
+        layer.add(spring, forKey: name)
+        marked = true
     }
 
     /// When it started (nil: not on screen yet).
     var start: CFTimeInterval? {
         if began == nil {
-            if let shown = layer?.animation(forKey: name)?.beginTime, shown > 0 {
-                began = shown
-            } else if CACurrentMediaTime() - made > 2 {
+            if let animation = layer?.animation(forKey: name) {
+                if animation.beginTime > 0 { began = animation.beginTime }
+            } else if marked {
+                began = made  // (gone from its layer: it had begun)
+            }
+            if began == nil, CACurrentMediaTime() - made > 2 {
                 began = made  // (never shown: the app went away)
             }
         }
@@ -51,6 +70,7 @@ final class TabSlide {
         spring.initialVelocity = 0
         spring.fromValue = from
         spring.toValue = to
+        spring.fillMode = .backwards  // (never at the last place for a frame before it starts)
         spring.duration = Self.length
         spring.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         if let start { spring.beginTime = start }

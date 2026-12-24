@@ -609,6 +609,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         onPictureGone = nil
     }
 
+    /// Called once the visible pages are on screen, ink and PDF sharp.
+    var onSharpFrame: (() -> Void)?
+
+    private func checkSharpFrame() {
+        guard let done = onSharpFrame, layout != nil, visibleInkPending.isEmpty else { return }
+        onSharpFrame = nil
+        renderer.afterSharpFrame(done)
+    }
+
     /// Every display frame while the picture shows: once the visible ink is loaded, ask for a
     /// sharp frame; scrolled or zoomed meanwhile, the picture goes at once.
     private func checkPicture() {
@@ -1528,6 +1537,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let moved = renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
         updateMotion(moved: moved, at: link.targetTimestamp)
         checkPicture()
+        checkSharpFrame()
         // The first frame counts once the visible pages' ink is in it.
         if let done = onFirstFrame, visibleInkPending.isEmpty {
             onFirstFrame = nil

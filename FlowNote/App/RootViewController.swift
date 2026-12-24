@@ -822,7 +822,11 @@ final class RootViewController: UIViewController {
                 }
             }
             if Self.isDemoLaunch { onTabShownForCI?(editor, shown) }
+            if held != nil {
+                if shown { dropHeld() } else { editor.onSharpFrame = { [weak self] in self?.dropHeld() } }
+            }
         } else {
+            dropHeld()
             editor = nil
             // Under the fading note: the home screen's menu and header only, the lists (as last
             // shown) once the note is gone, then read again.
@@ -902,6 +906,22 @@ final class RootViewController: UIViewController {
             return
         }
         if byHand, tabs.count == 1, selected == index, editor != nil, view.window != nil { return closeLastTab(tabs[index].key) }
+        // Another tab than the one shown: only it goes; the note on screen is not touched at all.
+        if let s = selected, s != index, editor != nil {
+            letGo(index)
+            if s > index { selected = s - 1 }
+            refresh()
+            return saveSession()
+        }
+        // The neighbour comes: without a picture of its own to show first, the screen as it is
+        // stays until its first one is drawn.
+        if selected == index, editor != nil, tabs.count > 1, view.window != nil {
+            let neighbour = index + 1 < tabs.count ? index + 1 : index - 1
+            let hasPicture = tabNotes[neighbour] != nil && pictures.contains {
+                $0.noteID == tabs[neighbour].noteID && $0.state == tabs[neighbour].state
+            }
+            if !hasPicture, let seen = content.snapshotView(afterScreenUpdates: false) { hold(seen) }
+        }
         if let s = selected, let editor, s < tabs.count { tabs[s].state = editor.currentViewState() }
         if selected == index { editor?.finishForClosing() }
         let tab = letGo(index)
@@ -936,9 +956,33 @@ final class RootViewController: UIViewController {
         let note = tabNotes.remove(at: index)
         let tab = tabs.remove(at: index)
         if let note { NoteLibrary.shared.close(note) }
-        pictures.removeAll { $0.noteID == tab.noteID }
-        TileShelf.shared.remove(tab.noteID)
+        // (Unless another tab has the same note.)
+        if !tabs.contains(where: { $0.noteID == tab.noteID }) {
+            pictures.removeAll { $0.noteID == tab.noteID }
+            TileShelf.shared.remove(tab.noteID)
+        }
         return tab
+    }
+
+    /// The screen as it was, over the note coming in (touches go through to it): until that one's
+    /// first sharp frame, `longestHold` at most.
+    private var held: UIView?
+    private static let longestHold: TimeInterval = 0.2
+
+    private func hold(_ picture: UIView) {
+        dropHeld()
+        held = picture
+        picture.frame = content.frame
+        picture.isUserInteractionEnabled = false
+        view.insertSubview(picture, aboveSubview: content)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longestHold) { [weak self, weak picture] in
+            if let self, let picture, self.held === picture { self.dropHeld() }
+        }
+    }
+
+    private func dropHeld() {
+        held?.removeFromSuperview()
+        held = nil
     }
 
     private func keepPicture(_ view: UIView, noteID: UUID, state: NoteViewState?) {
@@ -1002,9 +1046,11 @@ final class RootViewController: UIViewController {
         if usesTabStrip {
             statusBand.isHidden = home
             tabStrip.isHidden = home
-            contentUnderStrip?.isActive = false
-            contentAtTop?.isActive = false
-            (home ? contentAtTop : contentUnderStrip)?.isActive = true
+            let place = home ? contentAtTop : contentUnderStrip
+            if place?.isActive == false {
+                (home ? contentUnderStrip : contentAtTop)?.isActive = false
+                place?.isActive = true
+            }
             setNeedsStatusBarAppearanceUpdate()
         } else {
             tabPanel?.isHidden = home

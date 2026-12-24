@@ -105,19 +105,152 @@ final class TabClosingTests: XCTestCase {
         XCTAssertEqual(strip.placesForTesting[9], before[10], accuracy: 0.5)
     }
 
-    /// The open tab held at the strip's edge stays there while another one closes.
-    func testAHeldOpenTabStaysAtItsEdge() {
+    /// The open tab held at the strip's edge goes from there to its own place as another closes.
+    func testAHeldOpenTabGoesToItsPlace() {
         start(12, selected: 0)
         strip.scrollTabs(to: 700)
         let before = strip.placesForTesting, first = ids
         pressClose(seenAt: before[6])
         XCTAssertEqual(closed, [first[6]])
-        XCTAssertEqual(strip.placesForTesting[0], before[0], accuracy: 0.5)
+        assertSeen(before, without: 6)
         settle()
-        XCTAssertEqual(strip.placesForTesting[0], before[0], accuracy: 0.5)
-        XCTAssertEqual(strip.placesForTesting[6], before[6], accuracy: 0.5, "the next one is under the finger")
-        // The same tabs told again: the strip does not jump back to the open one.
+        XCTAssertEqual(strip.offsetForTesting, 0)
+        assertInRow()
+        // The same tabs told again: the strip stays scrolled as it is.
+        strip.scrollTabs(to: 300)
         show()
-        XCTAssertEqual(strip.placesForTesting[6], before[6], accuracy: 0.5)
+        XCTAssertEqual(strip.offsetForTesting, 300)
+    }
+
+    /// Just after closing: the tabs left are where they were, as worked out and on the screen.
+    private func assertSeen(_ before: [CGFloat], without gone: Int? = nil, line: UInt = #line) {
+        var was = before
+        if let gone { was.remove(at: gone) }
+        CATransaction.flush()
+        let seen = strip.seenForTesting, places = strip.placesForTesting
+        guard seen.count == was.count else { return XCTFail("\(seen.count) tabs", line: line) }
+        for i in was.indices {
+            // (Worked out a moment later on a slow machine: a little on its way.)
+            let end = ChromeStyle.tabFlare + CGFloat(i) * ChromeStyle.tabWidth - strip.offsetForTesting
+            let near = 25 + 0.15 * abs(end - was[i])
+            XCTAssertEqual(places[i], was[i], accuracy: near, "tab \(i)", line: line)
+            XCTAssertEqual(seen[i], was[i], accuracy: near, "tab \(i) on screen", line: line)
+        }
+    }
+
+    /// Every tab at its own place, none over another.
+    private func assertInRow(line: UInt = #line) {
+        let places = strip.placesForTesting, seen = strip.seenForTesting
+        for i in places.indices {
+            XCTAssertEqual(places[i], ChromeStyle.tabFlare + CGFloat(i) * ChromeStyle.tabWidth - strip.offsetForTesting, accuracy: 0.5, line: line)
+            XCTAssertEqual(seen[i], places[i], accuracy: 0.5, line: line)
+        }
+        if strip.offsetForTesting < 0 { XCTFail("scrolled too far", line: line) }
+    }
+
+    /// The strip so wide that `count` tabs scroll by `by` points.
+    private func narrow(_ count: Int, by: CGFloat) {
+        strip.layoutIfNeeded()
+        let content = CGFloat(count) * ChromeStyle.tabWidth + 2 * ChromeStyle.tabFlare
+        strip.frame.size.width += content - by - strip.ciScrollView.bounds.width
+        strip.layoutIfNeeded()
+        strip.scrollTabs(to: 10_000)
+    }
+
+    private func pause(_ t: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
+
+    /// Four tabs, scrolled by 98, the open first one held at the left edge: closed. Also a second
+    /// after another tab was closed (its moves are over then, and not made again).
+    func testClosingTheHeldOpenTab() {
+        for afterAnother in [false, true] {
+            start(afterAnother ? 5 : 4, selected: 0)
+            narrow(4, by: 98)
+            if afterAnother {
+                strip.onClose?(ids[4])
+                pause(1)
+                strip.scrollTabs(to: 10_000)
+            }
+            XCTAssertEqual(ids.count, 4)
+            XCTAssertEqual(strip.offsetForTesting, 98, accuracy: 0.5)
+            let before = strip.placesForTesting
+            XCTAssertEqual(strip.seenForTesting[0], before[0], accuracy: 0.5)
+            XCTAssertEqual(before[0], ChromeStyle.tabFlare, accuracy: 0.5, "held at the left")
+            strip.onClose?(ids[0])
+            assertSeen(before, without: 0)
+            settle()
+            XCTAssertEqual(strip.offsetForTesting, 0, accuracy: 0.5)
+            assertInRow()
+            strip.frame.size.width = 1032
+        }
+    }
+
+    /// The tab left of the open one closed, then (its moves over) the open one, held at the left:
+    /// the moves before are not made once more, even with the first slide's animation gone.
+    func testMovesThatAreOverAreNotMadeAgain() {
+        start(5, selected: 1)
+        narrow(4, by: 98)
+        strip.scrollTabs(to: 98)
+        strip.onClose?(ids[0])
+        pause(0.3)
+        func forget(_ layer: CALayer) {
+            for key in layer.animationKeys() ?? [] where key.hasPrefix("tab-slide-") { layer.removeAnimation(forKey: key) }
+            layer.sublayers?.forEach(forget)
+        }
+        forget(strip.layer)
+        pause(0.7)
+        strip.scrollTabs(to: 98)
+        CATransaction.flush()
+        let before = strip.seenForTesting
+        XCTAssertEqual(before[0], ChromeStyle.tabFlare, accuracy: 0.5, "held at the left")
+        XCTAssertEqual(before[1], ChromeStyle.tabFlare + 98, accuracy: 0.5)
+        strip.onClose?(ids[0])
+        assertSeen(before, without: 0)
+        settle()
+        assertInRow()
+    }
+
+    /// Held at the right edge; tabs on either side of a held one; one after another at all times.
+    func testNothingJumpsWhateverIsClosed() {
+        start(12, selected: 11)
+        strip.scrollTabs(to: 0)
+        var before = strip.placesForTesting
+        strip.onClose?(ids[11])  // held at the right
+        assertSeen(before, without: 11)
+        settle()
+        assertInRow()
+        // On the left of the held open tab: it ends beside its neighbour, not over it.
+        selected = 3
+        show()
+        strip.scrollTabs(to: 10_000)
+        before = strip.placesForTesting
+        strip.onClose?(ids[1])
+        assertSeen(before, without: 1)
+        settle()
+        assertInRow()
+        // One after another, at different times into the moves before.
+        for wait in [0.05, 0.3, 0.65, 1, 1.6] {
+            strip.scrollTabs(to: 10_000)
+            pause(wait)
+            before = strip.placesForTesting
+            strip.onClose?(ids[2])
+            assertSeen(before, without: 2)
+        }
+        settle()
+        assertInRow()
+    }
+
+    /// Another tab opened while they move.
+    func testOpeningAnotherWhileTheyMove() {
+        start(12, selected: 0)
+        strip.scrollTabs(to: 700)
+        strip.onClose?(ids[5])
+        pause(0.05)
+        let before = strip.placesForTesting
+        selected = 10
+        show()
+        assertSeen(before)
+        settle()
+        assertInRow()
+        XCTAssertLessThanOrEqual(strip.placesForTesting[10] + ChromeStyle.tabWidth, strip.ciScrollView.bounds.width)
     }
 }
