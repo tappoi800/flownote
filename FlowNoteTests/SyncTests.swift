@@ -270,4 +270,135 @@ final class SyncTests: XCTestCase {
         deviceA.close(a)
         deviceB.close(b)
     }
+
+    // MARK: - Versions of one device, and versions iCloud kept apart
+
+    private func ink(_ id: UUID, _ revision: Int, _ device: String) -> String {
+        NoteFormat.pageInkFile(page: id, revision: revision, device: device)
+    }
+
+    func testAnEarlierSaveMissingInTheHistoryIsStillOlder() {
+        let id = UUID()
+        let old = page(ink(id, 2, "aaaa"), history: [ink(id, 1, "aaaa")], id: id)
+        var ours = toc([page(ink(id, 3, "aaaa"), history: [ink(id, 1, "aaaa")], id: id)])
+        let base = ours
+        XCTAssertEqual(NoteMerge.merge(base: base, ours: ours, theirs: toc([old])).toc.pages, ours.pages)
+        // With lines not saved yet over it.
+        ours.pages[0].history = [ink(id, 3, "aaaa"), ink(id, 1, "aaaa")]
+        ours.pages[0].ink = NoteMerge.unsaved + ink(id, 3, "aaaa")
+        let result = NoteMerge.merge(base: base, ours: ours, theirs: toc([old]))
+        XCTAssertEqual(result.toc.pages, ours.pages)
+        XCTAssertTrue(result.decisions.isEmpty)
+        // A later one never takes lines not saved yet away.
+        let later = page(ink(id, 4, "aaaa"), history: [ink(id, 3, "aaaa")], id: id)
+        XCTAssertEqual(NoteMerge.merge(base: base, ours: ours, theirs: toc([later])).toc.pages.count, 2)
+    }
+
+    func testVersionsWrittenApartAreBothKeptThoughOursIsSaved() {
+        let id = UUID(), start = ink(id, 1, "aaaa")
+        let ours = toc([page(ink(id, 2, "aaaa"), history: [start], id: id)])
+        let theirs = toc([page(ink(id, 2, "bbbb"), history: [start], id: id)])
+        // `base` is our own last save: they never saw it.
+        let result = NoteMerge.merge(base: ours, ours: ours, theirs: theirs, diverged: true)
+        XCTAssertEqual(result.toc.pages.map(\.ink), [ink(id, 2, "aaaa"), ink(id, 2, "bbbb")])
+        XCTAssertEqual(result.decisions.map(\.kind), [.keptBoth])
+        // Seen again (the version is not marked as dealt with yet): not a third time.
+        let again = NoteMerge.merge(base: result.toc, ours: result.toc, theirs: theirs, diverged: true)
+        XCTAssertEqual(again.toc.pages, result.toc.pages)
+        // A page only ours stays, a page trashed here stays in the trash.
+        var more = ours
+        more.pages.append(page(ink(UUID(), 1, "aaaa")))
+        more.trash = [TrashedPage(page: page("t1", id: UUID()), trashed: Date(timeIntervalSince1970: 1), after: nil)]
+        var before = theirs
+        before.pages.append(more.trash[0].page)
+        let kept = NoteMerge.merge(base: more, ours: more, theirs: before, diverged: true).toc
+        XCTAssertEqual(kept.pages.count, 3)
+        XCTAssertEqual(kept.trash, more.trash)
+        // An earlier version of our own: nothing changes.
+        let own = toc([page(start, id: id), page("gone")])
+        XCTAssertEqual(NoteMerge.merge(base: more, ours: more, theirs: own, diverged: true, own: true).toc.pages, more.pages)
+    }
+
+    /// A page file and a table of contents as another device wrote them, apart from `from`.
+    private func otherVersion(_ url: URL, from: NoteTOC, page index: Int, lines: [Float]) throws -> NoteTOC {
+        var toc = from
+        let old = toc.pages[index]
+        let file = ink(old.id, 7, "bbbb")
+        try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(PageInkFile(strokes: lines.map(stroke))), to: url.appendingPathComponent(file))
+        toc.pages[index].ink = file
+        toc.pages[index].history = [old.inkMark] + (old.history ?? [])
+        toc.modified = Date()
+        return toc
+    }
+
+    func testBothDevicesLinesStayWhicheverVersionICloudChose() throws {
+        for theirsChosen in [false, true] {
+            let device = NoteLibrary(root: root, policy: shared("aaaa"))
+            let url = try device.createBlank(title: "競合 \(theirsChosen)", pages: 2)
+            let a = try open(device, url)
+            settle { !a.hasUnsavedChanges }
+            let start = a.toc
+            a.apply([0: [stroke(31)]], origin: nil)
+            try a.saveNow()
+            let theirs = try otherVersion(url, from: start, page: 0, lines: [32])
+            var read = NoteDocument.StorageRead()
+            read.toc = theirsChosen ? theirs : a.savedTOC
+            read.conflicts = [theirsChosen ? a.savedTOC : theirs]
+            if theirsChosen {
+                try NoteFileStore.atomicWrite(NoteFormat.encoder().encode(theirs), to: url.appendingPathComponent(NoteFormat.tocFile))
+            }
+            a.apply(fromStorage: read)
+            XCTAssertEqual(a.pageCount, 3)
+            a.apply(fromStorage: read)
+            XCTAssertEqual(a.pageCount, 3, "looked at again")
+            try a.saveNow()
+            device.close(a)
+            XCTAssertEqual(try storedStrokes(url).map { $0[1] }.sorted(), [31, 32])
+        }
+    }
+
+    func testLinesKeptByAnEarlierBuildAreNotBroughtBackTwice() throws {
+        let device = NoteLibrary(root: root, policy: shared("aaaa"))
+        let url = try device.createBlank(title: "前の版の控え", pages: 2)
+        let a = try open(device, url)
+        settle { true }
+        a.apply([0: [stroke(41)]], origin: nil)
+        a.save()
+        NoteDocument.saveQueue.sync {}
+        var kept = try XCTUnwrap(UnsavedChanges.read(a.id, device: "aaaa"))
+        kept.files = nil
+        a.isDeleted = true
+        settle { !a.isSaving }
+        NoteDocument.saveQueue.sync {}
+        UnsavedChanges.write(kept)
+        let again = NoteLibrary(root: root, policy: shared("aaaa"))
+        let b = try open(again, url)
+        XCTAssertEqual(b.pageCount, 2)
+        settle { !b.hasUnsavedChanges }
+        again.close(b)
+        XCTAssertEqual(try storedStrokes(url).map { $0[1] }, [41])
+    }
+
+    func testTheLogSaysWhichVersionsWereKeptAndNoNames() throws {
+        FrameLog.shared.clear()
+        let deviceA = NoteLibrary(root: root, policy: shared("aaaa"))
+        let deviceB = NoteLibrary(root: root, policy: shared("bbbb"))
+        let url = try deviceA.createBlank(title: "ひみつの名前", pages: 2)
+        let a = try open(deviceA, url), b = try open(deviceB, url)
+        settle { true }
+        a.apply([0: [stroke(1)]], origin: nil)
+        try a.saveNow()
+        b.apply([0: [stroke(2)]], origin: nil)
+        b.storageChanged()
+        settle { b.pageCount == 3 }
+        try b.saveNow()
+        deviceA.close(a)
+        deviceB.close(b)
+        let log = try String(contentsOf: FrameLog.shared.flushedFileURL(), encoding: .utf8)
+        XCTAssertTrue(log.contains("両方残した"), log)
+        XCTAssertTrue(log.contains("ほかの端末が書いた"), log)
+        XCTAssertTrue(log.contains("きっかけ: "), log)
+        XCTAssertFalse(log.contains("ひみつ"))
+        FrameLog.shared.clear()
+    }
 }
