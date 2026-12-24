@@ -21,11 +21,25 @@ final class TabSlide {
     /// A layer with an animation of this name (put there as the closing starts).
     private weak var layer: CALayer?
 
+    deinit { layer?.removeAnimation(forKey: name) }
+
     /// The closed tab fades on the same spring.
     func fade(_ layer: CALayer) {
-        self.layer = layer
         layer.opacity = 0
-        layer.add(spring("opacity", from: 1, to: 0), forKey: name)
+        mark(layer, "opacity", from: 1, to: 0)
+    }
+
+    /// Only tells when it started (no tab is closing with it).
+    func mark(_ layer: CALayer) { mark(layer, "zPosition", from: 0, to: 0) }
+
+    /// The animation stays on the layer when it is over: the start is read from it, maybe only
+    /// then. (Gone, the slide counted as not begun, and its moves were made all over again when
+    /// the next tab was closed: everything jumped.)
+    private func mark(_ layer: CALayer, _ key: String, from: CGFloat, to: CGFloat) {
+        self.layer = layer
+        let spring = spring(key, from: from, to: to)
+        spring.isRemovedOnCompletion = false
+        layer.add(spring, forKey: name)
     }
 
     /// When it started (nil: not on screen yet).

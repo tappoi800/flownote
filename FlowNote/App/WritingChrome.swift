@@ -258,8 +258,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private let touches = TabTouches()
     /// The tab whose close mark was pressed (the light when it goes).
     private var pressedClose: UUID?
-    /// A tab was closed: the strip stays scrolled as it is until something else changes.
-    private var keepsScroll = false
+    /// The last of the moves under way (nil: every tab is at its place).
+    private var latest: TabSlide?
     fileprivate var openTabIndex: Int? { openIndex }
     fileprivate var tabWidthNow: CGFloat { tabWidth }
     fileprivate var scrollView: UIScrollView { scroll }
@@ -320,7 +320,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         // The window's size changed while a tab closes: at its last place at once.
-        if !leaving.isEmpty, laidOutWidth != bounds.width { settle() }
+        if latest != nil, laidOutWidth != bounds.width { settle() }
         laidOutWidth = bounds.width
         let home = homeX, h = bounds.height
         let line = home + ChromeStyle.tabsStart - ChromeStyle.homeCentre
@@ -375,7 +375,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             lineShown = x > lo + 0.5
         }
         // While tabs slide they are cut only at the strip's ends (the open tab lies over them).
-        if !leaving.isEmpty { (from, to) = (offset + f, offset + scroll.bounds.width) }
+        if latest != nil { (from, to) = (offset + f, offset + scroll.bounds.width) }
         startLine.isHidden = !lineShown
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -391,20 +391,15 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     }
 
     /// The tabs (titles, and an id each), the open one (nil: the library is shown). One tab less
-    /// than before: it closes (`close`); anything else is there at once.
+    /// than before: it closes (`close`); another one open meanwhile: the tabs go on from where
+    /// they are seen; anything else is there at once.
     func setTabs(_ titles: [String], ids: [UUID], selected: Int?) {
         let old = shown
         shown = (titles, ids, selected)
-        if old.ids == ids, drag == nil, !leaving.isEmpty || (keepsScroll && old.selected == selected) {
-            // The same tabs, still moving (or just closed one): not made again.
-            restyle()
-            if old.selected != selected {
-                keepsScroll = false
-                setNeedsLayout()
-                layoutIfNeeded()
-                scrollToOpenTab()
-            }
-            return
+        if old.ids == ids, tabs.count == ids.count, drag == nil {
+            // The same tabs: not made again (and the strip stays scrolled as it is).
+            if old.selected == selected { return restyle() }
+            if latest != nil { return openMeanwhile() }
         }
         if let gone = Self.closed(old.ids, ids), tabs.count == old.ids.count, drag == nil, window != nil, !isHidden,
            !UIAccessibility.isReduceMotionEnabled {
@@ -423,14 +418,12 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     /// Before a tab is dragged; when the theme changes.
     fileprivate func endClosing() {
         settle()
-        keepsScroll = false
     }
     fileprivate func makeAgain() { rebuild() }
 
     /// Every tab made again, each at its place.
     private func rebuild() {
         clearLeaving()
-        keepsScroll = false
         tabs.forEach { $0.removeFromSuperview() }
         tabs = shown.ids.map { id in
             let tab = StripTab(key: id)
@@ -445,8 +438,11 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     private func scrollToOpenTab() {
         guard let selected = openIndex, tabs.indices.contains(selected) else { return }
-        let r = CGRect(x: CGFloat(selected) * tabWidth, y: 0, width: tabWidth + 2 * ChromeStyle.tabFlare, height: 1)
-        scroll.scrollRectToVisible(r, animated: false)
+        // As little as it takes to show it (and its flares) at its own place.
+        let left = CGFloat(selected) * tabWidth, right = left + tabWidth + 2 * ChromeStyle.tabFlare
+        var x = max(scroll.contentOffset.x, right - scroll.bounds.width)
+        x = max(min(x, left, scroll.contentSize.width - scroll.bounds.width), 0)
+        if scroll.contentOffset.x != x { scroll.contentOffset.x = x }
         pinOpenTab()
     }
 
@@ -483,7 +479,8 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     /// The tab at `index` goes: the others slide from where they are seen to their new places, it
     /// stays by its left neighbour, goes under its right one and fades. The views are at their
-    /// last places at once; what is seen is the moves laid over them (`TabMoves`).
+    /// last places at once, the strip scrolled so that the open tab is at its own; what is seen
+    /// is the moves laid over them (`TabMoves`).
     private func close(_ index: Int) {
         // Those gone from sight already.
         for gone in leaving where gone.slide.isDone { gone.cut.removeFromSuperview() }
@@ -512,8 +509,9 @@ final class TabStripView: UIView, UIScrollViewDelegate {
         if scroll.isDecelerating { scroll.setContentOffset(scroll.contentOffset, animated: false) }
         restyle()
         setNeedsLayout()
+        latest = slide
         layoutIfNeeded()
-        pinOpenTab()
+        scrollToOpenTab()
         let now = scroll.contentOffset.x
         for (tab, x) in before where tab !== gone {
             tab.moves.add(slide, by: x - (tab.frame.minX - now))
@@ -527,6 +525,38 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             tab.natural = x
             tab.moves.add(slide, by: was - (x - now))
         }
+        placeLeaving()
+        gone.layoutIfNeeded()
+        if pressedClose == gone.key { gone.addLight() }
+        pressedClose = nil
+        slide.fade(gone.layer)
+        settleLater()
+    }
+
+    /// Another tab opened while they move: all go on from where they are seen, to where that one
+    /// shows at its own place.
+    private func openMeanwhile() {
+        let slide = TabSlide()
+        let offset = scroll.contentOffset.x
+        let before = tabs.map { ($0, $0.frame.minX - offset) }
+        if scroll.isDecelerating { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+        restyle()
+        setNeedsLayout()
+        latest = slide
+        layoutIfNeeded()
+        scrollToOpenTab()
+        let now = scroll.contentOffset.x
+        for (tab, x) in before {
+            tab.moves.add(slide, by: x - (tab.frame.minX - now))
+            tab.moves.play(on: tab.layer)
+        }
+        for item in leaving { item.tab.moves.add(slide, by: now - offset) }
+        placeLeaving()
+        slide.mark(closedTabs.layer)
+        settleLater()
+    }
+
+    private func placeLeaving() {
         for item in leaving {
             let tab = item.tab
             // Its right edge is the right neighbour's left one, wherever that goes.
@@ -539,12 +569,6 @@ final class TabStripView: UIView, UIScrollViewDelegate {
             moves.play(on: item.cut.layer)
             tab.moves.relative(to: moves).play(on: tab.layer)
         }
-        gone.layoutIfNeeded()
-        if pressedClose == gone.key { gone.addLight() }
-        pressedClose = nil
-        slide.fade(gone.layer)
-        keepsScroll = true
-        settleLater()
     }
 
     /// Where a tab's view is, in the scrolling tabs.
@@ -554,14 +578,14 @@ final class TabStripView: UIView, UIScrollViewDelegate {
 
     private func settleLater() {
         DispatchQueue.main.asyncAfter(deadline: .now() + TabSlide.length + 0.1) { [weak self] in
-            guard let self, let last = self.leaving.last else { return }
-            if last.slide.isDone { self.settle() } else { self.settleLater() }
+            guard let self, let latest = self.latest else { return }
+            if latest.isDone { self.settle() } else { self.settleLater() }
         }
     }
 
     /// Nothing moves any more: the closed tabs gone, the others at their places.
     private func settle() {
-        guard !leaving.isEmpty else { return }
+        guard latest != nil else { return }
         clearLeaving()
         pinOpenTab()
     }
@@ -569,6 +593,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     private func clearLeaving() {
         leaving.forEach { $0.cut.removeFromSuperview() }
         leaving = []
+        latest = nil
         for tab in tabs {
             tab.moves = TabMoves()
             tab.moves.play(on: tab.layer)
@@ -596,7 +621,7 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !leaving.isEmpty, drag == nil, isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point),
+        guard latest != nil, drag == nil, isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point),
               scroll.frame.contains(point) else { return super.hitTest(point, with: event) }
         if event == nil || event?.type == .touches { touches.target = seen(at: convert(point, to: scroll)) }
         return touches
@@ -611,6 +636,12 @@ final class TabStripView: UIView, UIScrollViewDelegate {
     /// Tests: each tab's left edge as seen (in the visible strip), and how many are closing.
     var placesForTesting: [CGFloat] { tabs.map { place($0) + $0.moves.shift - scroll.contentOffset.x } }
     var leavingForTesting: Int { leaving.count }
+    /// Tests: the same as the screen has it (the layers' presentation, moves and all).
+    var seenForTesting: [CGFloat] {
+        let offset = (scroll.layer.presentation() ?? scroll.layer).bounds.minX
+        return tabs.map { ($0.layer.presentation() ?? $0.layer).frame.minX - offset }
+    }
+    var offsetForTesting: CGFloat { scroll.contentOffset.x }
 }
 
 // MARK: Moving a tab (long press, then drag along the strip)
@@ -763,7 +794,7 @@ extension TabStripView {
             if commit, target != drag.index {
                 self.onMove?(drag.index, target)
             } else {
-                self.setTabs(self.shownTabs.titles, ids: self.shownTabs.ids, selected: self.shownTabs.selected)
+                self.makeAgain()
             }
         }
     }
