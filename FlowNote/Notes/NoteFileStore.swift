@@ -63,10 +63,19 @@ enum NoteFileStore {
     /// Opening a note: one coordinated read of the whole package (so iCloud, later, can finish
     /// bringing the note in first). Pages are then read as needed without coordinating each one.
     static func readTOCForOpening(at package: URL) throws -> NoteTOC {
-        var result: Result<NoteTOC, Error>?
+        try readTOCAndDigest(at: package).toc
+    }
+
+    /// The same, with the mark of the very bytes on storage (`write` returns the mark of what it
+    /// wrote: tells a version this device wrote from another device's).
+    static func readTOCAndDigest(at package: URL) throws -> (toc: NoteTOC, digest: String) {
+        var result: Result<(toc: NoteTOC, digest: String), Error>?
         var coordinationError: NSError?
         NSFileCoordinator().coordinate(readingItemAt: package, options: [], error: &coordinationError) { url in
-            result = Result { try readTOC(at: url) }
+            result = Result {
+                let data = try Data(contentsOf: url.appendingPathComponent(NoteFormat.tocFile))
+                return (try NoteTOC.decode(data), NoteDocument.sha256(data))
+            }
         }
         if let coordinationError { throw coordinationError }
         return try result!.get()
@@ -117,10 +126,13 @@ enum NoteFileStore {
     }
 
     /// Commits a save: new page files, then the table of contents (the commit point), then the
-    /// cover; finally removes files no longer referred to.
+    /// cover; finally removes files no longer referred to. Returns the mark of the table of
+    /// contents written (see `readTOCAndDigest`).
+    @discardableResult
     static func write(_ snapshot: Snapshot, to package: URL, presenter: NSFilePresenter? = nil,
-                      base: NoteTOC? = nil, policy: StoragePolicy = .local) throws {
+                      base: NoteTOC? = nil, policy: StoragePolicy = .local) throws -> String {
         precondition(!policy.readOnly, "nothing is written to a note in viewing-only mode")
+        let contents = try NoteFormat.encoder().encode(snapshot.toc)
         var writes = 0
         func step() throws {
             writes += 1
@@ -151,12 +163,13 @@ enum NoteFileStore {
                 try atomicWrite(data, to: url.appendingPathComponent(page.file))
             }
             try step()
-            try atomicWrite(NoteFormat.encoder().encode(snapshot.toc), to: url.appendingPathComponent(NoteFormat.tocFile))
+            try atomicWrite(contents, to: url.appendingPathComponent(NoteFormat.tocFile))
             if let thumbnail = snapshot.thumbnail ?? snapshot.makeThumbnail?() {
                 try? atomicWrite(thumbnail, to: url.appendingPathComponent(NoteFormat.thumbnailFile))
             }
             removeUnreferencedFiles(in: url, toc: snapshot.toc, base: base, policy: policy, keepImages: snapshot.keepImages)
         }
+        return NoteDocument.sha256(contents)
     }
 
     // MARK: - Unused PDFs (kept 7 days)
@@ -407,6 +420,9 @@ struct UnsavedChanges: Codable {
     var toc: NoteTOC
     /// The changed pages' strokes, by page id.
     var pages: [UUID: [PageStroke]]
+    /// The ink file each of these pages gets in the save this was kept for: when the note has it,
+    /// that save got through. (Missing in copies kept by build 114 and before.)
+    var files: [UUID: String]? = nil
     var kept: Date
 
     static var folder: URL {
