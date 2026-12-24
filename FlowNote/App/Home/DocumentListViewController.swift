@@ -717,6 +717,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             if atTop, !isFolder {
                 // The large title comes back: no small one meanwhile.
                 target.title = Self.titleRoom
+                setBigTitle()
                 navigationItem.titleView = UIView()
             }
             if atTop { keepBarClear() }
@@ -728,18 +729,23 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             show(target)
             return endMove(laysOut: onScreen && view.window != nil && navigationController?.topViewController === self)
         }
-        move = SelectionMove(from: look, to: target)
-        show(look)
+        // The very next frame is already on the way.
+        let begun = SelectionMove(from: look, to: target, start: CACurrentMediaTime())
+        move = begun
+        show(begun.look(at: begun.start + 1.0 / 120))
         if ticker == nil { ticker = FrameTicker { [weak self] link in self?.step(link) } }
     }
 
     private func step(_ link: CADisplayLink) {
         guard var move else { return endMove() }
-        let start = move.start ?? link.timestamp
-        move.start = start
-        self.move = move
+        if !move.seen {
+            // (However long the first frame took to make: on from there, no leap.)
+            move.seen = true
+            move.start = max(move.start, link.targetTimestamp - 2 * (link.targetTimestamp - link.timestamp))
+            self.move = move
+        }
         show(move.look(at: link.targetTimestamp))
-        if link.targetTimestamp - start >= SelectionMove.length { endMove() }
+        if link.targetTimestamp - move.start >= SelectionMove.length { endMove() }
     }
 
     /// The large title goes from the navigation bar at once; its picture and its room stay where
@@ -752,7 +758,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             let frame = real.convert(real.bounds, to: view)
             Self.titlePlace = (frame.minX, view.safeAreaInsets.top - frame.minY, real.font ?? Self.titlePlace.font)
         }
-        bigTitle.text = title
+        setBigTitle()
         knownTop = view.safeAreaInsets.top
         heldY = y
         collapsing = !isFolder
@@ -807,13 +813,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         doneButton.alpha = look.chosen
         titleClip.isHidden = look.title == 0
         if look.title > 0 {
-            let place = Self.titlePlace
             titleClip.frame = CGRect(x: 0, y: top, width: width, height: look.title)
-            bigTitle.text = title
-            bigTitle.font = place.font
-            bigTitle.textColor = .label
-            let size = bigTitle.intrinsicContentSize
-            bigTitle.frame = CGRect(x: place.x, y: look.title - place.up, width: min(size.width, max(width - place.x - 16, 0)), height: size.height)
+            bigTitle.frame.origin.y = look.title - Self.titlePlace.up
             bigTitle.alpha = 1 - look.chosen
         }
         let inset = selecting || move != nil || look.chosen > 0 ? HomeSelectionBar.height : 0
@@ -857,6 +858,17 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
                 collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: top), animated: laysOut)
             }
         }
+    }
+
+    /// The large title's picture, as the navigation bar has it (moved only up and down then).
+    private func setBigTitle() {
+        let place = Self.titlePlace
+        bigTitle.text = title
+        bigTitle.font = place.font
+        bigTitle.textColor = .label
+        let size = bigTitle.intrinsicContentSize
+        bigTitle.frame = CGRect(x: place.x, y: bigTitle.frame.minY,
+                                width: min(size.width, max(view.bounds.width - place.x - 16, 0)), height: size.height)
     }
 
     private func toTop() {
@@ -903,7 +915,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         let fade = CATransition()
         fade.type = .fade
         fade.duration = SelectionMove.length
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.timingFunction = SelectionMove.timing
         layer.add(fade, forKey: "selection-fade")
     }
 

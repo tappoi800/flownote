@@ -17,26 +17,25 @@ struct SelectionLook: Equatable {
 
 /// On its way from one look to another (started again from what is seen when turned round).
 struct SelectionMove {
-    static let length: CFTimeInterval = 0.35
+    /// A spring without bounce, 0.25 s (as `UIView.animate(springDuration: 0.25, bounce: 0)`):
+    /// quick from the first frame, soft at the end; still after `length`.
+    static let frequency = 2 * Double.pi / 0.25
+    static let length: CFTimeInterval = 0.42
+    /// The same curve for the fades run by Core Animation (over `length`; 2% off at most).
+    static var timing: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.3, 0.669, 0.019, 1) }
     var from: SelectionLook
     let to: SelectionLook
-    var start: CFTimeInterval?
+    var start: CFTimeInterval
+    /// Its first frame was timed (`step`).
+    var seen = false
 
-    func look(at time: CFTimeInterval) -> SelectionLook {
-        from.toward(to, Self.ease(CGFloat((time - (start ?? time)) / Self.length)))
-    }
+    func look(at time: CFTimeInterval) -> SelectionLook { from.toward(to, Self.way(after: time - start)) }
 
-    /// The standard ease in, ease out: the curve through (0.42, 0) and (0.58, 1).
-    static func ease(_ x: CGFloat) -> CGFloat {
-        if x <= 0 { return 0 }
-        if x >= 1 { return 1 }
-        var low: CGFloat = 0, high: CGFloat = 1
-        for _ in 0..<20 {
-            let t = (low + high) / 2, u = 1 - t
-            if 3 * u * u * t * 0.42 + 3 * u * t * t * 0.58 + t * t * t < x { low = t } else { high = t }
-        }
-        let t = (low + high) / 2
-        return t * t * (3 - 2 * t)
+    /// How much of the way is done after `t` seconds.
+    static func way(after t: CFTimeInterval) -> CGFloat {
+        guard t > 0 else { return 0 }
+        guard t < length else { return 1 }
+        return CGFloat(1 - (1 + frequency * t) * exp(-frequency * t))
     }
 }
 
