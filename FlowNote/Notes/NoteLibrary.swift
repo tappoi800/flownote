@@ -892,12 +892,26 @@ final class NoteLibrary {
         } else {
             document.closeHistory()
             document.save()
-            document.stopPresenting()
-            openNotes[document.id] = nil
-            // Its date, pages and cover in the lists, once it is saved.
-            let url = document.url
-            NoteDocument.saveQueue.async { [weak self] in self?.notesChanged([url]) }
+            if document.needsAnotherSave {
+                // Changed while a save was being written: open until that is saved too. Opened
+                // again meanwhile, it is the same note (read from storage it would miss these).
+                openNotes[document.id] = (document, 0)
+                document.save {
+                    guard let entry = self.openNotes[document.id], entry.document === document, entry.users == 0 else { return }
+                    self.letGo(document)
+                }
+            } else {
+                letGo(document)
+            }
         }
+    }
+
+    private func letGo(_ document: NoteDocument) {
+        document.stopPresenting()
+        openNotes[document.id] = nil
+        // Its date, pages and cover in the lists, once it is saved.
+        let url = document.url
+        NoteDocument.saveQueue.async { [weak self] in self?.notesChanged([url]) }
     }
 
     func openDocument(_ id: UUID) -> NoteDocument? { openNotes[id]?.document }

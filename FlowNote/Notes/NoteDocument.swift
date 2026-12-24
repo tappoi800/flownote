@@ -60,9 +60,18 @@ final class NoteDocument: NSObject {
     private var revisions: [UUID: Int] = [:]
     /// Pages changed since they were last saved.
     private var dirty: Set<UUID> = []
-    private var tocDirty = false
+    private var tocDirty = false { didSet { if tocDirty { tocChanges += 1 } } }
+    /// Counts the changes to the table of contents: one made while a save runs is not in it.
+    private var tocChanges = 0
     private var saveTimer: Timer?
-    private var saveInFlight = false
+    /// The save being written in the background, until this note has taken in how it ended.
+    private var running: SaveRun?
+    private var saveInFlight: Bool { running != nil }
+    /// How many saves of this note got through (what was read from storage before one is old).
+    private var savesDone = 0
+    /// The versions of the table of contents this device wrote since the note was opened
+    /// (`NoteFileStore.write`), newest last.
+    private var ownVersions: [String] = []
     private var saveAgain = false
     private(set) var lastSaveError: Error?
     /// Set when the note was deleted: nothing is written any more.
@@ -170,12 +179,12 @@ final class NoteDocument: NSObject {
         super.init()
         let toc = opening.toc, url = opening.url, policy = opening.policy
         for page in toc.pages {
-            revisions[page.id] = Self.revision(of: page.ink) ?? 0
+            revisions[page.id] = Self.revision(of: page)
         }
         // A version 1 note was read as version 2: write it back in the new form.
         if opening.needsUpgrade, !policy.readOnly { tocDirty = true }
         for entry in toc.trash {
-            revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0
+            revisions[entry.page.id] = Self.revision(of: entry.page)
         }
         // Pages in the trash longer than 30 days go for good.
         purgeExpiredTrash()
@@ -217,7 +226,7 @@ final class NoteDocument: NSObject {
         // right away, then whenever another device changes it.
         // Changes kept on this device from a save that never got through: back in, saved again.
         if let unsaved = opening.unsaved { recover(unsaved) }
-        if policy.shared { DispatchQueue.main.async { [weak self] in self?.storageChanged() } }
+        if policy.shared { DispatchQueue.main.async { [weak self] in self?.storageChanged(.opened) } }
         // Registering with the file coordination service waits on it: done off the main thread so
         // opening a note does not.
         Self.presenterQueue.async {
@@ -237,6 +246,7 @@ final class NoteDocument: NSObject {
     func stopPresenting() {
         guard presenting else { return }
         presenting = false
+        saveTimer?.invalidate()
         Self.presenterQueue.async { NSFileCoordinator.removeFilePresenter(self) }
     }
 
@@ -244,6 +254,12 @@ final class NoteDocument: NSObject {
 
     private static func revision(of file: String?) -> Int? {
         file.flatMap(NoteFormat.parsePageFile)?.revision
+    }
+
+    /// The highest number any ink file of this page had (a page emptied since has no file now;
+    /// its next one must not get the name of an earlier one).
+    private static func revision(of page: NotePage) -> Int {
+        ([page.inkMark] + (page.history ?? [])).compactMap { revision(of: $0) }.max() ?? 0
     }
 
     /// How this note's folder may be read and changed (shared with other devices, viewing only).
@@ -264,6 +280,10 @@ final class NoteDocument: NSObject {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var hasUnsavedChanges: Bool { !dirty.isEmpty || tocDirty || saveInFlight }
+    /// A save is being written.
+    var isSaving: Bool { saveInFlight }
+    /// A save is being written, and something was changed since that needs another one.
+    var needsAnotherSave: Bool { saveInFlight && saveAgain }
 
     // MARK: - Observers
 
@@ -714,7 +734,7 @@ final class NoteDocument: NSObject {
                 let at = restoreIndex(entry)
                 toc.trash.removeAll { $0.page.id == entry.page.id }
                 toc.pages.insert(entry.page, at: min(at, toc.pages.count))
-                if revisions[entry.page.id] == nil { revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0 }
+                if revisions[entry.page.id] == nil { revisions[entry.page.id] = Self.revision(of: entry.page) }
             }
         }
         return entries.compactMap { entry in toc.pages.firstIndex { $0.id == entry.page.id } }
@@ -1106,15 +1126,42 @@ final class NoteDocument: NSObject {
         return (snapshot, written)
     }
 
-    private func finishSave(_ snapshot: NoteFileStore.Snapshot, written: [UUID: Int], error: Error?) {
-        lastSaveError = error
-        guard error == nil else { return }  // stays dirty: the next save writes it again
+    /// One save: what it writes, and how it ended (set on the save queue; nil: the note is gone).
+    private final class SaveRun {
+        let snapshot: NoteFileStore.Snapshot
+        let written: [UUID: Int]
+        let tocChanges: Int
+        var outcome: Result<String, Error>?
+        init(_ snapshot: NoteFileStore.Snapshot, written: [UUID: Int], tocChanges: Int) {
+            self.snapshot = snapshot
+            self.written = written
+            self.tocChanges = tocChanges
+        }
+    }
+
+    private func startRun() -> SaveRun {
+        let changes = tocChanges
+        let (snapshot, written) = makeSnapshot()
+        return SaveRun(snapshot, written: written, tocChanges: changes)
+    }
+
+    private func finishSave(_ run: SaveRun) {
+        guard let outcome = run.outcome else { return }
+        lastSaveError = outcome.error
+        guard case .success(let digest) = outcome else { return }  // stays dirty: the next save writes it again
+        let snapshot = run.snapshot
+        savesDone += 1
+        ownVersions.append(digest)
+        if ownVersions.count > 200 { ownVersions.removeFirst() }
         if snapshot.makeThumbnail != nil || snapshot.thumbnail != nil { thumbnailOnDisk = true }
         savedTOC = snapshot.toc
         syncBase = snapshot.toc
         toc.formatVersion = snapshot.toc.formatVersion
-        for (id, revision) in written where revisions[id] == revision {
-            dirty.remove(id)
+        // What was saved is what the pages have in the note now, also those written on while it
+        // was being saved (these stay to be saved): their next version is written over this one,
+        // and its history must say so, or this one looks like another device's.
+        for (id, revision) in run.written {
+            if revisions[id] == revision { dirty.remove(id) }
             let saved = snapshot.toc.allPages.first(where: { $0.id == id })
             if let index = toc.pages.firstIndex(where: { $0.id == id }) {
                 toc.pages[index].ink = saved?.ink
@@ -1135,7 +1182,7 @@ final class NoteDocument: NSObject {
                 pendingAttachments[entry.id] = nil
             }
         }
-        if dirty.isEmpty { tocDirty = false }
+        if dirty.isEmpty, tocChanges == run.tocChanges { tocDirty = false }
         // Everything is in the note's folder now: the copy kept on this device goes.
         if policy.shared, dirty.isEmpty, !tocDirty {
             let id = self.id, device = policy.device
@@ -1153,13 +1200,14 @@ final class NoteDocument: NSObject {
         }
         let start = CACurrentMediaTime()
         let keep = unsavedChanges()
-        let (snapshot, written) = makeSnapshot()
+        let run = startRun()
         FrameLog.shared.mark(String(format: "自動保存（メインスレッドの部分 %.1fms、書き込みは裏）", (CACurrentMediaTime() - start) * 1000))
         let target = url, base = savedTOC, policy = self.policy
-        saveInFlight = true
+        running = run
         // Finish writing even if the app goes to the background right now.
         let task = UIApplication.shared.beginBackgroundTask(withName: "FlowNote save")
-        Self.saveQueue.async { [weak self] in
+        // The note stays until it has taken in how the save ended (it may be closed meanwhile).
+        Self.saveQueue.async {
             defer { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
             // First kept on this device (outside the note): if this save does not get through
             // (another device's version arrived first, the app closes or crashes), nothing is lost.
@@ -1167,33 +1215,43 @@ final class NoteDocument: NSObject {
             // Deleted meanwhile: do not bring the package back. (A table of contents that is only
             // in the cloud is still there.)
             guard NoteFileStore.exists(target.appendingPathComponent(NoteFormat.tocFile)) else {
-                DispatchQueue.main.async {
-                    self?.saveInFlight = false
-                    self?.savedSoFar()
-                }
+                DispatchQueue.main.async { self.complete(run) }
                 return
             }
-            let result = Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.saveInFlight = false
-                if result.error?.isChangedOnStorage == true {
-                    // Another device's version arrived first: it is put together with this one,
-                    // which is then saved (nothing was written meanwhile).
-                    FrameLog.shared.mark("保存の前にほかの端末の変更が届いた: 先に反映")
-                    self.saveAfterMerge = true
-                    self.storageChanged()
-                } else if case .failure(let error) = result {
-                    NSLog("FlowNote: save failed: %@", String(describing: error))
-                }
-                self.finishSave(snapshot, written: written, error: result.error)
-                if self.saveAgain {
-                    self.saveAgain = false
-                    self.save()
-                }
-                if !self.saveInFlight { self.savedSoFar() }
+            run.outcome = Result { try NoteFileStore.write(run.snapshot, to: target, presenter: self, base: base, policy: policy) }
+            DispatchQueue.main.async { self.complete(run) }
+        }
+    }
+
+    /// Takes in how a save ended, once: when the main thread gets to it, or before (`saveNow`,
+    /// which goes on by itself: `goOn` false).
+    private func complete(_ run: SaveRun, goOn: Bool = true) {
+        guard running === run else { return }
+        running = nil
+        if case .failure(let error) = run.outcome {
+            if !error.isChangedOnStorage {
+                NSLog("FlowNote: save failed: %@", String(describing: error))
+            } else if goOn, presenting {
+                // Another device's version arrived first: it is put together with this one,
+                // which is then saved (nothing was written meanwhile). A note closed since: its
+                // changes are kept on this device and come back when it opens next.
+                FrameLog.shared.mark("保存の前にほかの端末の変更が届いた: 先に反映")
+                saveAfterMerge = true
+                storageChanged(.saveStopped)
             }
         }
+        finishSave(run)
+        let again = saveAgain
+        saveAgain = false
+        guard goOn else { return }
+        if again, run.outcome != nil { save() }
+        if !saveInFlight { savedSoFar() }
+    }
+
+    /// Main thread: waits for a save being written and takes in how it ended.
+    private func settleRunningSave() {
+        Self.saveQueue.sync {}
+        if let running { complete(running, goOn: false) }
     }
 
     // MARK: - Changes kept on this device until saved
@@ -1203,51 +1261,123 @@ final class NoteDocument: NSObject {
     private func unsavedChanges() -> UnsavedChanges? {
         guard policy.shared, !policy.readOnly else { return nil }
         var pages: [UUID: [PageStroke]] = [:]
-        for id in dirty { pages[id] = cache[id] ?? [] }
+        var files: [UUID: String] = [:]
+        for id in dirty {
+            pages[id] = cache[id] ?? []
+            files[id] = NoteFormat.pageInkFile(page: id, revision: revisions[id] ?? 0, device: policy.device)
+        }
         guard !pages.isEmpty || tocDirty else { return nil }
-        return UnsavedChanges(id: id, device: policy.device, base: savedTOC, toc: toc, pages: pages, kept: Date())
+        return UnsavedChanges(id: id, device: policy.device, base: savedTOC, toc: toc, pages: pages, files: files, kept: Date())
     }
 
     /// Puts changes kept on this device back (opening the note): together with what is on
     /// storage now, page by page (`NoteMerge`, the kept pages counting as changed here), then
     /// saved again.
+    ///
+    /// The save they were kept for may have got through all the same (the app ended before the
+    /// copy went, or the note was closed and opened at once): those pages are in the note already.
     private func recover(_ unsaved: UnsavedChanges) {
-        let marker = "unsaved:"
-        var ours = unsaved.toc
-        for index in ours.pages.indices where unsaved.pages[ours.pages[index].id] != nil {
-            let page = ours.pages[index]
-            ours.pages[index].ink = marker + (page.ink ?? "")
+        let onDisk = Dictionary(toc.allPages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var ours = unsaved.toc, kept = unsaved.pages
+        /// The page's kept strokes are what the note has, or were written over since.
+        func gotThrough(_ id: UUID) -> Bool {
+            guard let strokes = kept[id], let there = onDisk[id] else { return false }
+            if strokes.isEmpty { return there.ink == nil }
+            guard let file = unsaved.files?[id] else { return false }
+            return there.ink == file || (there.history ?? []).contains(file)
+        }
+        for id in Array(kept.keys) where gotThrough(id) {
+            kept[id] = nil
+            for index in ours.pages.indices where ours.pages[index].id == id { ours.pages[index] = onDisk[id]! }
+            for index in ours.trash.indices where ours.trash[index].page.id == id { ours.trash[index].page = onDisk[id]! }
+        }
+        /// The page as the kept strokes were written over it: an earlier save of this device may
+        /// have got through after the page was last looked at. Kept strokes always come after it.
+        func writtenOver(_ page: NotePage) -> NotePage {
+            guard let there = onDisk[page.id], there.ink != page.ink, !(page.history ?? []).contains(there.inkMark),
+                  let last = NoteFormat.parsePageFile(there.inkMark), last.page == page.id, last.device == unsaved.device else { return page }
+            if let before = page.ink.flatMap(NoteFormat.parsePageFile), before.device == last.device, before.revision > last.revision { return page }
+            var page = page
+            page.ink = there.ink
+            page.history = there.history
+            return page
+        }
+        var written: [UUID: NotePage] = [:]
+        for index in ours.pages.indices where kept[ours.pages[index].id] != nil {
+            let page = writtenOver(ours.pages[index])
+            written[page.id] = page
+            ours.pages[index].ink = NoteMerge.unsaved + page.inkMark
             ours.pages[index].history = [page.inkMark] + (page.history ?? [])
         }
-        var merged = NoteMerge.merge(base: unsaved.base, ours: ours, theirs: toc).toc
-        for index in merged.pages.indices {
-            if let ink = merged.pages[index].ink, ink.hasPrefix(marker) {
-                let original = String(ink.dropFirst(marker.count))
-                merged.pages[index].ink = original.isEmpty ? nil : original
-                merged.pages[index].history = Array((merged.pages[index].history ?? []).dropFirst())
-            }
+        for index in ours.trash.indices where kept[ours.trash[index].page.id] != nil {
+            ours.trash[index].page = writtenOver(ours.trash[index].page)
         }
+        let result = NoteMerge.merge(base: unsaved.base, ours: ours, theirs: toc)
+        var merged = result.toc
+        for index in merged.pages.indices where merged.pages[index].inkMark.hasPrefix(NoteMerge.unsaved) {
+            guard let page = written[merged.pages[index].id] else { continue }
+            merged.pages[index].ink = page.ink
+            merged.pages[index].history = page.history
+        }
+        if kept.isEmpty, merged == toc {
+            // Everything is in the note: only the copy was left.
+            let id = self.id, device = policy.device
+            Self.saveQueue.async { UnsavedChanges.remove(id, device: device) }
+            return
+        }
+        logDecisions(result.decisions, .recovered, pages: merged)
         toc = merged
-        for page in merged.pages {
-            if let strokes = unsaved.pages[page.id] {
+        func putBack(_ page: NotePage) {
+            let highest = max(revisions[page.id] ?? 0, Self.revision(of: page))
+            if let strokes = kept[page.id] {
                 cache[page.id] = strokes
                 dirty.insert(page.id)
-                revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page.ink) ?? 0) + 1
-            } else if revisions[page.id] == nil {
-                revisions[page.id] = Self.revision(of: page.ink) ?? 0
+                revisions[page.id] = max(highest, Self.revision(of: unsaved.files?[page.id]) ?? 0) + 1
+            } else {
+                revisions[page.id] = highest
             }
         }
+        merged.pages.forEach(putBack)
         // Pages put in the trash with changes not saved yet keep them too.
-        for entry in merged.trash {
-            if let strokes = unsaved.pages[entry.page.id] {
-                cache[entry.page.id] = strokes
-                dirty.insert(entry.page.id)
-                revisions[entry.page.id] = max(revisions[entry.page.id] ?? 0, Self.revision(of: entry.page.ink) ?? 0) + 1
-            }
-        }
+        merged.trash.map(\.page).forEach(putBack)
         tocDirty = true
-        FrameLog.shared.mark("前回保存できなかった変更を戻した（\(unsaved.pages.count)ページ）")
+        FrameLog.shared.mark("前回保存できなかった変更を戻した（\(kept.count)ページ）")
         DispatchQueue.main.async { [weak self] in self?.save() }
+    }
+
+    // MARK: - The log (settings: ログを書き出す)
+
+    /// What made the note look at storage.
+    enum StorageTrigger: String {
+        case notice = "保存先からの知らせ"
+        case opened = "ノートを開いた"
+        case saveStopped = "保存の前に別の版が届いた"
+        case recovered = "前回の控えを戻した"
+    }
+
+    /// Pages kept twice and pages that took another version: when, why, which versions and who
+    /// wrote them. Never a note's name or what is in it.
+    private func logDecisions(_ decisions: [NoteMerge.Decision], _ trigger: StorageTrigger, pages: NoteTOC) {
+        guard !decisions.isEmpty else { return }
+        func version(_ mark: String) -> String {
+            let waiting = mark.hasPrefix(NoteMerge.unsaved)
+            let file = waiting ? String(mark.dropFirst(NoteMerge.unsaved.count)) : mark
+            var text = "空"
+            if !file.isEmpty {
+                let parsed = NoteFormat.parsePageFile(file)
+                text = "版\(parsed.map { String($0.revision) } ?? "不明")（\(parsed?.device == policy.device ? "この端末が書いた" : "ほかの端末が書いた")）"
+            }
+            return waiting ? text + "＋未保存の線" : text
+        }
+        var lines = "=== ページの版 \(Date())  きっかけ: \(trigger.rawValue) ===\n"
+        for decision in decisions.prefix(20) {
+            let place = pages.pages.firstIndex { $0.id == decision.page }.map { "\($0 + 1)ページ目" } ?? "ページ"
+            lines += decision.kind == .keptBoth
+                ? "\(place): 両方残した  手元 \(version(decision.ours)) / 届いた \(version(decision.theirs))\n"
+                : "\(place): 差し替えた  前 \(version(decision.ours)) → 後 \(version(decision.theirs))\n"
+        }
+        if decisions.count > 20 { lines += "ほか \(decisions.count - 20)ページ\n" }
+        FrameLog.shared.append(lines + "\n")
     }
 
     // MARK: - Changes from other devices
@@ -1256,16 +1386,18 @@ final class NoteDocument: NSObject {
     /// versions iCloud kept because two devices wrote it at the same time, are read in the
     /// background (coordinated: waits there until they have arrived), then put together with
     /// this one page by page (`NoteMerge`), on the main thread, once no one is writing.
-    func storageChanged() {
+    func storageChanged(_ trigger: StorageTrigger = .notice) {
         guard policy.shared || policy.readOnly, !isDeleted else { return }
         if readingStorage {
             storageChangedAgain = true
             return
         }
         readingStorage = true
-        let target = url, policy = self.policy, known = Set(pdfs.keys)
+        let target = url, policy = self.policy, known = Set(pdfs.keys), saves = savesDone
         Self.saveQueue.async(qos: .utility) {
-            let read = Self.readFromStorage(target, policy: policy, knownPDFs: known)
+            var read = Self.readFromStorage(target, policy: policy, knownPDFs: known)
+            read.trigger = trigger
+            read.saves = saves
             DispatchQueue.main.async { self.takeFromStorage(read) }
         }
     }
@@ -1280,6 +1412,12 @@ final class NoteDocument: NSObject {
 
     struct StorageRead {
         var toc: NoteTOC?
+        /// The mark of its bytes (`NoteFileStore.readTOCAndDigest`), and the conflicting versions'.
+        var digest = ""
+        var conflictDigests: [String] = []
+        var trigger = StorageTrigger.notice
+        /// How many saves of this note had got through when it was asked for.
+        var saves = 0
         /// Versions of the table of contents iCloud kept when two devices wrote it at once.
         var conflicts: [NoteTOC] = []
         var conflictVersions: [NSFileVersion] = []
@@ -1291,11 +1429,15 @@ final class NoteDocument: NSObject {
     private static func readFromStorage(_ package: URL, policy: StoragePolicy, knownPDFs: Set<UUID>) -> StorageRead {
         var read = StorageRead()
         let tocURL = package.appendingPathComponent(NoteFormat.tocFile)
-        read.toc = try? NoteFileStore.readTOCForOpening(at: package)
+        if let current = try? NoteFileStore.readTOCAndDigest(at: package) {
+            read.toc = current.toc
+            read.digest = current.digest
+        }
         let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: tocURL) ?? []
         for version in versions {
             if let data = try? Data(contentsOf: version.url), let toc = try? NoteTOC.decode(data) {
                 read.conflicts.append(toc)
+                read.conflictDigests.append(NoteDocument.sha256(data))
                 read.conflictVersions.append(version)
             }
         }
@@ -1318,38 +1460,66 @@ final class NoteDocument: NSObject {
                 storageChanged()
             }
         }
-        guard !isDeleted, read.toc != nil else { return }
-        // Not while someone is writing: tried again shortly (the newest read is kept).
-        guard allObservers.allSatisfy({ $0.noteCanTakeChangesNow(self) }) else {
+        guard !isDeleted, presenting, read.toc != nil else { return }
+        // Not while someone is writing or a save is: tried again shortly (the newest read is kept).
+        guard canTakeChangesNow else {
             let first = waitingFromStorage == nil
             waitingFromStorage = read
             if first { retryFromStorage() }
             return
         }
         waitingFromStorage = nil
+        takeNow(read)
+    }
+
+    private var canTakeChangesNow: Bool { !saveInFlight && allObservers.allSatisfy { $0.noteCanTakeChangesNow(self) } }
+
+    /// What was read before a save of this note got through is no longer what is on storage: it
+    /// would look like another device's change. Read again (with any versions iCloud kept).
+    private func takeNow(_ read: StorageRead) {
+        guard read.saves == savesDone else { return storageChanged(read.trigger) }
         apply(fromStorage: read)
     }
 
     private func retryFromStorage() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, let read = self.waitingFromStorage else { return }
-            guard self.allObservers.allSatisfy({ $0.noteCanTakeChangesNow(self) }) else { return self.retryFromStorage() }
+            guard !self.isDeleted, self.presenting else { return self.waitingFromStorage = nil }
+            guard self.canTakeChangesNow else { return self.retryFromStorage() }
             self.waitingFromStorage = nil
-            self.apply(fromStorage: read)
+            self.takeNow(read)
         }
     }
 
     /// Puts the versions from storage together with this one (main thread, no file read).
-    private func apply(fromStorage read: StorageRead) {
+    func apply(fromStorage read: StorageRead) {
         guard let disk = read.toc else { return }
         pdfs.merge(read.pdfs) { mine, _ in mine }
-        let theirs = ([disk] + read.conflicts).filter { $0 != savedTOC }
-        guard !theirs.isEmpty || !read.conflictVersions.isEmpty else { return }
+        let diverged = !read.conflicts.isEmpty
+        let theirs = zip([disk] + read.conflicts, [read.digest] + read.conflictDigests + read.conflicts.map { _ in "" })
+            .filter { $0.0 != savedTOC }
+            .map { (toc: $0.0, own: ownVersions.contains($0.1)) }
+        guard !theirs.isEmpty || !read.conflictVersions.isEmpty else {
+            // Nothing new; a save stopped meanwhile is tried again.
+            if saveAfterMerge, tocDirty || !dirty.isEmpty { scheduleSave() }
+            saveAfterMerge = false
+            return
+        }
+        if !diverged, theirs.count == 1, theirs[0].own {
+            // An earlier version this device wrote: no one's change. What is here is newer, and is
+            // written again.
+            FrameLog.shared.append("=== ページの版 \(Date())  きっかけ: \(read.trigger.rawValue) ===\nこの端末が前に書いた版だったので、取り込まずに今の版を書き直す\n\n")
+            savedTOC = disk
+            tocDirty = true
+            saveAfterMerge = false
+            scheduleSave()
+            return
+        }
         // Editors hand over what they have first (it is part of "ours").
         for observer in allObservers { observer.noteWillChangeStructure(self) }
         // Pages changed here and not saved yet count as changed by us (their file name in the
         // table of contents is still the old one): marked for the merge, put back after.
-        let unsaved = "unsaved:"
+        let unsaved = NoteMerge.unsaved
         var merged = toc
         for index in merged.pages.indices where dirty.contains(merged.pages[index].id) {
             let page = merged.pages[index]
@@ -1358,15 +1528,17 @@ final class NoteDocument: NSObject {
         }
         var base = syncBase
         var keptBoth: [UUID] = []
-        for other in theirs {
+        var decisions: [NoteMerge.Decision] = []
+        for (other, own) in theirs {
             if policy.readOnly {
                 merged = other  // viewing only: show what is on storage (newest)
                 continue
             }
-            let result = NoteMerge.merge(base: base, ours: merged, theirs: other)
+            let result = NoteMerge.merge(base: base, ours: merged, theirs: other, diverged: diverged, own: own)
             merged = result.toc
             keptBoth += result.keptBoth
-            base = other
+            decisions += result.decisions
+            if !own { base = other }
         }
         for index in merged.pages.indices {
             if let ink = merged.pages[index].ink, ink.hasPrefix(unsaved) {
@@ -1375,18 +1547,34 @@ final class NoteDocument: NSObject {
                 merged.pages[index].history = Array((merged.pages[index].history ?? []).dropFirst())
             }
         }
+        logDecisions(decisions, read.trigger, pages: merged)
+        // A page put in the trash here with ink not saved yet, that another device wrote on: theirs
+        // is a page again, and what was written here stays in the trash, as a page of its own.
+        let listed = Set(merged.pages.map(\.id))
+        for entry in toc.trash where dirty.contains(entry.page.id) && listed.contains(entry.page.id) {
+            var entry = entry
+            let id = entry.page.id
+            entry.page.id = UUID()
+            cache[entry.page.id] = cache.removeValue(forKey: id)
+            revisions[entry.page.id] = revisions[id]
+            dirty.remove(id)
+            dirty.insert(entry.page.id)
+            merged.trash.append(entry)
+        }
         let old = toc
         let changedPages = Set(merged.pages.filter { page in old.pages.first(where: { $0.id == page.id }).map { $0 != page } ?? false }.map(\.id))
         toc = merged
         savedTOC = disk
         if merged == disk, read.conflictVersions.isEmpty { syncBase = disk }
-        for page in merged.pages where changedPages.contains(page.id) || keptBoth.contains(page.id) || revisions[page.id] == nil {
+        let trashedBefore = Set(old.trash.map(\.page.id))
+        for page in merged.pages where changedPages.contains(page.id) || keptBoth.contains(page.id) || trashedBefore.contains(page.id)
+            || revisions[page.id] == nil {
             guard !dirty.contains(page.id) else { continue }
             cache[page.id] = nil
-            revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page.ink) ?? 0)
+            revisions[page.id] = max(revisions[page.id] ?? 0, Self.revision(of: page))
         }
         for entry in merged.trash where revisions[entry.page.id] == nil {
-            revisions[entry.page.id] = Self.revision(of: entry.page.ink) ?? 0
+            revisions[entry.page.id] = Self.revision(of: entry.page)
         }
         // Undo would act on pages as they were before: the history starts again here.
         undoStack.removeAll()
@@ -1397,7 +1585,10 @@ final class NoteDocument: NSObject {
             if merged != disk || !read.conflictVersions.isEmpty { tocDirty = true }
             if !read.conflictVersions.isEmpty {
                 let versions = read.conflictVersions, tocURL = url.appendingPathComponent(NoteFormat.tocFile)
+                saveAfterMerge = false
                 save {
+                    // Not saved: they stay, and are looked at again.
+                    guard self.lastSaveError == nil, !self.hasUnsavedChanges || self.savedTOC != disk else { return }
                     Self.saveQueue.async { NoteFileStore.markResolved(versions, of: tocURL) }
                 }
             } else if saveAfterMerge {
@@ -1463,32 +1654,33 @@ final class NoteDocument: NSObject {
     func saveNow() throws {
         saveTimer?.invalidate()
         guard !policy.readOnly else { return }
-        Self.saveQueue.sync {}  // let a background save finish first
-        guard !isDeleted, !dirty.isEmpty || tocDirty else { return }
-        let keep = unsavedChanges()
-        let (snapshot, written) = makeSnapshot()
-        let target = url, base = savedTOC, policy = self.policy
-        // Written on the save queue (waited for here): like every other save, never on the main
-        // queue; kept on this device first, as every save in a shared folder is.
-        var result = Self.saveQueue.sync {
-            if let keep { UnsavedChanges.write(keep) }
-            return Result { try NoteFileStore.write(snapshot, to: target, presenter: self, base: base, policy: policy) }
-        }
-        if result.error?.isChangedOnStorage == true {
+        // A background save first finishes, and this note takes in how it ended: the version it
+        // wrote is this device's own, not another's that arrived.
+        settleRunningSave()
+        defer { savedSoFar() }
+        var tries = 0
+        while !isDeleted, !dirty.isEmpty || tocDirty {
+            tries += 1
+            let keep = unsavedChanges()
+            let run = startRun()
+            let target = url, base = savedTOC, policy = self.policy
+            // Written on the save queue (waited for here): like every other save, never on the main
+            // queue; kept on this device first, as every save in a shared folder is.
+            Self.saveQueue.sync {
+                if let keep { UnsavedChanges.write(keep) }
+                run.outcome = Result { try NoteFileStore.write(run.snapshot, to: target, presenter: self, base: base, policy: policy) }
+            }
+            finishSave(run)
+            guard case .failure(let error) = run.outcome else { return }
+            guard error.isChangedOnStorage, tries < 3 else { throw error }
             // Another device's version arrived first (closing the app: no time to wait): it is
             // read and put together here, then this is written.
-            let read = Self.saveQueue.sync { Self.readFromStorage(target, policy: policy, knownPDFs: Set(pdfs.keys)) }
+            var read = Self.saveQueue.sync { Self.readFromStorage(target, policy: policy, knownPDFs: Set(pdfs.keys)) }
+            read.trigger = .saveStopped
             apply(fromStorage: read)
-            let (again, writtenAgain) = makeSnapshot()
-            let base = savedTOC
-            result = Self.saveQueue.sync {
-                Result { try NoteFileStore.write(again, to: target, presenter: self, base: base, policy: policy) }
-            }
-            finishSave(again, written: writtenAgain, error: result.error)
-            return try result.get()
+            settleRunningSave()  // (one it started itself)
+            saveTimer?.invalidate()
         }
-        finishSave(snapshot, written: written, error: result.error)
-        try result.get()
     }
 }
 
