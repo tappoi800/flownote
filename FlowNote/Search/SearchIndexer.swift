@@ -109,9 +109,10 @@ final class SearchIndexer {
             let inside = inside(ranges, length: whole.length)
             let text = inside.map { whole.substring(with: $0) }.joined()
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let place = inside.count == ranges.count ? line.bounds(for: page) : inside.reduce(CGRect.null) { box, range in
-                (range.location..<NSMaxRange(range)).reduce(box) { $0.union(page.characterBounds(at: $1)) }
-            }
+            // The place of the same ranges as the text (not `characterBounds(at:)`, whose numbers
+            // are not those of the page's text: see `PDFCharacters`).
+            let place = inside.count == ranges.count ? line.bounds(for: page) : PDFCharacters.place(inside, page)
+            guard !place.isNull else { return nil }
             let r = place.applying(toDisplay)
             // Display space has its origin at the bottom left; ours at the top left.
             let rect = CGRect(x: r.minX - displayed.minX, y: displayed.maxY - r.maxY, width: r.width, height: r.height)

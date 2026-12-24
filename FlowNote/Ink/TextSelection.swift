@@ -76,6 +76,15 @@ protocol SelectableText: AnyObject {
     func closestIndex(_ p: CGPoint) -> Int
     /// The character (not a space) at `p`, within `slop`.
     func characterIndex(at p: CGPoint, slop: CGFloat) -> Int?
+    /// `range` widened to what can be selected: no part of a character of several UTF-16 units.
+    func selectable(_ range: NSRange) -> NSRange
+}
+
+extension SelectableText {
+    func selectable(_ range: NSRange) -> NSRange {
+        guard range.length > 0, range.location >= 0, NSMaxRange(range) <= string.length else { return range }
+        return string.rangeOfComposedCharacterSequences(for: range)
+    }
 }
 
 /// A text box's text, laid out as the page draws it (`PageText.draw`).
@@ -185,35 +194,46 @@ final class PDFText: SelectableText {
     let size: CGSize
     let toCanvas: CGAffineTransform
     let string: NSString
-    /// Each character's box in own space (.null: none, e.g. a line break).
+    /// Each character's box in own space (.null: none, e.g. a line break), one for each UTF-16
+    /// unit of `string` (`PDFCharacters`: text and place read together).
     let characters: [CGRect]
+    /// The lines only selected whole (their characters' places are not known).
+    let whole: [NSRange]
     let links: [(rect: CGRect, url: URL)]
 
-    init(index: Int, frame: CGRect, string: NSString, characters: [CGRect], links: [(rect: CGRect, url: URL)]) {
+    init(index: Int, frame: CGRect, string: NSString, characters: [CGRect], whole: [NSRange] = [],
+         links: [(rect: CGRect, url: URL)]) {
         self.index = index
         size = frame.size
         toCanvas = CGAffineTransform(translationX: frame.minX, y: frame.minY)
         self.string = string
         self.characters = characters
+        self.whole = whole
         self.links = links
     }
 
     /// Reads `page` (any thread; not the main one: a page's text takes a moment).
-    static func make(page: PDFPage, index: Int, frame: CGRect, pointSize: CGSize, scale: CGFloat, fitPDF: Bool) -> PDFText? {
+    static func make(page: PDFPage, index: Int, frame: CGRect, pointSize: CGSize, scale: CGFloat, fitPDF: Bool, asks: Bool = true) -> PDFText? {
         guard let ref = page.pageRef, let transform = PageArt.pdfTransform(ref, fitPDF: fitPDF, size: pointSize) else { return nil }
         let toOwn = transform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
-        let string = (page.string ?? "") as NSString
-        let characters: [CGRect] = (0..<string.length).map { i in
-            let r = page.characterBounds(at: i)
-            return r.isEmpty || r.isNull ? .null : r.applying(toOwn).standardized
-        }
+        let read = PDFCharacters(page: page, asks: asks)
+        let characters: [CGRect] = read.places.map { $0.isNull || $0.isEmpty ? .null : $0.applying(toOwn).standardized }
         var links: [(rect: CGRect, url: URL)] = []
         for annotation in page.annotations {
             let url = annotation.url ?? (annotation.action as? PDFActionURL)?.url
             guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
             links.append((annotation.bounds.applying(toOwn).standardized, url))
         }
-        return PDFText(index: index, frame: frame, string: string, characters: characters, links: links)
+        return PDFText(index: index, frame: frame, string: read.string as NSString, characters: characters, whole: read.whole, links: links)
+    }
+
+    private func wholeLine(_ i: Int) -> NSRange? { whole.first { NSLocationInRange(i, $0) } }
+
+    func selectable(_ range: NSRange) -> NSRange {
+        guard range.length > 0, range.location >= 0, NSMaxRange(range) <= string.length else { return range }
+        return whole.reduce(string.rangeOfComposedCharacterSequences(for: range)) { all, line in
+            NSIntersectionRange(all, line).length > 0 ? NSUnionRange(all, line) : all
+        }
     }
 
     private func sameLine(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -265,7 +285,9 @@ final class PDFText: SelectableText {
             }
         }
         guard best >= 0 else { return 0 }
-        return p.x > characters[best].midX ? best + 1 : best
+        // Between characters (or whole lines), never inside one.
+        let one = wholeLine(best) ?? string.rangeOfComposedCharacterSequence(at: best)
+        return p.x > characters[best].midX ? NSMaxRange(one) : one.location
     }
 
     func characterIndex(at p: CGPoint, slop: CGFloat) -> Int? {
@@ -715,7 +737,8 @@ final class TextSelectionView: UIView, UITextInput {
                 return
             }
             let a = min(max(r.a, 0), length), b = min(max(r.b, 0), length)
-            selected = NSRange(location: a, length: b - a)
+            let range = NSRange(location: a, length: b - a)
+            selected = source?.selectable(range) ?? range
             log?("set \(a)-\(b)")
             if selected.length > 0 { selectionBegan = ProcessInfo.processInfo.systemUptime }
             onChange?()
@@ -834,7 +857,8 @@ final class TextSelectionView: UIView, UITextInput {
             return nil
         }
         log?("char at \(Int(point.x)),\(Int(point.y)) -> \(i)")
-        return Span(i, i + 1)
+        let one = source.selectable(NSRange(location: i, length: 1))
+        return Span(one.location, NSMaxRange(one))
     }
 
     func text(in range: UITextRange) -> String? { timed { textNow(range) } }

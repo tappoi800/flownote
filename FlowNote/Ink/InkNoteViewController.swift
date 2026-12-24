@@ -5118,9 +5118,11 @@ extension InkNoteViewController {
             guard let source = note.pdfTextSource(page) else { continue }
             let p = layout.pages[page], fit = note.fitsPDF(page), generation = layoutGeneration
             Self.pdfTextQueue.async { [weak self] in
+                let mark = PageReadingMark(file: source.url, page: source.page)
                 let text = Self.pdfTextDocument(source.url, source.data)?.page(at: source.page).flatMap {
-                    PDFText.make(page: $0, index: page, frame: p.frame, pointSize: p.pointSize, scale: p.scale, fitPDF: fit)
+                    PDFText.make(page: $0, index: page, frame: p.frame, pointSize: p.pointSize, scale: p.scale, fitPDF: fit, asks: mark.asks)
                 }
+                mark.end()
                 DispatchQueue.main.async {
                     guard let self, self.pdfTextsGeneration == generation, let text else { return }
                     self.pdfTexts[page] = text
