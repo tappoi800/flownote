@@ -84,9 +84,14 @@ final class SearchIndexer {
 
     private static func makeIndex(_ data: Data, sha256: String) -> SearchIndex.File? {
         guard let document = PDFDocument(data: data) else { return nil }
+        let mark = ReadingMark.begin(sha256)
         let pages = (0..<document.pageCount).map { number in
-            autoreleasepool { SearchIndex.Page(page: number, lines: document.page(at: number).map(textLines) ?? []) }
+            autoreleasepool {
+                guard mark.mayRead(number) else { return SearchIndex.Page(page: number, lines: []) }
+                return SearchIndex.Page(page: number, lines: document.page(at: number).map(textLines) ?? [])
+            }
         }
+        mark.end()
         return SearchIndex.File(version: SearchIndex.version, sha256: sha256, pageCount: document.pageCount, pages: pages)
     }
 
@@ -96,13 +101,82 @@ final class SearchIndexer {
         guard let all = page.selection(for: box) else { return [] }
         let toDisplay = page.transform(for: .cropBox)
         let displayed = box.applying(toDisplay)
+        guard let whole = page.string.map({ $0 as NSString }), whole.length > 0 else { return [] }
         return all.selectionsByLine().compactMap { line -> SearchIndex.Line? in
-            guard let text = line.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let r = line.bounds(for: page).applying(toDisplay)
+            // Not `line.string`: some PDFs have lines with a range outside the page's text, and
+            // PDFKit ends the app there (build 113). The ranges are looked at first.
+            let ranges = (0..<max(line.numberOfTextRanges(on: page), 0)).map { line.range(at: $0, on: page) }
+            let inside = inside(ranges, length: whole.length)
+            let text = inside.map { whole.substring(with: $0) }.joined()
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let place = inside.count == ranges.count ? line.bounds(for: page) : inside.reduce(CGRect.null) { box, range in
+                (range.location..<NSMaxRange(range)).reduce(box) { $0.union(page.characterBounds(at: $1)) }
+            }
+            let r = place.applying(toDisplay)
             // Display space has its origin at the bottom left; ours at the top left.
             let rect = CGRect(x: r.minX - displayed.minX, y: displayed.maxY - r.maxY, width: r.width, height: r.height)
             return SearchIndex.Line(text: text, key: SearchIndex.normalize(text), x: Double(rect.minX), y: Double(rect.minY),
                                     w: Double(rect.width), h: Double(rect.height), source: "pdf")
         }
     }
+
+    /// The ranges that lie in a text of `length` characters.
+    static func inside(_ ranges: [NSRange], length: Int) -> [NSRange] {
+        ranges.filter { $0.location >= 0 && $0.length > 0 && $0.location < length && $0.length <= length - $0.location }
+    }
+}
+
+/// Which PDF is being read, kept in a file while it is: should the reading end the app (a fault in
+/// PDFKit cannot be caught), the next one goes page by page, and a page that ended the app is left
+/// out from then on (its text is not found by search; everything else is). Without this the same
+/// PDF would end the app again at every start.
+struct ReadingMark: Codable {
+    /// The page being read (only while going page by page).
+    var page: Int?
+    var skipped: [Int] = []
+    /// Being read now (still so at the next start: it did not end well).
+    var reading = true
+
+    static var root: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SearchReading")
+    }
+    static func url(_ sha256: String) -> URL { root.appendingPathComponent("\(sha256).json") }
+
+    final class Reading {
+        private let sha256: String
+        private var mark: ReadingMark
+        private let careful: Bool
+
+        fileprivate init(_ sha256: String) {
+            self.sha256 = sha256
+            let last = (try? Data(contentsOf: ReadingMark.url(sha256))).flatMap { try? JSONDecoder().decode(ReadingMark.self, from: $0) }
+            careful = last?.reading == true
+            mark = ReadingMark(page: nil, skipped: last?.skipped ?? [])
+            if let last, last.reading, let page = last.page, !mark.skipped.contains(page) { mark.skipped.append(page) }
+            save()
+        }
+
+        func mayRead(_ page: Int) -> Bool {
+            guard !mark.skipped.contains(page) else { return false }
+            if careful {
+                mark.page = page
+                save()
+            }
+            return true
+        }
+
+        func end() {
+            mark.page = nil
+            mark.reading = false
+            // (Pages left out stay known: the index is a cache, and may be made again.)
+            if mark.skipped.isEmpty { try? FileManager.default.removeItem(at: ReadingMark.url(sha256)) } else { save() }
+        }
+
+        private func save() {
+            try? FileManager.default.createDirectory(at: ReadingMark.root, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(mark) { try? data.write(to: ReadingMark.url(sha256), options: .atomic) }
+        }
+    }
+
+    static func begin(_ sha256: String) -> Reading { Reading(sha256) }
 }

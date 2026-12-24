@@ -61,7 +61,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Called when the zoom or scroll position settles (tabs remember it).
     var onViewStateChange: ((NoteViewState) -> Void)?
     /// Pages whose ink is in the scene, and what the note had for them (scene objects).
-    private(set) var loadedPages = Set<Int>()
+    private(set) var loadedPages = Set<Int>() {
+        didSet { renderer.setInkPages(loadedPages) }
+    }
     private var syncedPages: [Int: [InkStroke]] = [:]
     /// Pages whose ink was read and turned into canvas strokes in the background, for the layout
     /// of that generation (a new layout makes them stale).
@@ -118,7 +120,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The page layout settings changed (equal widths, the gap): lay the pages out again.
     private func relayoutKeepingPlace() {
         guard layoutWidth > 0, isViewLoaded else { return }
-        relayout(forWidth: layoutWidth)
+        let place = topPlace()
+        relayout(forWidth: layoutWidth, keeping: place)
+        if let place { resizePlace = (place, scrollView.contentOffset, scrollView.zoomScale) }
     }
     /// Pages whose ink is being read in the background, and pages ready to be put into the scene.
     private var requestedPages = Set<Int>()
@@ -613,7 +617,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onSharpFrame: (() -> Void)?
 
     private func checkSharpFrame() {
-        guard let done = onSharpFrame, layout != nil, visibleInkPending.isEmpty else { return }
+        guard let done = onSharpFrame, layout != nil, visibleInkPending.isEmpty, !inkWaits else { return }
         onSharpFrame = nil
         renderer.afterSharpFrame(done)
     }
@@ -1340,12 +1344,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         view.backgroundColor = .systemGray5
 
         metalView.frame = view.bounds
-        metalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // (Sized in `viewDidLayoutSubviews` only, with the pages: not by the window beforehand.)
+        metalView.autoresizingMask = []
         metalView.isUserInteractionEnabled = false
         view.addSubview(metalView)
 
         scrollView.frame = view.bounds
-        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrollView.autoresizingMask = []
         scrollView.delegate = self
         // A tap on the status bar does not jump to the first page.
         scrollView.scrollsToTop = false
@@ -1532,6 +1537,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 FrameLog.shared.context = frameLogContext
             }
         }
+        finishResizing(ifStill: true)
         updateLoadedPages()
         doPageWork()
         let moved = renderer.setTransform(canvasTransform(), at: link.targetTimestamp)
@@ -1539,7 +1545,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         checkPicture()
         checkSharpFrame()
         // The first frame counts once the visible pages' ink is in it.
-        if let done = onFirstFrame, visibleInkPending.isEmpty {
+        if let done = onFirstFrame, visibleInkPending.isEmpty, !inkWaits {
             onFirstFrame = nil
             renderer.afterNextFrame(done)
         }
@@ -1569,6 +1575,24 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     private func canvasTransform() -> CanvasTransform {
         let content = contentView.layer.presentation() ?? contentView.layer
         let scroller = scrollView.layer.presentation() ?? scrollView.layer
+        if placedAnew {
+            // Laid out at a new size: what is on screen is still the old one until UIKit's next
+            // commit. The new place is the one set, not that.
+            guard content.bounds.size == contentView.bounds.size, scroller.bounds.size == scrollView.bounds.size else {
+                return placeSet()
+            }
+            placedAnew = false
+        }
+        return canvasTransform(content, scroller)
+    }
+
+    /// The pages were laid out at a new size, not yet on screen (see `canvasTransform`).
+    private var placedAnew = false
+
+    /// The place set (not where an animation has it now).
+    private func placeSet() -> CanvasTransform { canvasTransform(contentView.layer, scrollView.layer) }
+
+    private func canvasTransform(_ content: CALayer, _ scroller: CALayer) -> CanvasTransform {
         let scale = content.affineTransform().a
         // Top-left of the content in the scroll view's bounds coordinates.
         let topLeft = CGPoint(x: content.position.x - content.bounds.width * content.anchorPoint.x * scale,
@@ -1581,17 +1605,84 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // The pages under the tool bar and the sub bar (iPad); the whole view on the iPhone.
-        layoutSearch()
-        renderer.setViewSize(metalView.bounds.size, scale: screenScale)
-        let width = scrollView.bounds.width
-        if width > 0, abs(width - layoutWidth) > 0.01 {
-            relayout(forWidth: width)
+        if layout == nil {
+            layoutSearch()
+            renderer.setViewSize(metalView.bounds.size, scale: screenScale)
+            if scrollView.bounds.width > 0 { relayout(forWidth: scrollView.bounds.width, keeping: nil) }
+            updateZoomOutLimit()
+            placePages()
+        } else {
+            resizePages()
         }
-        updateZoomOutLimit()
-        placePages()
         applyDebugOptionsIfNeeded()
         // Turned, or the window resized: the line written on kept above the keyboard.
         if textEditor != nil { DispatchQueue.main.async { self.keepCaretAboveKeyboard() } }
+    }
+
+    /// The pages at the view's size now. A new size, the pages laid out for it and where they are
+    /// go to the render thread as one, so no frame has one without the others.
+    private func resizePages() {
+        let size = pagesFrame.size, before = scrollView.bounds.size
+        let widthChanges = size.width > 0 && abs(size.width - layoutWidth) > 0.01
+        let place = widthChanges ? topPlace() : nil
+        renderer.together {
+            layoutSearch()
+            renderer.setViewSize(metalView.bounds.size, scale: screenScale)
+            if widthChanges { relayout(forWidth: size.width, keeping: place) }
+            updateZoomOutLimit()
+            placePages()
+            if widthChanges {
+                // The pages are at their new place at once, also where the window is animated (turned,
+                // a bar sliding in): the canvas, stretched with its view, is what moves.
+                scrollView.layer.removeAllAnimations()
+                contentView.layer.removeAllAnimations()
+                if let place { resizePlace = (place, scrollView.contentOffset, scrollView.zoomScale) }
+            }
+            if widthChanges || (size != before && UIView.inheritedAnimationDuration == 0) {
+                placedAnew = true
+                renderer.place(placeSet())
+            }
+        }
+    }
+
+    /// What is at the top left of the window: a spot on a page, whatever the pages' size.
+    private struct TopPlace {
+        var page: UUID
+        /// Below the page's top (above it, in the gap: negative), in page widths.
+        var down: CGFloat
+        /// From the pages' left, in their width.
+        var across: CGFloat
+        var zoom: CGFloat
+    }
+    /// The place the last resize kept, and the scroll position and zoom it came to. While nothing
+    /// has moved since, the next one keeps the same place (not where rounding, or the note's end
+    /// coming into view, left it), so any number of small steps adds up to nothing.
+    private var resizePlace: (place: TopPlace, offset: CGPoint, zoom: CGFloat)?
+
+    private func topPlace() -> TopPlace? {
+        guard let layout, layoutWidth > 0, layout.pages.count == layoutPageIDs.count else { return nil }
+        let offset = scrollView.contentOffset, zoom = max(scrollView.zoomScale, 0.0001)
+        if let kept = resizePlace, abs(kept.offset.x - offset.x) < 0.01, abs(kept.offset.y - offset.y) < 0.01,
+           abs(kept.zoom - zoom) < 0.0001 { return kept.place }
+        let top = (offset.y - pagesDown + topCovered) / zoom
+        guard let i = layout.pages.firstIndex(where: { $0.frame.maxY > top }) ?? layout.pages.indices.last else { return nil }
+        let frame = layout.pages[i].frame
+        return TopPlace(page: layoutPageIDs[i], down: (top - frame.minY) / max(frame.width, 1),
+                        across: offset.x / zoom / layoutWidth, zoom: zoom)
+    }
+
+    /// The width changed a moment ago and may go on changing: the ink kept from before is shown
+    /// stretched, and the pages' own is laid out again once it rests.
+    private var inkWaits = false
+    private var inkWaitsUntil: CFTimeInterval = 0
+    private static let resizeSettle: CFTimeInterval = 0.2
+
+    /// The ink laid out at the size now: at once (the pen comes down, say), or `ifStill`.
+    private func finishResizing(ifStill: Bool = false) {
+        guard inkWaits, !ifStill || CACurrentMediaTime() >= inkWaitsUntil else { return }
+        inkWaits = false
+        renderer.together { loadVisiblePages() }
+        updateLoadedPages()
     }
 
     // MARK: - Controls (prototype)
@@ -1923,6 +2014,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     // MARK: - Note (pages in the scene, sync, changes from elsewhere)
 
     func note(_ note: NoteDocument, didChangePages pages: Set<Int>) {
+        finishResizing()
         reloadPages(pages)
     }
 
@@ -1951,6 +2043,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Adding a page after the last one moves nothing at all.
     private func applyStructureChange() {
         guard let old = layout else { return }
+        resizePlace = nil
         let newLayout = PDFLayout(note: note, width: layoutWidth, pixel: pixel, equalWidth: Self.equalPageWidth, gap: CGFloat(pageGapSlider.value))
         let newIDs = note.toc.pages.map(\.id)
         let newIndex = Dictionary(newIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
@@ -2100,15 +2193,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     }
 
     private func pageIndex(atY y: CGFloat) -> Int {
-        guard let pages = layout?.pages, !pages.isEmpty else { return 0 }
-        // The first page whose lower boundary (half way to the next page) is below y.
-        var low = 0, high = pages.count - 1
-        while low < high {
-            let mid = (low + high) / 2
-            let boundary = (pages[mid].frame.maxY + pages[mid + 1].frame.minY) / 2
-            if y < boundary { high = mid } else { low = mid + 1 }
-        }
-        return low
+        layout?.pageIndex(atY: y) ?? 0
     }
 
     /// The same as saved: every stroke's points, width, colour, line style (and where along its
@@ -2206,6 +2291,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let count = layout.pages.count
         visibleRange = visible
         wantedPages = Set(max(visible.lowerBound - Self.prefetchPages, 0)...min(visible.upperBound + Self.prefetchPages, count - 1))
+        guard !inkWaits else { return }
         let order = wantedPages.subtracting(loadedPages).subtracting(requestedPages).sorted {
             abs($0 - visible.lowerBound) < abs($1 - visible.lowerBound)  // nearest first
         }
@@ -2242,7 +2328,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// drop one page that is far away. Nothing happens while the Pencil is writing, erasing or
     /// holding a selection: writing always comes first.
     private func doPageWork() {
-        guard !isBusy, layout != nil else { return }
+        guard !isBusy, layout != nil, !inkWaits else { return }
         if let i = readyPages.firstIndex(where: { visibleRange.contains($0) }) ?? readyPages.indices.first {
             let page = readyPages.remove(at: i)
             requestedPages.remove(page)
@@ -2273,7 +2359,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         syncedPages[page] = fresh
         loadedPages.insert(page)
-        if !fresh.isEmpty { inkView.strokes += fresh }
+        if fresh.isEmpty { renderer.setNeedsRender() } else { inkView.strokes += fresh }
         FrameLog.shared.mark(String(format: "線を反映 p%d（%d本、%.1fms）", page + 1, fresh.count, (CACurrentMediaTime() - start) * 1000))
     }
 
@@ -2318,15 +2404,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// Visible pages whose ink is still being read (the note is not shown until it is in).
     private var visibleInkPending = Set<Int>()
+    private var inkShown = false
 
     private func showWhenVisibleInkIsIn() {
-        let ready = visibleInkPending.isEmpty
+        // (Only a note being opened waits: one on screen stays, at whatever size.)
+        let ready = visibleInkPending.isEmpty || inkShown
+        if ready { inkShown = true }
         if metalView.isHidden == ready { metalView.isHidden = !ready }
     }
 
     /// Tests: finish every pending read and step (as if enough frames had passed).
     func settleForTesting() {
         let deadline = Date().addingTimeInterval(5)
+        finishResizing()
         while Date() < deadline {
             updateLoadedPages()
             NoteDocument.waitForInkLoads()
@@ -2419,9 +2509,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     // MARK: - Layout (fit-width = zoom 1.0)
 
-    private func relayout(forWidth width: CGFloat) {
+    private func relayout(forWidth width: CGFloat, keeping place: TopPlace?) {
+        // What is being written or held goes into the note first, at the size it was written at.
+        if textEditor != nil { endTextEditing() }
         if selection != nil { commitSelection() }
         syncToNote()
+        if layout == nil {
+            layOut(forWidth: width, keeping: nil)
+        } else {
+            renderer.together {
+                UIView.performWithoutAnimation { layOut(forWidth: width, keeping: place) }
+                placedAnew = true
+                renderer.place(placeSet())
+            }
+        }
+    }
+
+    private func layOut(forWidth width: CGFloat, keeping place: TopPlace?) {
         let factor = layoutWidth > 0 ? width / layoutWidth : 1
         let zoom = scrollView.zoomScale
         // (Measured from below what covers the top: at the top, it stays at the top.)
@@ -2445,7 +2549,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let newIndex = Dictionary(layoutPageIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             var pageMap: [Int: Int] = [:]
             for (old, id) in oldPageIDs.enumerated() { if let i = newIndex[id] { pageMap[old] = i } }
-            renderer.setLayout(newLayout, stretchingFrom: pageMap)
+            renderer.setLayout(newLayout, stretchingFrom: pageMap, inkPages: loadedPages)
             dropPicture("resized")
         } else {
             renderer.setLayout(newLayout, pageMap: nil)
@@ -2454,7 +2558,6 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
 
         // The ink is reloaded from the note at the new size (the note keeps it in page units).
-        if textEditor != nil { endTextEditing() }
         loadedPages = []
         syncedPages = [:]
         inkView.strokes = []
@@ -2462,10 +2565,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateZoomOutLimit()
         scrollView.maximumZoomScale = Self.maxZoomFactor
         scrollView.pinchGestureRecognizer?.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        scrollView.zoomScale = snappedZoom(min(max(zoom, scrollView.minimumZoomScale), Self.maxZoomFactor))
+        scrollView.zoomScale = snappedZoom(min(max(place?.zoom ?? zoom, scrollView.minimumZoomScale), Self.maxZoomFactor))
         centerContent()
         let z = scrollView.zoomScale
-        scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z + pagesDown - topCovered))
+        if let place, let i = layoutPageIDs.firstIndex(of: place.page) {
+            let frame = newLayout.pages[i].frame
+            scrollView.contentOffset = snapped(CGPoint(x: place.across * width * z,
+                                                       y: (frame.minY + place.down * frame.width) * z + pagesDown - topCovered))
+        } else {
+            scrollView.contentOffset = snapped(CGPoint(x: offsetInUnits.x * factor * z, y: offsetInUnits.y * factor * z + pagesDown - topCovered))
+        }
         if let state = pendingViewState {
             pendingViewState = nil
             apply(state)
@@ -2478,10 +2587,16 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setNeedsRender()
         requestedPages.removeAll()
         readyPages.removeAll()
-        OpenTimings.measure("4b show: ask for the ink of the visible pages and those around") {
-            visibleInkPending.removeAll()
-            loadVisiblePages()
-            updateLoadedPages()
+        visibleInkPending.removeAll()
+        if hadLayout, displayLink != nil {
+            inkWaits = true
+            inkWaitsUntil = CACurrentMediaTime() + Self.resizeSettle
+        } else {
+            inkWaits = false
+            OpenTimings.measure("4b show: ask for the ink of the visible pages and those around") {
+                loadVisiblePages()
+                updateLoadedPages()
+            }
         }
         if let pending = pendingSearch {
             pendingSearch = nil
@@ -2937,7 +3052,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// state (`InkScene.batch`): when the pen lifts, the live stroke ends and the same stroke is
     /// added to the committed ink in the same hand-over, so no frame is drawn without it.
     func handle(_ phase: PencilStrokeRecognizer.Phase, _ samples: [PencilStrokeRecognizer.Sample]) {
-        if phase == .down { dropPicture("pen") }
+        if phase == .down {
+            dropPicture("pen")
+            finishResizing()
+        }
         // The Pencil writes: text selected with a finger is let go.
         if phase == .down, textSelection.hasSelectedText { textSelection.clear() }
         defer {
@@ -4360,6 +4478,7 @@ extension InkNoteViewController: UIFontPickerViewControllerDelegate, PHPickerVie
     /// or nothing was put down) a picture tapped is held as a block (whatever the tool); else,
     /// with the text tool, as a Pencil tap (a new box, or the box there held).
     private func fingerTap(at p: CGPoint) {
+        finishResizing()
         if textEditor == nil {
             // Text selected with a finger: a tap elsewhere only ends it (as in Safari).
             if textSelection.hasSelectedText {

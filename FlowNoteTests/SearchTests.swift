@@ -72,6 +72,47 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(hit.snippet.contains("3.14159"))
     }
 
+    // MARK: - PDFs that PDFKit cannot read
+
+    /// The lines are what PDFKit itself gives (where it can), at the same places.
+    func testTheLinesAreThePDFsOwn() throws {
+        let pdf = Self.textPDF([(Self.a4, ["日本語の検索テストです", "The quick brown fox", "ＡＢＣ全角 No.0042"]), (Self.slide, ["ｶﾀｶﾅ半角 3.14159"])])
+        let file = try XCTUnwrap(SearchIndexer.indexNow(pdf))
+        let document = try XCTUnwrap(PDFDocument(data: pdf))
+        for number in 0..<document.pageCount {
+            let page = try XCTUnwrap(document.page(at: number))
+            let own = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().compactMap(\.string) ?? []
+            func trimmed(_ lines: [String]) -> [String] { lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+            XCTAssertFalse(own.isEmpty)
+            XCTAssertEqual(trimmed(file.pages[number].lines.map(\.text)), trimmed(own))
+            XCTAssertTrue(file.pages[number].lines.allSatisfy { $0.w > 0 && $0.h > 0 })
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ReadingMark.url(file.sha256).path), "nothing left once read")
+    }
+
+    func testRangesOutsideTheTextAreLeftOut() {
+        let bad = [NSRange(location: NSNotFound, length: 3), NSRange(location: 4, length: -1), NSRange(location: 8, length: 3),
+                   NSRange(location: 0, length: Int.max), NSRange(location: -1, length: 2), NSRange(location: 10, length: 0)]
+        XCTAssertEqual(SearchIndexer.inside(bad, length: 10), [])
+        let good = [NSRange(location: 0, length: 10), NSRange(location: 9, length: 1)]
+        XCTAssertEqual(SearchIndexer.inside(bad + good, length: 10), good)
+    }
+
+    /// The app ended while a PDF was read: the next time page by page; ended again: without that page.
+    func testAPageThatEndsTheAppIsLeftOutNextTime() throws {
+        let pdf = Self.textPDF([(Self.a4, ["first"]), (Self.a4, ["second"]), (Self.a4, ["third"])])
+        let sha = NoteDocument.sha256(pdf)
+        defer { try? FileManager.default.removeItem(at: ReadingMark.url(sha)) }
+        _ = ReadingMark.begin(sha)  // (and never ended)
+        let again = ReadingMark.begin(sha)
+        XCTAssertTrue(again.mayRead(0))
+        XCTAssertTrue(again.mayRead(1))  // ended here
+        let file = try XCTUnwrap(SearchIndexer.indexNow(pdf))
+        XCTAssertEqual(file.pages.map { $0.lines.isEmpty }, [false, true, false], "only that page")
+        // Read well since, and the index made again: still without it.
+        XCTAssertEqual(try XCTUnwrap(SearchIndexer.indexNow(pdf)).pages.map { $0.lines.isEmpty }, [false, true, false])
+    }
+
     // MARK: - Pages and reuse
 
     func testHitsFollowPagesThroughPageOperations() throws {

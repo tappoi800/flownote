@@ -346,6 +346,20 @@ final class TextSelectionView: UIView, UITextInput {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         fingersOnly()
+        setPointer(false)
+    }
+
+    /// The pointer turned into a text cursor over the text: for a mouse or trackpad only. The
+    /// Pencil held over the page moves the same pointer, but it writes there as anywhere.
+    private func setPointer(_ on: Bool) {
+        for case let pointer as UIPointerInteraction in interactions where pointer.isEnabled != on { pointer.isEnabled = on }
+    }
+
+    /// Something held over the screen that is not a mouse or trackpad (so: the Pencil).
+    static func isPencilHover(_ event: UIEvent?) -> Bool {
+        guard let event, event.type == .hover else { return false }
+        let touches = event.allTouches ?? []
+        return touches.isEmpty || touches.contains { $0.type != .indirectPointer }
     }
 
     var hasSelectedText: Bool { source != nil && selected.length > 0 }
@@ -420,6 +434,11 @@ final class TextSelectionView: UIView, UITextInput {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, let superview, let finder else { return nil }
+        if Self.isPencilHover(event) {
+            setPointer(false)
+            return nil
+        }
+        if event?.type == .hover { setPointer(true) }
         fingersOnly()
         // On the selection or near it (its handles): the interaction's.
         if hasSelectedText, selectionRectsNow.contains(where: { $0.insetBy(dx: -36, dy: -36).contains(point) }) {

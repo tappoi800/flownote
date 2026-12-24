@@ -221,6 +221,47 @@ final class TextSelectionTests: XCTestCase {
         XCTAssertLessThan(zabove, zin / 10)
     }
 
+    private final class Held: UITouch {
+        let kind: UITouch.TouchType
+        init(_ kind: UITouch.TouchType) {
+            self.kind = kind
+            super.init()
+        }
+        override var type: UITouch.TouchType { kind }
+    }
+
+    private final class Event: UIEvent {
+        let kind: UIEvent.EventType, touches: Set<UITouch>
+        init(_ kind: UIEvent.EventType, _ touch: UITouch.TouchType) {
+            self.kind = kind
+            touches = [Held(touch)]
+            super.init()
+        }
+        override var type: UIEvent.EventType { kind }
+        override var allTouches: Set<UITouch>? { touches }
+    }
+
+    /// The Pencil held over text: no text cursor. A finger (and a trackpad's pointer) as ever.
+    func testThePencilHeldOverTextIsNotTheTextsTouch() throws {
+        let (editor, window, _) = try open("かざし")
+        defer { window.isHidden = true }
+        let word = try middle(try XCTUnwrap(editor.pdfTextForTesting(0)), TextSelectProbe.pdfWord)
+        let text = editor.textSelection
+        func hit(_ event: UIEvent?) -> UIView? {
+            text.hitTest(text.convert(editor.screenPointForTesting(word), from: editor.view), with: event)
+        }
+        XCTAssertNil(hit(Event(.hover, .pencil)), "held over the text")
+        XCTAssertTrue(hit(Event(.touches, .direct)) === text, "a finger on it")
+        XCTAssertNil(hit(Event(.hover, .pencil)), "held over it after a finger, too")
+        for case let pointer as UIPointerInteraction in text.interactions { XCTAssertFalse(pointer.isEnabled) }
+        XCTAssertTrue(hit(Event(.hover, .indirectPointer)) === text, "a trackpad")
+        // Text selected: the Pencil held over the selection neither.
+        XCTAssertTrue(editor.selectTextForTesting(at: word))
+        XCTAssertNil(hit(Event(.hover, .pencil)))
+        XCTAssertNotNil(hit(Event(.touches, .direct)))
+        XCTAssertEqual(editor.selectedTextForTesting, TextSelectProbe.pdfWord)
+    }
+
     private func count(_ f: Frame, _ editor: InkNoteViewController, _ rect: CGRect, _ match: (SIMD3<Float>) -> Bool) -> Int {
         f.count(in: pixels(editor, rect, frameWidth: f.width), match)
     }

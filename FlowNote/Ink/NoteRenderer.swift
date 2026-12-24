@@ -102,9 +102,9 @@ enum RenderCommand {
     /// A new page layout; `pageMap` (old index -> new index) keeps tiles of pages that stay,
     /// nil drops every tile (new width).
     case layout(PDFLayout, pageMap: [Int: Int]?)
-    /// The pages' sizes changed (the width): the tiles on screen are shown stretched until new
-    /// ones are drawn, once the width has settled (`pageMap`: old index -> new index).
-    case stretch(PDFLayout, pageMap: [Int: Int])
+    /// The pages' sizes changed (the width): the tiles and the ink on screen are shown stretched
+    /// until new ones are there, once the width has settled (`pageMap`: old index -> new index).
+    case stretch(PDFLayout, pageMap: [Int: Int], ink: LaidInk)
     /// Draw these tiles before any other; `done` runs on the main thread once they are ready.
     case prepare(region: CGRect, level: Int, done: () -> Void)
     /// `done` runs on the main thread after the next frame with everything handed over so far.
@@ -118,6 +118,52 @@ enum RenderCommand {
     /// The view is moving (scrolling, flung, bouncing, zooming): every display frame at 120 Hz
     /// until it stops; then the system may lower the rate again.
     case moving(Bool)
+}
+
+/// The ink as it was on the pages of a layout about to be replaced.
+struct LaidInk {
+    var strokes: [RenderStroke]
+    var version: Int
+    var elements: [RenderElement]
+    /// The pages whose ink this is.
+    var pages: Set<Int>
+}
+
+/// Ink kept from an earlier layout: drawn on the pages as they are now (each page's moved and
+/// scaled with it) until that page's own has been laid out again.
+struct StretchedInk {
+    let store: InkGPUStore
+    let elements: [RenderElement]
+    let layout: PDFLayout
+    /// Its pages: where they are now, by where they were.
+    var pages: [Int: Int]
+    /// The page (as it was) of each of the store's ranges and of each element.
+    let rangePages: [Int]
+    let elementPages: [Int]
+
+    init(store: InkGPUStore, elements: [RenderElement], layout: PDFLayout, pages: [Int: Int]) {
+        self.store = store
+        self.elements = elements
+        self.layout = layout
+        self.pages = pages
+        rangePages = store.ranges.map { layout.pageIndex(atY: $0.bounds.midY) }
+        elementPages = elements.map { layout.pageIndex(atY: $0.element.bounds.midY) }
+    }
+
+    /// From page `old` as it was to where it is in `new` (nil: not one of this ink's pages now).
+    func model(_ old: Int, in new: PDFLayout) -> CGAffineTransform? {
+        guard let now = pages[old], layout.pages.indices.contains(old), new.pages.indices.contains(now) else { return nil }
+        let a = layout.pages[old].frame, b = new.pages[now].frame
+        guard a.width > 0 else { return nil }
+        let k = b.width / a.width
+        return CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: b.minX - a.minX * k, ty: b.minY - a.minY * k)
+    }
+
+    /// Pages inserted, moved or removed meanwhile (`pageMap`: old index -> new index).
+    mutating func follow(_ pageMap: [Int: Int]) { pages = pages.compactMapValues { pageMap[$0] } }
+
+    /// These pages have their own ink now.
+    mutating func leave(_ done: Set<Int>) { pages = pages.filter { !done.contains($0.value) } }
 }
 
 /// Everything the render thread needs, as values. The main thread writes it under a lock it
@@ -135,6 +181,11 @@ struct RenderState {
     /// Text boxes and pictures (committed and selected), drawn under the ink.
     var elements: [RenderElement] = []
     var samples: [TransformSample] = []
+    /// The samples start anew: the position belongs to a new layout or size, handed over with it
+    /// (nothing is drawn between it and the positions before).
+    var placed = false
+    /// The pages whose ink is in `strokes`.
+    var inkPages = Set<Int>()
     var viewSize = CGSize.zero
     var screenScale: CGFloat = 2
     /// The pages' shadow (see `PageShadow`).
@@ -205,6 +256,9 @@ final class NoteRenderer {
     private var lastSample: TransformSample?
     private var sampleMoving = false
     private var retryScheduled = false
+    private var newPlace = false
+    private var togetherDepth = 0
+    private var heldBack = false
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -234,11 +288,43 @@ final class NoteRenderer {
     /// A new page layout (pages inserted, moved or removed: `pageMap` keeps their tiles; nil:
     /// new width, every tile drawn again).
     /// See `RenderCommand.stretch`.
-    func setLayout(_ layout: PDFLayout, stretchingFrom pageMap: [Int: Int]) {
+    /// `inkPages`: the pages (of the layout until now) whose ink the scene has.
+    func setLayout(_ layout: PDFLayout, stretchingFrom pageMap: [Int: Int], inkPages: Set<Int>) {
         self.layout = layout
-        newCommands.append(.stretch(layout, pageMap: pageMap))
+        let strokes = scene.version == out.strokesVersion ? out.strokes : scene.strokes.map(RenderStroke.init)
+        let elements = scene.strokes.compactMap { stroke in
+            stroke.element.map { RenderElement(id: ObjectIdentifier(stroke), element: $0, transform: .identity, images: scene.images) }
+        }
+        newCommands.append(.stretch(layout, pageMap: pageMap, ink: LaidInk(strokes: strokes, version: scene.version,
+                                                                         elements: elements, pages: inkPages)))
         setNeedsRender()
     }
+
+    /// Everything handed over in `body` reaches the render thread as one state: a layout, the
+    /// size, the position and the ink that belong together are drawn from the same frame on.
+    func together(_ body: () -> Void) {
+        togetherDepth += 1
+        body()
+        togetherDepth -= 1
+        if togetherDepth == 0, heldBack {
+            heldBack = false
+            publish()
+        }
+    }
+
+    /// The position that goes with a new layout or size (in the same `together`): the positions
+    /// before it are forgotten, not gone on from.
+    func place(_ transform: CanvasTransform) {
+        let sample = TransformSample(time: CACurrentMediaTime(), transform: transform)
+        lastSample = sample
+        sampleMoving = false
+        newSamples = [sample]
+        newPlace = true
+        setNeedsRender()
+    }
+
+    /// The pages whose ink is in the scene (goes with the next hand-over).
+    func setInkPages(_ pages: Set<Int>) { out.inkPages = pages }
 
     func setLayout(_ layout: PDFLayout, pageMap: [Int: Int]?) {
         self.layout = layout
@@ -341,6 +427,10 @@ final class NoteRenderer {
     /// Hands what changed to the render thread. Never waits: if the render thread is taking the
     /// state at this very moment, it is tried again on the next main-queue turn.
     func publish() {
+        guard togetherDepth == 0 else {
+            heldBack = true
+            return
+        }
         if contentChanged {
             contentChanged = false
             out.generation &+= 1
@@ -407,6 +497,11 @@ final class NoteRenderer {
         shared.state.editedStrokes.formUnion(newEdited)
         shared.state.fullRebuild = shared.state.fullRebuild || newFullRebuild
         shared.state.commands += newCommands
+        shared.state.inkPages = out.inkPages
+        if newPlace {
+            shared.state.samples.removeAll()
+            shared.state.placed = true
+        }
         shared.state.samples += newSamples
         if shared.state.samples.count > 8 { shared.state.samples.removeFirst(shared.state.samples.count - 8) }
         shared.changed = true
@@ -417,6 +512,7 @@ final class NoteRenderer {
         newFullRebuild = false
         newCommands.removeAll()
         newSamples.removeAll()
+        newPlace = false
         if wake { thread.wake() }
     }
 }
@@ -651,7 +747,12 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     private let mailbox: RenderMailbox
     private weak var thread: RenderThread?
     private var resources: RendererResources?
-    private let store: InkGPUStore
+    private var store: InkGPUStore
+    /// Ink of earlier layouts on pages whose own is not there yet (oldest first), since when.
+    private var stretched: [StretchedInk] = []
+    private var stretchedAt: CFTimeInterval = 0
+    /// Pages just got their own ink: all of it is drawn in the next frame (the stretched is gone).
+    private var inkArrived = false
     private let tiles: PDFTileCache
     private let elementTextures: ElementTextures
 
@@ -743,6 +844,7 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         mailbox.state.samples.removeAll()
         mailbox.state.editedStrokes.removeAll()
         mailbox.state.fullRebuild = false
+        mailbox.state.placed = false
         mailbox.changed = false
         mailbox.lock.unlock()
 
@@ -751,9 +853,17 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             case .layout(let layout, let pageMap):
                 if self.layout != nil { pendingRestore = nil }
                 self.layout = layout
-                if let pageMap { tiles.update(layout: layout, pageMap: pageMap) } else { tiles.reset(layout: layout) }
-            case .stretch(let layout, let pageMap):
+                if let pageMap {
+                    tiles.update(layout: layout, pageMap: pageMap)
+                    for i in stretched.indices { stretched[i].follow(pageMap) }
+                } else {
+                    tiles.reset(layout: layout)
+                    stretched.removeAll()
+                }
+            case .stretch(let layout, let pageMap, let ink):
                 pendingRestore = nil
+                stretch(ink, pageMap: pageMap, edited: state.editedStrokes.union(taken.editedStrokes),
+                        rebuild: state.fullRebuild || taken.fullRebuild)
                 self.layout = layout
                 tiles.stretch(layout: layout, pageMap: pageMap)
             case .prepare(let region, let level, let done):
@@ -777,6 +887,15 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         tryRestore()
+        if !stretched.isEmpty, !taken.inkPages.isEmpty {
+            for i in stretched.indices {
+                let before = stretched[i].pages.count
+                stretched[i].leave(taken.inkPages)
+                if stretched[i].pages.count != before { inkArrived = true }
+            }
+            stretched.removeAll { $0.pages.isEmpty }
+        }
+        if taken.placed { history.removeAll() }
         history += taken.samples
         if history.count > 8 { history.removeFirst(history.count - 8) }
         let edited = state.editedStrokes.union(taken.editedStrokes)
@@ -784,6 +903,23 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         state = taken
         state.editedStrokes = edited
         state.fullRebuild = rebuild
+    }
+
+    /// The pages' sizes changed: the ink on them until now goes on being drawn, stretched.
+    private func stretch(_ ink: LaidInk, pageMap: [Int: Int], edited: Set<ObjectIdentifier>, rebuild: Bool) {
+        for i in stretched.indices { stretched[i].follow(pageMap) }
+        needsDraw = true
+        stretchedAt = CACurrentMediaTime()
+        guard !ink.pages.isEmpty, let layout else { return }
+        store.sync(ink.strokes, version: ink.version, edited: edited, fullRebuild: rebuild, budget: 1)
+        var pages: [Int: Int] = [:]
+        for page in ink.pages { pages[page] = pageMap[page] }
+        for i in stretched.indices { stretched[i].leave(Set(pages.values)) }
+        stretched.append(StretchedInk(store: store, elements: ink.elements, layout: layout, pages: pages))
+        stretched.removeAll { $0.pages.isEmpty }
+        store = InkGPUStore(device: device)
+        // (A stroke just written is in the ink kept, too.)
+        if state.live == nil { liveHold = LiveHold() }
     }
 
     // MARK: Tiles of notes left and shown again
@@ -864,9 +1000,10 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         // Strokes reach the GPU a little per frame (a page with many strokes never holds a frame up).
         // A note just shown (or someone waiting for the frame with its ink) gets every stroke at
         // once; later, a page arriving while scrolling is spread over frames.
-        let budget = drawnTransform == nil || !waitingForFrame.isEmpty || !waitingForSharp.isEmpty ? 1.0 : 0.003
+        let budget = drawnTransform == nil || inkArrived || !waitingForFrame.isEmpty || !waitingForSharp.isEmpty ? 1.0 : 0.003
         let inkChanged = store.sync(state.strokes, version: state.strokesVersion, edited: state.editedStrokes,
                                     fullRebuild: state.fullRebuild, budget: budget, urgent: urgent)
+        inkArrived = false
         state.editedStrokes.removeAll()
         state.fullRebuild = false
         let gpu = store
@@ -949,6 +1086,20 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
     /// Tests: what each frame did with the text boxes and pictures (render thread).
     static var elementLogForTesting: ((String) -> Void)?
 
+    /// Tests: what a frame was drawn with.
+    struct DrawnFrame {
+        let layout: PDFLayout
+        let viewSize: CGSize
+        let transform: CanvasTransform
+        let texture: CGSize
+        let tiles: Int
+        /// The pages ink was drawn on, and whether any of it was kept from an earlier layout.
+        let inkPages: Set<Int>
+        let stretched: Bool
+    }
+    /// Tests: every frame drawn (render thread).
+    static var framesForTesting: ((DrawnFrame) -> Void)?
+
     /// Encodes and presents one frame; returns the number of tiles drawn.
     private func encode(drawable: CAMetalDrawable, transform: CanvasTransform) -> Int {
         guard let resources, let layout else { return 0 }
@@ -977,11 +1128,15 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         guard let commands = resources.queue.makeCommandBuffer(),
               let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return 0 }
 
-        // The drawable may still have the old size for a frame after a resize.
+        // The drawable may still have the old size for a frame after a resize: the layer shows it
+        // stretched to the new one, so the whole view is drawn into it, squeezed the other way.
         let drawableScale = CGFloat(texture.width) / max(state.viewSize.width, 1)
+        let fits = CGFloat(texture.width) == size.width && CGFloat(texture.height) == size.height
+        let drawnHeight = fits ? CGFloat(texture.height) : state.viewSize.height * drawableScale
+        let squeeze = CGFloat(texture.height) / max(drawnHeight, 1)
         let pixelsPerUnit = transform.scale * drawableScale
         var uniforms = RenderUniforms(
-            viewportPx: SIMD2(Float(texture.width), Float(texture.height)),
+            viewportPx: SIMD2(Float(texture.width), Float(drawnHeight)),
             originPx: SIMD2(Float(transform.origin.x * drawableScale), Float(transform.origin.y * drawableScale)),
             scalePx: Float(pixelsPerUnit)
         )
@@ -1059,14 +1214,32 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
+        // Ink kept from before the width changed, on the pages that do not have theirs yet.
+        var stretchedShown = false
+        for old in stretched {
+            for (page, now) in old.pages where layout.pages.indices.contains(now) && layout.pages[now].frame.intersects(visible) {
+                if old.rangePages.contains(page) || old.elementPages.contains(page) { stretchedShown = true }
+            }
+        }
+        // (Pages far from the screen are not laid out again: what is left of it goes.)
+        if !stretched.isEmpty, !stretchedShown, CACurrentMediaTime() - stretchedAt > 2 { stretched.removeAll() }
+        var elements = state.elements
+        for old in stretched {
+            for (item, page) in zip(old.elements, old.elementPages) {
+                guard let model = old.model(page, in: layout) else { continue }
+                elements.append(RenderElement(id: item.id, element: item.element, transform: item.transform.concatenating(model),
+                                              images: item.images))
+            }
+        }
+
         // Text boxes and pictures, over the page and under the ink: pictures first.
         Self.elementLogForTesting?("frame elements=\(state.elements.count) generation=\(state.generation)")
-        if !state.elements.isEmpty {
+        if !elements.isEmpty {
             elementTextures.beginFrame()
             encoder.setRenderPipelineState(resources.element)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
             encoder.setFragmentSamplerState(resources.sampler, index: 0)
-            let ordered = state.elements.filter { $0.element.isImage } + state.elements.filter { $0.element.isText }
+            let ordered = elements.filter { $0.element.isImage } + elements.filter { $0.element.isText }
             let log = Self.elementLogForTesting
             for item in ordered {
                 let corners = item.corners
@@ -1121,6 +1294,27 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
         use(resources.ink)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
         let stride = MemoryLayout<GPUSegment>.stride
+        for old in stretched {
+            guard let buffer = old.store.buffer else { continue }
+            var placed = uniforms
+            var page = -1
+            var model: CGAffineTransform?
+            encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+            for (range, own) in zip(old.store.ranges, old.rangePages) {
+                if own != page {
+                    page = own
+                    model = old.model(own, in: layout)
+                    if let model {
+                        placed.setModel(model)
+                        encoder.setVertexBytes(&placed, length: MemoryLayout<RenderUniforms>.stride, index: 1)
+                    }
+                }
+                guard let model, range.bounds.insetBy(dx: -range.width, dy: -range.width).applying(model).intersects(visible) else { continue }
+                encoder.setVertexBufferOffset(range.start * stride, index: 0)
+                drawStroke(range.count, paints: range.paints)
+            }
+        }
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<RenderUniforms>.stride, index: 1)
         if let buffer = store.buffer {
             encoder.setVertexBuffer(buffer, offset: 0, index: 0)
             for range in store.ranges {
@@ -1167,9 +1361,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
                 if let clip = live.clip {
                     let w = texture.width, h = texture.height
                     let x0 = max(0, min(w, Int((clip.minX * pixelsPerUnit + transform.origin.x * drawableScale).rounded())))
-                    let y0 = max(0, min(h, Int((clip.minY * pixelsPerUnit + transform.origin.y * drawableScale).rounded())))
+                    let y0 = max(0, min(h, Int(((clip.minY * pixelsPerUnit + transform.origin.y * drawableScale) * squeeze).rounded())))
                     let x1 = max(x0, min(w, Int((clip.maxX * pixelsPerUnit + transform.origin.x * drawableScale).rounded())))
-                    let y1 = max(y0, min(h, Int((clip.maxY * pixelsPerUnit + transform.origin.y * drawableScale).rounded())))
+                    let y1 = max(y0, min(h, Int(((clip.maxY * pixelsPerUnit + transform.origin.y * drawableScale) * squeeze).rounded())))
                     guard x1 > x0, y1 > y0 else { continue }
                     encoder.setScissorRect(MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
                 }
@@ -1198,9 +1392,9 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             let width = texture.width, height = texture.height
             for rect in outside {
                 let x0 = Int((rect.minX * pixelsPerUnit + transform.origin.x * drawableScale).rounded(.down))
-                let y0 = Int((rect.minY * pixelsPerUnit + transform.origin.y * drawableScale).rounded(.down))
+                let y0 = Int(((rect.minY * pixelsPerUnit + transform.origin.y * drawableScale) * squeeze).rounded(.down))
                 let x1 = Int((rect.maxX * pixelsPerUnit + transform.origin.x * drawableScale).rounded(.up))
-                let y1 = Int((rect.maxY * pixelsPerUnit + transform.origin.y * drawableScale).rounded(.up))
+                let y1 = Int(((rect.maxY * pixelsPerUnit + transform.origin.y * drawableScale) * squeeze).rounded(.up))
                 let cx0 = max(0, min(width, x0)), cy0 = max(0, min(height, y0))
                 let cx1 = max(cx0, min(width, x1)), cy1 = max(cy0, min(height, y1))
                 guard cx1 > cx0, cy1 > cy0 else { continue }
@@ -1218,8 +1412,15 @@ final class RenderCore: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         // Sharp: every visible tile at the level asked for, all the ink, the full resolution.
-        let fullSize = CGFloat(texture.width) == size.width && CGFloat(texture.height) == size.height
-        let sharp = tiles.visibleComplete && !store.hasPending && fullSize
+        let fullSize = fits
+        let sharp = tiles.visibleComplete && !store.hasPending && !stretchedShown && fullSize
+        if let tell = Self.framesForTesting {
+            var pages = Set(store.ranges.map { layout.pageIndex(atY: $0.bounds.midY) })
+            for old in stretched { pages.formUnion(Set(old.rangePages).compactMap { old.pages[$0] }) }
+            tell(DrawnFrame(layout: layout, viewSize: state.viewSize, transform: transform,
+                            texture: CGSize(width: texture.width, height: texture.height), tiles: drawList.count,
+                            inkPages: pages, stretched: stretchedShown))
+        }
         if !waitingForSharp.isEmpty {
             if sharp {
                 let done = waitingForSharp
