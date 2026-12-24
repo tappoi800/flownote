@@ -65,6 +65,7 @@ final class TabSlide {
         spring.initialVelocity = 0
         spring.fromValue = from
         spring.toValue = to
+        spring.fillMode = .backwards  // (never at the last place for a frame before it starts)
         spring.duration = Self.length
         spring.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         if let start { spring.beginTime = start }
