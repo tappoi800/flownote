@@ -158,7 +158,7 @@ final class PDFCharactersTests: XCTestCase {
         XCTAssertEqual(read.whole, [4, 8, 12].map { NSRange(location: $0, length: 3) })
 
         let text = PDFText(index: 0, frame: CGRect(x: 0, y: 0, width: 100, height: 100), string: read.string as NSString,
-                           characters: read.places, whole: read.whole)
+                           characters: read.places, whole: read.whole, links: [])
         XCTAssertEqual(text.selectable(NSRange(location: 1, length: 1)), NSRange(location: 1, length: 1))
         XCTAssertEqual(text.selectable(NSRange(location: 5, length: 1)), NSRange(location: 4, length: 3))
         XCTAssertEqual(text.selectable(NSRange(location: 1, length: 4)), NSRange(location: 1, length: 6))
