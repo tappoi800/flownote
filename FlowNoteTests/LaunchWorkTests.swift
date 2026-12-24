@@ -501,4 +501,67 @@ final class LaunchWorkTests: XCTestCase {
         XCTAssertEqual(root.ciOpenNote?.title, "続けて閉じる4")
         root.ciCloseAllTabs()
     }
+
+    /// A tab that is not the open one closed: the note on screen is not touched.
+    func testClosingAnotherTabLeavesTheScreenAlone() throws {
+        let shared = NoteLibrary.shared, store = TabSessionStore(defaults: .standard)
+        let last = UserDefaults.standard.data(forKey: TabSessionStore.lastKey), id = "ほかを閉じる"
+        defer {
+            for entry in shared.list() where entry.title.hasPrefix("ほかを閉じる") { try? shared.delete(entry.url) }
+            store.forget(window: id)
+            UserDefaults.standard.set(last, forKey: TabSessionStore.lastKey)
+        }
+        store.forget(window: id)
+        UserDefaults.standard.removeObject(forKey: TabSessionStore.lastKey)
+        let urls = try (1...3).map { try shared.createBlank(title: "ほかを閉じる\($0)", pages: 6) }
+        let (window, root) = window(id)
+        defer { window.isHidden = true }
+        wait(until: { !root.ciRestoring })
+        // The second note open in two tabs, the last one shown.
+        for url in [urls[0], urls[1], urls[2], urls[1]] {
+            let opened = expectation(description: "open")
+            root.openNote(at: url, newTab: true) { opened.fulfill() }
+            wait(for: [opened], timeout: 20)
+            pause(0.3)
+        }
+        root.ciSelect(1)
+        pause(0.5)
+        let editor = try XCTUnwrap(root.ciEditor), note = try XCTUnwrap(root.ciOpenNote)
+        let at = CGPoint(x: editor.view.bounds.midX, y: editor.view.bounds.midY)
+        func sample(_ i: Int, down: CGFloat = 0) -> PencilStrokeRecognizer.Sample {
+            .init(location: CGPoint(x: at.x + CGFloat(i) * 6, y: at.y + down + CGFloat(i % 2) * 5), time: CACurrentMediaTime() + Double(i) * 0.008, force: 0.5)
+        }
+        editor.handle(.down, [sample(0)])
+        for i in 1..<14 { editor.handle(.move, [sample(i)]) }
+        editor.handle(.up, [sample(14)])
+        editor.finishLiftsForTesting()
+        editor.flushEdits()
+        XCTAssertTrue(note.canUndo)
+        editor.setZoomForTesting(1.5)
+        editor.contentOffsetForTesting = CGPoint(x: 40, y: 900)
+        // A stroke half written goes on.
+        let strokes = editor.sceneStrokeCount
+        editor.handle(.down, [sample(0, down: 200)])
+        for i in 1..<7 { editor.handle(.move, [sample(i, down: 200)]) }
+
+        let ids = root.ciTabIDs
+        for (gone, selected) in [(ids[3], 1), (ids[0], 0), (ids[2], 0)] {
+            root.ciTapClose(id: gone)
+            XCTAssertFalse(root.ciTabIDs.contains(gone))
+            XCTAssertEqual(root.ciTabs.selected, selected)
+            XCTAssertTrue(root.ciEditor === editor)
+            XCTAssertTrue(root.ciOpenNote === note)
+            XCTAssertEqual(editor.contentOffsetForTesting, CGPoint(x: 40, y: 900))
+            XCTAssertEqual(editor.zoomScaleNowForTesting, 1.5, accuracy: 0.001)
+            XCTAssertTrue(note.canUndo)
+            XCTAssertTrue(editor.isWriting)
+        }
+        for i in 7..<14 { editor.handle(.move, [sample(i, down: 200)]) }
+        editor.handle(.up, [sample(14, down: 200)])
+        editor.finishLiftsForTesting()
+        XCTAssertEqual(editor.sceneStrokeCount, strokes + 1)
+        pause(0.3)
+        XCTAssertTrue(shared.openDocument(note.id) === note, "still open, though its other tab was closed")
+        root.ciCloseAllTabs()
+    }
 }
