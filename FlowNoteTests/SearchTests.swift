@@ -152,6 +152,14 @@ final class SearchTests: XCTestCase {
         try JSONEncoder().encode(old).write(to: SearchIndex.url(for: sha))
         SearchIndex.forgetMemory()
         XCTAssertNil(SearchIndex.load(sha))
+        // One from before build 114 is good (nothing is read again for it).
+        try FileManager.default.setAttributes([.modificationDate: SearchIndex.version2IsGoodBefore.addingTimeInterval(-60)],
+                                              ofItemAtPath: SearchIndex.url(for: sha).path)
+        XCTAssertEqual(SearchIndex.load(sha)?.pages, old.pages)
+        old.version = 1
+        try JSONEncoder().encode(old).write(to: SearchIndex.url(for: sha))
+        SearchIndex.forgetMemory()
+        XCTAssertNil(SearchIndex.load(sha))
     }
 
     // MARK: - Speed, import, first search, and nothing in the background
