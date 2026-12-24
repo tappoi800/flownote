@@ -272,6 +272,7 @@ final class FrameLog: NSObject {
     }
 
     func clear() {
+        HoverLog.forget()
         let url = fileURL
         Self.writeQueue.async { try? FileManager.default.removeItem(at: url) }
     }

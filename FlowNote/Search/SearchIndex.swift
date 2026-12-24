@@ -13,7 +13,11 @@ import Foundation
 enum SearchIndex {
     /// 1: PDF text lines + Vision OCR for pages without text.
     /// 2: PDF text lines only (no text recognition); made at import or at the first search.
-    static let version = 2
+    /// 3: as 2, but lines of a PDF with broken text ranges at their right places. Only build 114
+    /// could read such a PDF (before, the app ended) and put them wrong: a file of version 2 is
+    /// good if it is older than that build; a newer one is made again when a search needs it.
+    static let version = 3
+    static let version2IsGoodBefore = Date(timeIntervalSince1970: 1_798_090_800)  // 2026-12-24 05:40 UTC
 
     struct Line: Codable, Equatable {
         /// The text as found.
@@ -71,8 +75,12 @@ enum SearchIndex {
             return file
         }
         lock.unlock()
-        guard let data = try? Data(contentsOf: url(for: sha256)),
-              let file = try? JSONDecoder().decode(File.self, from: data), file.version == version else { return nil }
+        let url = url(for: sha256)
+        guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
+        if file.version != version {
+            let made = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            guard file.version == 2, let made, made < version2IsGoodBefore else { return nil }
+        }
         lock.lock()
         memory[sha256] = file
         lock.unlock()
