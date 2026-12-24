@@ -95,6 +95,19 @@ struct PDFLayout {
         self.contentSize = CGSize(width: width, height: snap(max(y, space * 2)))
     }
 
+    /// The page at height `y` (canvas units); between two pages, the nearer one.
+    func pageIndex(atY y: CGFloat) -> Int {
+        guard !pages.isEmpty else { return 0 }
+        // The first page whose lower boundary (half way to the next page) is below y.
+        var low = 0, high = pages.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            let boundary = (pages[mid].frame.maxY + pages[mid + 1].frame.minY) / 2
+            if y < boundary { high = mid } else { low = mid + 1 }
+        }
+        return low
+    }
+
     /// The parts of `visible` outside every page (canvas units): the gaps between pages and the
     /// sides of narrower pages. Drawn over the ink in the desk's colour, so ink shows only on
     /// its page.
