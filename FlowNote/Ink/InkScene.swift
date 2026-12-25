@@ -28,6 +28,9 @@ final class InkStroke {
         didSet { cachedBounds = nil }
     }
     private var cachedBounds: CGRect?
+    /// When it was written (the Pencil's times, seconds), if since the app started: for the
+    /// scratch-out rule only, in memory only (`StrokeTimes`), never saved.
+    var written: StrokeTimes.Times?
 
     init(width: CGFloat, color: SIMD3<Float> = SIMD3(0, 0, 0)) {
         self.width = width

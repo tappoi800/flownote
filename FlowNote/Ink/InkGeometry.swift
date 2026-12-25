@@ -177,6 +177,7 @@ enum InkGeometry {
             result.style = stroke.style
             result.phase = stroke.phase + k0
             result.paints = stroke.paints
+            result.written = stroke.written
             return result
         }
     }

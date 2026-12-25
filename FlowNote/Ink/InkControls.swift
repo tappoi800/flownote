@@ -63,12 +63,12 @@ final class TuningToggle: UIStackView {
     let toggle = UISwitch()
     var isOn: Bool { toggle.isOn }
 
-    init(title: String, isOn: Bool, identifier: String) {
+    init(title: String, isOn: Bool, identifier: String, titleWidth: CGFloat = 96) {
         super.init(frame: .zero)
         let titleLabel = UILabel()
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        titleLabel.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        titleLabel.widthAnchor.constraint(equalToConstant: titleWidth).isActive = true
         toggle.isOn = UserDefaults.standard.object(forKey: TuningSlider.key(identifier)) as? Bool ?? isOn
         let key = TuningSlider.key(identifier)
         toggle.addAction(UIAction { action in
@@ -83,6 +83,16 @@ final class TuningToggle: UIStackView {
 
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// A line of small grey text between the rows.
+func makeTuningNote(_ text: String) -> UILabel {
+    let label = UILabel()
+    label.text = text
+    label.font = .systemFont(ofSize: 11)
+    label.textColor = .secondaryLabel
+    label.numberOfLines = 0
+    return label
 }
 
 /// Builds a rounded translucent panel around a stack of views.

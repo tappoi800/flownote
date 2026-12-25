@@ -1247,6 +1247,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The sub bar's width marks: their thickness is the pen's width times this.
     private let penIconRatioSlider = TuningSlider(title: "太さアイコン比", range: 0.3...2, value: 1, format: "%.2f",
                                                   identifier: "penIconRatio")
+    /// On (at first): the new scratch-out rule (`ScribbleJudge`); off: the one before, with the
+    /// values below. Read at each stroke's end, so it holds from the next stroke, in every tab.
+    private let newRuleToggle = TuningToggle(title: "新しいゴシゴシ判定", isOn: true, identifier: "scribbleNewRule", titleWidth: 124)
+    static var usesNewScribbleRule: Bool {
+        let defaults = UserDefaults.standard, key = TuningSlider.key("scribbleNewRule")
+        return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
     private let inkCrossSlider = TuningSlider(title: "インク通過", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
     /// Minimum scribble pace: reversals per second (independent of size and zoom).
@@ -1860,7 +1867,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
         penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
-        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
+        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, newRuleToggle, makeTuningNote("折返し〜2周で消す：オフのときだけ使います"), swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -1903,6 +1910,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         tuningButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let show = self.tuningPanels.first?.isHidden ?? true
+            // (It may have been switched in another tab.)
+            self.newRuleToggle.toggle.isOn = Self.usesNewScribbleRule
             self.tuningPanels.forEach { $0.isHidden = !show }
         }, for: .touchUpInside)
         view.addSubview(tuningButton)
@@ -1990,6 +1999,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // (it may erase strokes, in the same undo step as the stroke).
         guard pendingLifts == 0 else { return whenLiftsDone { [weak self] in self?.undo() } }
         guard inkView.live == nil, eraserSnapshot == nil else { return }
+        noteUndoneScribble()
         syncToNote()
         note.undo()
     }
@@ -2161,6 +2171,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         result.style = stroke.style
         result.phase = CGFloat(stroke.ph ?? 0) * k
         result.paints = stroke.paints
+        result.written = StrokeTimes.times(of: stroke)
         return result
     }
 
@@ -2185,6 +2196,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             result.ph = Float((period > 0 ? stroke.phase.truncatingRemainder(dividingBy: period) : 0) / k)
         }
         if stroke.paints { result.m = PageStroke.paintMode }
+        if let written = stroke.written { StrokeTimes.keep(written, for: result) }
         return result
     }
 
@@ -3244,7 +3256,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 inkView.prediction = []
                 inkView.live = nil
                 pushUndo(inkView.strokes)
-                inkView.strokes += keepOnPage(stroke)
+                let kept = keepOnPage(stroke)
+                kept.forEach { $0.written = (strokeStartTime, last.time) }
+                inkView.strokes += kept
                 shapeLog.append(["case": shapeLogCase, "event": "committed"].merging(edit.current.summary) { $1 })
                 return
             }
@@ -3266,6 +3280,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // undo step for the stroke and what it did).
             let motion = stroke.points
             let pieces = keepOnPage(stroke)
+            pieces.forEach { $0.written = (strokeStartTime, last.time) }
             inkView.strokes += pieces
             inkView.invalidate(dirty, width: stroke.width)
             mark = markLift("commit", since: mark)
@@ -3386,6 +3401,31 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let scribble: ScribbleTuning
         let others: [InkStroke]                 // copies of the strokes it could erase
         let originals: [InkStroke]              // the same, the real ones (main thread only)
+        /// The new rule: the page, the scratch-out and every stroke of the page in the order
+        /// written (`originals` too); nil: the rule before, with `scribble` and `others`.
+        let page: PageInk?
+    }
+
+    private struct PageInk {
+        let page: ScribbleJudge.Page
+        let scribble: ScribbleJudge.Drawn
+        let strokes: [ScribbleJudge.Drawn]
+
+        func judge() -> ScribbleJudge.Answer { ScribbleJudge.judge(scribble, others: strokes, on: page) }
+    }
+
+    /// The page's strokes for the new rule: all of them (the ones before and after a stroke
+    /// matter), lines only, in the order written.
+    private func pageInk(raw: [CGPoint], width: CGFloat, until end: TimeInterval,
+                         without own: Set<ObjectIdentifier>) -> (ink: PageInk, originals: [InkStroke])? {
+        guard let layout, layout.pages.indices.contains(activePage) else { return nil }
+        let originals = inkView.strokes.filter {
+            !$0.isElement && pageIndex(of: $0) == activePage && !own.contains(ObjectIdentifier($0))
+        }
+        let ink = PageInk(page: .init(frame: layout.pages[activePage].frame),
+                          scribble: .init(points: raw, width: width, from: strokeStartTime, to: end),
+                          strokes: originals.map { .init(points: $0.points, width: $0.width, from: $0.written?.from, to: $0.written?.to) })
+        return (ink, originals)
     }
 
     private struct ScribbleTuning {
@@ -3395,7 +3435,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private enum LiftResult {
         case keep
-        case scribble(erase: [Int])             // indexes into `others` / `originals`
+        case scribble(erase: [Int], swings: Int, ms: Double)  // indexes into `originals`
     }
 
     private let liftQueue = DispatchQueue(label: "FlowNote.lift", qos: .userInteractive)
@@ -3427,10 +3467,15 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         // Only strokes the scratch-out can reach (its raw outline, grown by the most it paints
         // beyond its path and a step) are looked at; copied, so the background reads nothing the
         // main thread may change.
+        var page: PageInk?
+        if Self.usesNewScribbleRule, let found = pageInk(raw: raw, width: stroke.width, until: last.time, without: own) {
+            page = found.ink
+            originals = found.originals
+        }
         var box = CGRect.null
         for p in raw { box = box.union(CGRect(origin: p, size: .zero)) }
         box = box.insetBy(dx: -5 * step - 1, dy: -5 * step - 1)
-        for other in inkView.strokes where !own.contains(ObjectIdentifier(other)) && !other.isElement
+        for other in (page == nil ? inkView.strokes : []) where !own.contains(ObjectIdentifier(other)) && !other.isElement
             && other.bounds.insetBy(dx: -other.width, dy: -other.width).intersects(box) {
             let copy = InkStroke(width: other.width, color: other.color)
             copy.points = other.points
@@ -3440,7 +3485,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let job = LiftJob(pieces: pieces, piecePoints: pieces.map(\.points), points: motion, width: stroke.width,
                           color: stroke.color, raw: raw,
                           duration: last.time - strokeStartTime, step: step, scribble: scribble,
-                          others: others, originals: originals)
+                          others: others, originals: originals, page: page)
         pendingLifts += 1
         let inbox = liftInbox
         liftQueue.async { [weak self] in
@@ -3451,6 +3496,12 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     /// On `liftQueue`: a scratch-out (and what it erases), or not.
     private static func decide(_ job: LiftJob) -> LiftResult {
+        let start = CACurrentMediaTime()
+        if let page = job.page {
+            let answer = page.judge()
+            return answer.erased.isEmpty ? .keep
+                : .scribble(erase: answer.erased, swings: answer.swings, ms: (CACurrentMediaTime() - start) * 1000)
+        }
         let tuning = job.scribble
         let scribble = InkStroke(width: job.width, color: job.color)
         scribble.points = job.points
@@ -3464,7 +3515,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                                                         maxSpacing: tuning.maxSpacing, scribbleByTurns: tuning.byTurns),
               !targets.isEmpty else { return .keep }
         let ids = Set(targets.map(ObjectIdentifier.init))
-        return .scribble(erase: job.others.indices.filter { ids.contains(ObjectIdentifier(job.others[$0])) })
+        let erase = job.others.indices.filter { ids.contains(ObjectIdentifier(job.others[$0])) }
+        let ms = (CACurrentMediaTime() - start) * 1000
+        return .scribble(erase: erase, swings: InkGeometry.swingCount(job.raw, step: job.step, minSwing: job.step), ms: ms)
     }
 
     /// On the main thread: what the background decided, in one hand-over. A stroke changed or
@@ -3476,11 +3529,13 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         inkView.batch {
             for (job, result) in finished {
                 let present = Set(inkView.strokes.map(ObjectIdentifier.init))
-                guard case .scribble(let erase) = result, let first = job.pieces.first,
+                guard case .scribble(let erase, let swings, let ms) = result, let first = job.pieces.first,
                       job.pieces.allSatisfy({ present.contains(ObjectIdentifier($0)) }),
                       zip(job.pieces, job.piecePoints).allSatisfy({ $0.points == $1 }) else { continue }
                 let ids = Set(erase.map { ObjectIdentifier(job.originals[$0]) } + job.pieces.map(ObjectIdentifier.init))
+                let before = inkView.strokes.count
                 inkView.strokes.removeAll { ids.contains(ObjectIdentifier($0)) }
+                noteScribble(new: job.page != nil, swings: swings, ms: ms, erased: before - inkView.strokes.count - job.pieces.count)
                 // Dropped on purpose, in this same hand-over: the renderer stops drawing it as a
                 // stroke just written (it may still be doing so, its committed copy not yet on
                 // the GPU), in the same frame the strokes it erased go.
@@ -3494,6 +3549,32 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             afterLifts.removeAll()
             actions.forEach { $0() }
         }
+    }
+
+    // MARK: Scratch-outs in the log (「ログを書き出す」): counts only, no shapes, places or names
+
+    /// The last scratch-out that erased: when, and its line.
+    private var lastScribble: (at: CFTimeInterval, line: String)?
+    private(set) var scribbleNotesForTesting: [String] = []
+
+    private func noteScribble(new: Bool, swings: Int, ms: Double, erased: Int) {
+        let line = "判定 \(new ? "新しい" : "前の") / 折返し \(swings)回 / 計算 \(String(format: "%.1f", ms))ms / 消した線 \(erased)本"
+        lastScribble = (CACurrentMediaTime(), line)
+        writeScribbleNote(line)
+    }
+
+    /// Undone within 3 seconds: it may have been a mistake of the rule.
+    private func noteUndoneScribble() {
+        guard let last = lastScribble else { return }
+        lastScribble = nil
+        let after = CACurrentMediaTime() - last.at
+        if after <= 3 { writeScribbleNote("間違いかも（消えてから\(String(format: "%.1f", after))秒で元に戻した） / \(last.line)") }
+    }
+
+    private func writeScribbleNote(_ line: String) {
+        scribbleNotesForTesting.append(line)
+        if scribbleNotesForTesting.count > 100 { scribbleNotesForTesting.removeFirst() }
+        FrameLog.shared.append("ゴシゴシの記録 \(line)\n")
     }
 
     /// Runs `action` now, or, while a scratch-out test is still running, once it is done (the
@@ -3513,6 +3594,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// Tests: the hook strength, and what was cut.
     func setHookTrimForTesting(strength: Float) { hookStrengthSlider.slider.value = strength }
     private(set) var hookLog: [[String: Int]] = []
+    var committedTimesForTesting: [StrokeTimes.Times?] { inkView.strokes.map(\.written) }
     var committedPointsForTesting: [[CGPoint]] { inkView.strokes.map(\.points) }
     var predictionForTesting: [CGPoint] { inkView.prediction }
     var zoomScaleForTesting: CGFloat { scrollView.zoomScale }
@@ -3549,8 +3631,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         holdTried = true
         let step = 2 * canvasUnitsPerPageUnit
         // A scratch-out held still before lifting stays a scratch-out (erased on lift).
-        if let targets = scribbleTargets(stroke, raw: liveRaw, duration: lastSampleTime - strokeStartTime, step: step),
-           !targets.isEmpty { return }
+        if Self.usesNewScribbleRule,
+           let page = pageInk(raw: liveRaw, width: stroke.width, until: lastSampleTime, without: [ObjectIdentifier(stroke)]) {
+            if !page.ink.judge().erased.isEmpty { return }
+        } else if let targets = scribbleTargets(stroke, raw: liveRaw, duration: lastSampleTime - strokeStartTime, step: step),
+                  !targets.isEmpty { return }
         guard let shape = ShapeRecognizer.recognize(liveRaw, pen: pen, tuning: shapeTuning, step: step) else { return }
         shapeEdit = ShapeEdit(shape: shape, pen: pen)
         inkView.prediction = []

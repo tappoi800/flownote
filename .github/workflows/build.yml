@@ -232,7 +232,7 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/2a-before-scribble.png
 
           xcrun simctl terminate "$UDID" com.tappoi800.flownote
-          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoScribble YES
+          xcrun simctl launch "$UDID" com.tappoi800.flownote -FlowNoteDemoInk YES -FlowNoteDemoScribble YES -FlowNoteTuning.scribbleNewRule NO
           sleep 10
           assert_running "demo scribble"
           xcrun simctl io "$UDID" screenshot shots/2b-scribbled.png
