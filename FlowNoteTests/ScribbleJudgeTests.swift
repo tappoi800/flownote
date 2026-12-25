@@ -21,7 +21,8 @@ final class ScribbleJudgeTests: XCTestCase {
             /// On a page `frame` (canvas units).
             func drawn(on frame: CGRect) -> ScribbleJudge.Drawn {
                 let k = Double(frame.width) / 1000, x = Double(frame.minX), y = Double(frame.minY)
-                return .init(points: p.map { CGPoint(x: x + $0[0] * k, y: y + $0[1] * k) }, width: w * k, from: t0, to: t1)
+                let points: [CGPoint] = p.map { (q: [Double]) -> CGPoint in CGPoint(x: x + q[0] * k, y: y + q[1] * k) }
+                return .init(points: points, width: w * k, from: t0, to: t1)
             }
         }
         let name: String
@@ -79,7 +80,8 @@ final class ScribbleJudgeTests: XCTestCase {
             let found = InkGeometry.scribbleTargets(s, raw: s.points, others: others, minSwings: 4, minInkPasses: 5, minCoverage: 0.7, step: 2,
                                                     duration: (e.scribble.t1 ?? 0) - (e.scribble.t0 ?? 0), minSwingsPerSecond: 3, maxSpacing: 0.6,
                                                     scribbleByTurns: true) ?? []
-            let ids = Set(zip(e.strokes, others).filter { pair in found.contains { $0 === pair.1 } }.map(\.0.id))
+            var ids = Set<Int>()
+            for (line, ink) in zip(e.strokes, others) where found.contains(where: { $0 === ink }) { ids.insert(line.id) }
             if ids == Set(e.old) { same += 1 } else { XCTFail("GOSHI old differs: \(e.name): \(ids.sorted()), not \(e.old.sorted())") }
         }
         print("GOSHI old: \(same) of \(Self.examples.count) the same")
@@ -124,18 +126,21 @@ final class ScribbleJudgeTests: XCTestCase {
         let others: [ScribbleJudge.Stroke] = (0..<200).map { i in
             var s = source[i * 7 % source.count].stroke
             let p = s.points[0]
-            s.points = s.points.map { .init(x: $0.x - p.x + 60 + Double(i % 10) * 95, y: $0.y - p.y + 60 + Double(i / 10) * 65) }
+            let dx: Double = 60 + Double(i % 10) * 95 - p.x, dy: Double = 60 + Double(i / 10) * 65 - p.y
+            s.points = s.points.map { ScribbleJudge.Point(x: $0.x + dx, y: $0.y + dy) }
             s.from = nil
             s.to = nil
             return s
         }
         for gap in [28.0, 9] {
             var points: [ScribbleJudge.Point] = []
-            var i = 0.0
-            while i * gap < 1300 {
+            var i = 0
+            while Double(i) * gap < 1300 {
                 for k in 0...60 {
                     let u = Double(k) / 60
-                    points.append(.init(x: 20 + (i.truncatingRemainder(dividingBy: 2) == 0 ? u : 1 - u) * 960, y: 40 + (i + u) * gap))
+                    let along: Double = i % 2 == 0 ? u : 1 - u
+                    let y: Double = 40 + (Double(i) + u) * gap
+                    points.append(ScribbleJudge.Point(x: 20 + along * 960, y: y))
                 }
                 i += 1
             }
@@ -182,13 +187,25 @@ final class ScribbleJudgeTests: XCTestCase {
     }
 
     private func writeLines(_ editor: InkNoteViewController) {
-        for y in [294.0, 300, 306] { write(editor, (0...40).map { CGPoint(x: 200 + Double($0), y: y) }) }
+        let ys: [Double] = [294, 300, 306]
+        for y in ys {
+            var points: [CGPoint] = []
+            for k in 0...40 { points.append(CGPoint(x: 200 + Double(k), y: y)) }
+            write(editor, points)
+        }
     }
 
     private func scratch(_ editor: InkNoteViewController) {
-        write(editor, (0..<8).flatMap { i in
-            (0...30).map { k in CGPoint(x: 196 + (Double(i) + Double(k) / 30) * 6, y: i % 2 == 0 ? 285 + Double(k) : 315 - Double(k)) }
-        })
+        var points: [CGPoint] = []
+        for i in 0..<8 {
+            for k in 0...30 {
+                let down = Double(k)
+                let x: Double = 196 + (Double(i) + down / 30) * 6
+                let y: Double = i % 2 == 0 ? 285 + down : 315 - down
+                points.append(CGPoint(x: x, y: y))
+            }
+        }
+        write(editor, points)
     }
 
     func testTheSwitchChoosesTheRuleFromTheNextStroke() throws {
@@ -235,7 +252,7 @@ final class ScribbleJudgeTests: XCTestCase {
                 XCTAssertTrue(try XCTUnwrap(editor.scribbleNotesForTesting.last).hasPrefix("間違いかも"))
                 for (a, b) in zip(points, editor.committedPointsForTesting) {
                     XCTAssertEqual(a.count, b.count)
-                    XCTAssertTrue(zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.01 })
+                    for (p, q) in zip(a, b) { XCTAssertLessThan(hypot(p.x - q.x, p.y - q.y), 0.01) }
                 }
                 XCTAssertEqual(editor.committedTimesForTesting.map { $0?.from }, times.map { $0?.from }, "still known when they were written")
             }
