@@ -1,0 +1,244 @@
+import UIKit
+import XCTest
+@testable import FlowNote
+
+/// The new scratch-out rule (`ScribbleJudge`) answers as the rule it was ported from, on 387 made
+/// up examples (`goshi-vectors.json`); so does the one before. "GOSHI ..." is printed.
+final class ScribbleJudgeTests: XCTestCase {
+    private struct Example: Decodable {
+        struct Line: Decodable {
+            let id: Int
+            let p: [[Double]]
+            let w: Double
+            let t0: Double?, t1: Double?
+
+            var stroke: ScribbleJudge.Stroke { .init(points: p.map { .init(x: $0[0], y: $0[1]) }, width: w, from: t0, to: t1) }
+            var ink: InkStroke {
+                let s = InkStroke(width: w)
+                s.points = p.map { CGPoint(x: $0[0], y: $0[1]) }
+                return s
+            }
+            /// On a page `frame` (canvas units).
+            func drawn(on frame: CGRect) -> ScribbleJudge.Drawn {
+                let k = Double(frame.width) / 1000, x = Double(frame.minX), y = Double(frame.minY)
+                return .init(points: p.map { CGPoint(x: x + $0[0] * k, y: y + $0[1] * k) }, width: w * k, from: t0, to: t1)
+            }
+        }
+        let name: String
+        let scribble: Line
+        let strokes: [Line]
+        let new: [Int]
+        let old: [Int]
+    }
+
+    private static let examples: [Example] = {
+        guard let url = Bundle(for: ScribbleJudgeTests.self).url(forResource: "goshi-vectors", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([Example].self, from: data)) ?? []
+    }()
+
+    private let ruleKey = TuningSlider.key("scribbleNewRule"), swingsKey = TuningSlider.key("scribbleSwings")
+    private var savedRule: Any?, savedSwings: Any?
+
+    override func setUp() {
+        savedRule = UserDefaults.standard.object(forKey: ruleKey)
+        savedSwings = UserDefaults.standard.object(forKey: swingsKey)
+        UserDefaults.standard.removeObject(forKey: ruleKey)
+        UserDefaults.standard.removeObject(forKey: swingsKey)
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.set(savedRule, forKey: ruleKey)
+        UserDefaults.standard.set(savedSwings, forKey: swingsKey)
+    }
+
+    // MARK: The rule
+
+    func testTheNewRuleAnswersAsTheOneItWasPortedFrom() {
+        XCTAssertEqual(Self.examples.count, 387)
+        var same = 0, worst = 0.0, total = 0.0
+        for e in Self.examples {
+            let s = e.scribble.stroke, others = e.strokes.map(\.stroke)
+            let start = CACurrentMediaTime()
+            let answer = ScribbleJudge.judge(s, others: others)
+            let ms = (CACurrentMediaTime() - start) * 1000
+            worst = max(worst, ms)
+            total += ms
+            let ids = answer.erased.map { e.strokes[$0].id }
+            if Set(ids) == Set(e.new), ids.count == Set(ids).count { same += 1 } else {
+                XCTFail("GOSHI new differs: \(e.name): \(ids.sorted()), not \(e.new.sorted())")
+            }
+        }
+        print("GOSHI new: \(same) of \(Self.examples.count) the same; \(String(format: "%.3f", total / 387)) ms each, at most \(String(format: "%.2f", worst)) ms")
+    }
+
+    func testTheRuleBeforeAnswersAsItsCopy() {
+        var same = 0
+        for e in Self.examples {
+            let others = e.strokes.map(\.ink), s = e.scribble.ink
+            let found = InkGeometry.scribbleTargets(s, raw: s.points, others: others, minSwings: 4, minInkPasses: 5, minCoverage: 0.7, step: 2,
+                                                    duration: (e.scribble.t1 ?? 0) - (e.scribble.t0 ?? 0), minSwingsPerSecond: 3, maxSpacing: 0.6,
+                                                    scribbleByTurns: true) ?? []
+            let ids = Set(zip(e.strokes, others).filter { pair in found.contains { $0 === pair.1 } }.map(\.0.id))
+            if ids == Set(e.old) { same += 1 } else { XCTFail("GOSHI old differs: \(e.name): \(ids.sorted()), not \(e.old.sorted())") }
+        }
+        print("GOSHI old: \(same) of \(Self.examples.count) the same")
+    }
+
+    func testThePagesSizeAndPlaceDoNotMatter() {
+        for frame in [CGRect(x: 0, y: 0, width: 700, height: 990), CGRect(x: 12, y: 48_213.5, width: 1032, height: 1459.3),
+                      CGRect(x: 333.3, y: 901.7, width: 412.7, height: 300), CGRect(x: 0, y: 5000, width: 2731, height: 3862)] {
+            var same = 0
+            for e in Self.examples {
+                let answer = ScribbleJudge.judge(e.scribble.drawn(on: frame), others: e.strokes.map { $0.drawn(on: frame) }, on: .init(frame: frame))
+                let ids = Set(answer.erased.map { e.strokes[$0].id })
+                if ids == Set(e.new) { same += 1 } else { XCTFail("GOSHI \(frame): \(e.name): \(ids.sorted()), not \(e.new.sorted())") }
+            }
+            print("GOSHI page \(frame.width) wide at \(frame.minY): \(same) of \(Self.examples.count) the same")
+        }
+    }
+
+    func testDotsRepeatedPointsAndBrokenStrokesAreTaken() throws {
+        let e = try XCTUnwrap(Self.examples.first { $0.new.count > 1 })
+        var others = e.strokes.map(\.stroke)
+        let p = others[0].points[0]
+        others.insert(.init(points: [p], width: 1, from: nil, to: nil), at: 1)
+        others.append(.init(points: [p, p, p], width: 1, from: 1, to: 1))
+        others.append(.init(points: [], width: 1, from: nil, to: nil))
+        others.append(.init(points: [.init(x: .nan, y: 0), p], width: 1, from: nil, to: nil))
+        var s = e.scribble.stroke
+        s.points = s.points.flatMap { [$0, $0] }
+        let erased = ScribbleJudge.judge(s, others: others).erased
+        XCTAssertFalse(erased.isEmpty)
+        XCTAssertFalse(erased.contains(others.count - 1) || erased.contains(others.count - 2))
+        // Scratch-outs with nothing in them, or nothing under them.
+        for points in [[], [p], [p, p], [ScribbleJudge.Point(x: .infinity, y: 0), p]] {
+            XCTAssertEqual(ScribbleJudge.judge(.init(points: points, width: 1, from: 0, to: 1), others: others).erased, [])
+        }
+        XCTAssertEqual(ScribbleJudge.judge(s, others: []).erased, [])
+    }
+
+    /// The whole page scratched out, 200 strokes on it.
+    func testAWholePageIsQuick() {
+        let source = Self.examples.flatMap(\.strokes)
+        let others: [ScribbleJudge.Stroke] = (0..<200).map { i in
+            var s = source[i * 7 % source.count].stroke
+            let p = s.points[0]
+            s.points = s.points.map { .init(x: $0.x - p.x + 60 + Double(i % 10) * 95, y: $0.y - p.y + 60 + Double(i / 10) * 65) }
+            s.from = nil
+            s.to = nil
+            return s
+        }
+        for gap in [28.0, 9] {
+            var points: [ScribbleJudge.Point] = []
+            var i = 0.0
+            while i * gap < 1300 {
+                for k in 0...60 {
+                    let u = Double(k) / 60
+                    points.append(.init(x: 20 + (i.truncatingRemainder(dividingBy: 2) == 0 ? u : 1 - u) * 960, y: 40 + (i + u) * gap))
+                }
+                i += 1
+            }
+            var times: [Double] = [], erased = 0
+            for _ in 0..<5 {
+                let start = CACurrentMediaTime()
+                erased = ScribbleJudge.judge(.init(points: points, width: 1.4, from: 0, to: 4), others: others).erased.count
+                times.append((CACurrentMediaTime() - start) * 1000)
+            }
+            print("GOSHI whole page, swings \(gap) apart: \(times.map { String(format: "%.1f", $0) }.joined(separator: " ")) ms, erased \(erased)")
+            XCTAssertEqual(erased, 200)
+        }
+    }
+
+    // MARK: In the editor
+
+    private func withEditor(_ body: (InkNoteViewController) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ScribbleJudgeTests-\(UUID().uuidString)")
+        let library = NoteLibrary(root: root)
+        defer {
+            NoteDocument.saveQueue.sync {}
+            try? FileManager.default.removeItem(at: root)
+        }
+        let editor = InkNoteViewController(note: try library.open(try library.createBlank(title: "判定", pages: 1)))
+        editor.view.frame = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        editor.view.layoutIfNeeded()
+        editor.settleForTesting()
+        time = 1
+        try body(editor)
+    }
+
+    private var time = 1.0
+    private func write(_ editor: InkNoteViewController, _ points: [CGPoint]) {
+        editor.handle(.down, [.init(location: points[0], time: time)])
+        for p in points.dropFirst().dropLast() {
+            time += 1.0 / 240
+            editor.handle(.move, [.init(location: p, time: time)])
+        }
+        time += 1.0 / 240
+        editor.handle(.up, [.init(location: points[points.count - 1], time: time)])
+        time += 2
+        editor.finishLiftsForTesting()
+        editor.syncToNote()
+    }
+
+    private func writeLines(_ editor: InkNoteViewController) {
+        for y in [294.0, 300, 306] { write(editor, (0...40).map { CGPoint(x: 200 + Double($0), y: y) }) }
+    }
+
+    private func scratch(_ editor: InkNoteViewController) {
+        write(editor, (0..<8).flatMap { i in
+            (0...30).map { k in CGPoint(x: 196 + (Double(i) + Double(k) / 30) * 6, y: i % 2 == 0 ? 285 + Double(k) : 315 - Double(k)) }
+        })
+    }
+
+    func testTheSwitchChoosesTheRuleFromTheNextStroke() throws {
+        // The rule before asks for 10 swings here: it keeps this scratch-out, the new one does not ask it.
+        UserDefaults.standard.set(Float(10), forKey: swingsKey)
+        XCTAssertTrue(InkNoteViewController.usesNewScribbleRule, "on at first")
+        try withEditor { editor in
+            UserDefaults.standard.set(false, forKey: ruleKey)
+            writeLines(editor)
+            scratch(editor)
+            XCTAssertEqual(editor.sceneStrokeCount, 4, "off: the rule before, with the value set for it")
+            editor.undo()
+            XCTAssertEqual(editor.sceneStrokeCount, 3)
+            UserDefaults.standard.set(true, forKey: ruleKey)
+            scratch(editor)
+            XCTAssertEqual(editor.sceneStrokeCount, 0, "on: the new rule")
+            XCTAssertTrue(try XCTUnwrap(editor.scribbleNotesForTesting.last).hasPrefix("判定 新しい"))
+        }
+        UserDefaults.standard.removeObject(forKey: swingsKey)
+        UserDefaults.standard.set(false, forKey: ruleKey)
+        try withEditor { editor in
+            writeLines(editor)
+            scratch(editor)
+            XCTAssertEqual(editor.sceneStrokeCount, 0, "off: the rule before erases as it did")
+            XCTAssertTrue(try XCTUnwrap(editor.scribbleNotesForTesting.last).hasPrefix("判定 前の"))
+        }
+    }
+
+    func testOneUndoBringsEverythingBackWithItsTimes() throws {
+        try withEditor { editor in
+            writeLines(editor)
+            let points = editor.committedPointsForTesting, times = editor.committedTimesForTesting
+            XCTAssertEqual(points.count, 3)
+            XCTAssertTrue(times.allSatisfy { $0 != nil })
+            for zoom in [1.0, 2.5] {
+                editor.setZoomForTesting(zoom)
+                scratch(editor)
+                XCTAssertEqual(editor.sceneStrokeCount, 0, "zoom \(zoom)")
+                let note = try XCTUnwrap(editor.scribbleNotesForTesting.last)
+                print("GOSHI log: \(note)")
+                XCTAssertTrue(note.contains("消した線 3本"), note)
+                editor.undo()
+                XCTAssertEqual(editor.sceneStrokeCount, 3, "one undo, zoom \(zoom)")
+                XCTAssertTrue(try XCTUnwrap(editor.scribbleNotesForTesting.last).hasPrefix("間違いかも"))
+                for (a, b) in zip(points, editor.committedPointsForTesting) {
+                    XCTAssertEqual(a.count, b.count)
+                    XCTAssertTrue(zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.01 })
+                }
+                XCTAssertEqual(editor.committedTimesForTesting.map { $0?.from }, times.map { $0?.from }, "still known when they were written")
+            }
+        }
+    }
+}
