@@ -612,7 +612,7 @@ final class NoteLibrary {
     /// PDF template: a built-in colour or the user's own), page 1 is the cover and `pages` pages of
     /// paper follow it.
     @discardableResult
-    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
+    func createBlank(title: String, pages: Int = 1, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
                      in folder: String = "") throws -> URL {
         let size = CGSize(width: 595, height: 842)
         var attachments: [(file: String, data: Data)] = []
@@ -1066,7 +1066,7 @@ final class NoteLibrary {
         inBackground(work, done: done)
     }
 
-    func createBlank(title: String, pages: Int = 10, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
+    func createBlank(title: String, pages: Int = 1, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
                      in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
         changing({ try self.createBlank(title: title, pages: pages, template: template, cover: cover, in: folder) }, done: done)
     }
