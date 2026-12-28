@@ -47,6 +47,13 @@ final class TuningSlider: UIStackView {
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    /// Shows what was set last (it may have been in another tab).
+    func reload() {
+        guard let saved = UserDefaults.standard.object(forKey: Self.key(identifier)) as? Float else { return }
+        slider.value = saved
+        updateLabel()
+    }
+
     @objc private func changed() {
         updateLabel()
         UserDefaults.standard.set(slider.value, forKey: Self.key(identifier))

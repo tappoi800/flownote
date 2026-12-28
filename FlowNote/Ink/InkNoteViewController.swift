@@ -1254,6 +1254,21 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let defaults = UserDefaults.standard, key = TuningSlider.key("scribbleNewRule")
         return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
+    /// The new rule keeps the long line under a dot or small circle up to this size (mm on A4,
+    /// 210 wide; 0: erases it). Read at each stroke's end too.
+    private let dotSizeSlider = TuningSlider(title: "点を守る大きさ", range: 0...12, value: 5.46, format: "%.1f", identifier: "scribbleDotSize")
+    private let dotSizeNote = makeTuningNote("長い線の上の、これより小さい丸や点では消しません（mm）")
+    /// The same in the rule's units (1000 = the page's width).
+    static var scribbleDotSide: Double {
+        let saved = UserDefaults.standard.object(forKey: TuningSlider.key("scribbleDotSize")) as? Double
+        return (saved ?? 5.46) / 0.21
+    }
+    /// Only the rows of the rule in use are shown.
+    private func showScribbleRows() {
+        let new = newRuleToggle.isOn
+        for row in [dotSizeSlider, dotSizeNote] as [UIView] { row.isHidden = !new }
+        for row in [swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle] as [UIView] { row.isHidden = new }
+    }
     private let swingsSlider = TuningSlider(title: "ゴシゴシ折返し", range: 1...10, value: 3, format: "%.0f", identifier: "scribbleSwings")
     private let inkCrossSlider = TuningSlider(title: "インク通過", range: 1...10, value: 5, format: "%.0f", identifier: "scribbleInkCrossings")
     /// Minimum scribble pace: reversals per second (independent of size and zoom).
@@ -1867,7 +1882,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
         penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
-        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, newRuleToggle, makeTuningNote("折返し〜2周で消す：オフのときだけ使います"), swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
+        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, newRuleToggle, dotSizeSlider, dotSizeNote, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
+        newRuleToggle.toggle.addAction(UIAction { [weak self] _ in self?.showScribbleRows() }, for: .valueChanged)
+        showScribbleRows()
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
         pullLabel.text = "離すとページを追加"
         pullLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -1912,6 +1929,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             let show = self.tuningPanels.first?.isHidden ?? true
             // (It may have been switched in another tab.)
             self.newRuleToggle.toggle.isOn = Self.usesNewScribbleRule
+            self.dotSizeSlider.reload()
+            self.showScribbleRows()
             self.tuningPanels.forEach { $0.isHidden = !show }
         }, for: .touchUpInside)
         view.addSubview(tuningButton)
@@ -3410,8 +3429,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let page: ScribbleJudge.Page
         let scribble: ScribbleJudge.Drawn
         let strokes: [ScribbleJudge.Drawn]
+        let dotSide: Double
 
-        func judge() -> ScribbleJudge.Answer { ScribbleJudge.judge(scribble, others: strokes, on: page) }
+        func judge() -> ScribbleJudge.Answer { ScribbleJudge.judge(scribble, others: strokes, on: page, dotSide: dotSide) }
     }
 
     /// The page's strokes for the new rule: all of them (the ones before and after a stroke
@@ -3424,7 +3444,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         }
         let ink = PageInk(page: .init(frame: layout.pages[activePage].frame),
                           scribble: .init(points: raw, width: width, from: strokeStartTime, to: end),
-                          strokes: originals.map { .init(points: $0.points, width: $0.width, from: $0.written?.from, to: $0.written?.to) })
+                          strokes: originals.map { .init(points: $0.points, width: $0.width, from: $0.written?.from, to: $0.written?.to) },
+                          dotSide: Self.scribbleDotSide)
         return (ink, originals)
     }
 
