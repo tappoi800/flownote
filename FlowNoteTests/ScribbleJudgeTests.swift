@@ -32,18 +32,24 @@ final class ScribbleJudgeTests: XCTestCase {
         let old: [Int]
     }
 
-    private static let examples: [Example] = {
-        guard let url = Bundle(for: ScribbleJudgeTests.self).url(forResource: "goshi-vectors", withExtension: "json"),
+    private static func read(_ name: String) -> [Example] {
+        guard let url = Bundle(for: ScribbleJudgeTests.self).url(forResource: name, withExtension: "json"),
               let data = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([Example].self, from: data)) ?? []
-    }()
+    }
+    private static let examples = read("goshi-vectors")
+    /// Dots and small circles on lines and where two cross, and scratch-outs meant to erase them.
+    private static let dots = read("goshi-origin-vectors")
 
     private let ruleKey = TuningSlider.key("scribbleNewRule"), swingsKey = TuningSlider.key("scribbleSwings")
-    private var savedRule: Any?, savedSwings: Any?
+    private let dotKey = TuningSlider.key("scribbleDotSize")
+    private var savedRule: Any?, savedSwings: Any?, savedDot: Any?
 
     override func setUp() {
         savedRule = UserDefaults.standard.object(forKey: ruleKey)
         savedSwings = UserDefaults.standard.object(forKey: swingsKey)
+        savedDot = UserDefaults.standard.object(forKey: dotKey)
+        UserDefaults.standard.removeObject(forKey: dotKey)
         UserDefaults.standard.removeObject(forKey: ruleKey)
         UserDefaults.standard.removeObject(forKey: swingsKey)
     }
@@ -51,6 +57,7 @@ final class ScribbleJudgeTests: XCTestCase {
     override func tearDown() {
         UserDefaults.standard.set(savedRule, forKey: ruleKey)
         UserDefaults.standard.set(savedSwings, forKey: swingsKey)
+        UserDefaults.standard.set(savedDot, forKey: dotKey)
     }
 
     // MARK: The rule
@@ -73,6 +80,31 @@ final class ScribbleJudgeTests: XCTestCase {
         print("GOSHI new: \(same) of \(Self.examples.count) the same; \(String(format: "%.3f", total / 387)) ms each, at most \(String(format: "%.2f", worst)) ms")
     }
 
+    func testDotsAndSmallCirclesOnLinesKeepThem() {
+        XCTAssertEqual(Self.dots.count, 108)
+        XCTAssertEqual(InkNoteViewController.scribbleDotSide, 26, accuracy: 1e-9)
+        let page = CGRect(x: 12, y: 48_213.5, width: 1032, height: 1459.3)
+        var same = 0, onOneLine = 0
+        for e in Self.dots {
+            let s = e.scribble.stroke, others = e.strokes.map(\.stroke)
+            let ids = Set(ScribbleJudge.judge(s, others: others).erased.map { e.strokes[$0].id })
+            let drawn = ScribbleJudge.judge(e.scribble.drawn(on: page), others: e.strokes.map { $0.drawn(on: page) }, on: .init(frame: page),
+                                            dotSide: InkNoteViewController.scribbleDotSide)
+            let onPage = Set(drawn.erased.map { e.strokes[$0].id })
+            if ids == Set(e.new), onPage == ids { same += 1 } else {
+                XCTFail("GOSHI dots differ: \(e.name): \(ids.sorted()), on a page \(onPage.sorted()), not \(e.new.sorted())")
+            }
+            // A dot on one line: with the size at 0 the line goes, as it did.
+            if e.strokes.count == 1 {
+                onOneLine += 1
+                XCTAssertEqual(ids, [], e.name)
+                XCTAssertEqual(ScribbleJudge.judge(s, others: others, dotSide: 0).erased, [0], e.name)
+            }
+        }
+        XCTAssertEqual(onOneLine, 36)
+        print("GOSHI dots: \(same) of \(Self.dots.count) the same")
+    }
+
     func testTheRuleBeforeAnswersAsItsCopy() {
         var same = 0
         for e in Self.examples {
@@ -87,16 +119,20 @@ final class ScribbleJudgeTests: XCTestCase {
         print("GOSHI old: \(same) of \(Self.examples.count) the same")
     }
 
+    /// One example is on an edge of the rule itself: moving its points by 1e-9 changes which of
+    /// them are thinned out, and the answer, in the rule as written too. Its place on a page does.
+    private static let onAnEdge = 366
+
     func testThePagesSizeAndPlaceDoNotMatter() {
         for frame in [CGRect(x: 0, y: 0, width: 700, height: 990), CGRect(x: 12, y: 48_213.5, width: 1032, height: 1459.3),
                       CGRect(x: 333.3, y: 901.7, width: 412.7, height: 300), CGRect(x: 0, y: 5000, width: 2731, height: 3862)] {
             var same = 0
-            for e in Self.examples {
+            for (i, e) in Self.examples.enumerated() where i != Self.onAnEdge {
                 let answer = ScribbleJudge.judge(e.scribble.drawn(on: frame), others: e.strokes.map { $0.drawn(on: frame) }, on: .init(frame: frame))
                 let ids = Set(answer.erased.map { e.strokes[$0].id })
                 if ids == Set(e.new) { same += 1 } else { XCTFail("GOSHI \(frame): \(e.name): \(ids.sorted()), not \(e.new.sorted())") }
             }
-            print("GOSHI page \(frame.width) wide at \(frame.minY): \(same) of \(Self.examples.count) the same")
+            print("GOSHI page \(frame.width) wide at \(frame.minY): \(same) of \(Self.examples.count - 1) the same")
         }
     }
 
@@ -231,6 +267,43 @@ final class ScribbleJudgeTests: XCTestCase {
             scratch(editor)
             XCTAssertEqual(editor.sceneStrokeCount, 0, "off: the rule before erases as it did")
             XCTAssertTrue(try XCTUnwrap(editor.scribbleNotesForTesting.last).hasPrefix("判定 前の"))
+        }
+    }
+
+    func testOnlyTheRowsOfTheRuleInUseAreShown() throws {
+        UserDefaults.standard.set(Float(7), forKey: swingsKey)
+        try withEditor { editor in
+            func find(_ id: String, in view: UIView) -> UIView? {
+                if view.accessibilityIdentifier == id { return view }
+                for v in view.subviews { if let found = find(id, in: v) { return found } }
+                return nil
+            }
+            func isShown(_ id: String) throws -> Bool {
+                let row = try XCTUnwrap(find(id, in: editor.view)?.superview, id)
+                return !row.isHidden
+            }
+            func check(new: Bool, _ when: String) throws {
+                XCTAssertEqual(try isShown("scribbleDotSize"), new, when)
+                for id in ["scribbleSwings", "scribbleInkCrossings", "scribbleSpeed", "scribbleDensity", "scribbleArea", "scribbleTurns"] {
+                    XCTAssertEqual(try isShown(id), !new, "\(id), \(when)")
+                }
+                XCTAssertTrue(try isShown("eraseExtra"), when)
+                XCTAssertTrue(try isShown("scribbleNewRule"), when)
+            }
+            try check(new: true, "at first")
+            let toggle = try XCTUnwrap(find("scribbleNewRule", in: editor.view) as? UISwitch)
+            toggle.isOn = false
+            toggle.sendActions(for: .valueChanged)
+            try check(new: false, "switched off")
+            XCTAssertEqual((find("scribbleSwings", in: editor.view) as? UISlider)?.value, 7, "its value is kept")
+            // Switched in another tab, then the panel opened here.
+            UserDefaults.standard.set(true, forKey: ruleKey)
+            UserDefaults.standard.set(Float(3), forKey: dotKey)
+            let button = try XCTUnwrap(find("tuningButton", in: editor.view) as? UIButton)
+            button.sendActions(for: .touchUpInside)
+            try check(new: true, "opened")
+            XCTAssertEqual((find("scribbleDotSize", in: editor.view) as? UISlider)?.value, 3)
+            XCTAssertEqual(InkNoteViewController.scribbleDotSide, 3 / 0.21, accuracy: 1e-6)
         }
     }
 

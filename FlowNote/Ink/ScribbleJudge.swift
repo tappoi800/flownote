@@ -50,22 +50,26 @@ enum ScribbleJudge {
         }
     }
 
-    /// `scribble` and `others` in canvas units.
-    static func judge(_ scribble: Drawn, others: [Drawn], on page: Page) -> Answer {
+    /// `scribble` and `others` in canvas units; `dotSide` in the rule's: a scratch-out no larger
+    /// on a long line is a dot or a small circle drawn there (0: none is).
+    static func judge(_ scribble: Drawn, others: [Drawn], on page: Page, dotSide: Double = usualDotSide) -> Answer {
         let s = page.toRule(scribble)
         // (Most strokes written end here, before the page's other strokes are looked at.)
         guard let shape = Shape(s) else { return Answer() }
-        return judge(s, shape, others.map(page.toRule))
+        return judge(s, shape, others.map(page.toRule), dotSide)
     }
 
     /// In the rule's units.
-    static func judge(_ scribble: Stroke, others: [Stroke]) -> Answer {
+    static func judge(_ scribble: Stroke, others: [Stroke], dotSide: Double = usualDotSide) -> Answer {
         guard let shape = Shape(scribble) else { return Answer() }
-        return judge(scribble, shape, others)
+        return judge(scribble, shape, others, dotSide)
     }
 
     // MARK: - Numbers
 
+    static let usualDotSide = 26.0
+    /// Where two lines cross, dots up to this much larger are kept (their diagonal, by `dotSide`).
+    private static let crossShare = 45.0 / 26
     private static let step = 2.0
     private static let need = 9.0, guardGap = 0.6, inside = 0.6, restShare = 0.7, edge = 0.06, strongSwings = 7
 
@@ -522,7 +526,7 @@ enum ScribbleJudge {
 
     // MARK: - The rule
 
-    private static func judge(_ s: Stroke, _ f: Shape, _ strokes: [Stroke]) -> Answer {
+    private static func judge(_ s: Stroke, _ f: Shape, _ strokes: [Stroke], _ dotSide: Double) -> Answer {
         let sw = f.swings
         let nothing = Answer(erased: [], swings: sw)
         // Strokes without points (or with broken ones) are not there at all.
@@ -636,14 +640,49 @@ enum ScribbleJudge {
                 }
             }
         }
-        // Nothing inside: a long line crossed again and again was meant.
+        // Nothing inside: a long line crossed again and again was meant, unless it is a dot or a
+        // small circle on the line, or a little larger one where two lines cross (an origin's O).
         if count == 0 {
+            if dotSide > 0 {
+                if max(w, h) <= dotSide { return nothing }
+                if big <= dotSide * crossShare {
+                    let long = near.filter { $0.passes > 0 && $0.size > big }
+                    for (i, k) in long.enumerated() where long[(i + 1)...].contains(where: { meet(k, $0, in: frame) }) {
+                        return nothing
+                    }
+                }
+            }
             for k in can where Double(k.crossings) >= max(3, Double(sw) * 0.55) { take(k.i) }
         }
         guard count > 0 else { return nothing }
         takeBetween(od, &on)
         takeLeftovers(od, &on)
         return Answer(erased: od.filter { on[$0.i] }.map { kept[$0.i] }, swings: sw)
+    }
+
+    /// Whether two strokes cross inside the frame.
+    private static func meet(_ k: Line, _ l: Line, in frame: Frame) -> Bool {
+        func side(_ a: Point, _ b: Point, _ c: Point) -> Bool {
+            (c.y - a.y) * (b.x - a.x) - (b.y - a.y) * (c.x - a.x) > 0
+        }
+        func segments(_ p: [Point]) -> [(Point, Point)] {
+            var out: [(Point, Point)] = []
+            for i in p.indices.dropFirst() {
+                let a = p[i - 1], b = p[i], half = hypotenuse(a.x - b.x, a.y - b.y) / 2
+                if frame.contains((a.x + b.x) / 2, (a.y + b.y) / 2, half + 1) { out.append((a, b)) }
+            }
+            return out
+        }
+        let other = segments(l.p)
+        for (a, b) in segments(k.p) {
+            for (c, d) in other where side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b) {
+                let abx = b.x - a.x, aby = b.y - a.y, cdx = d.x - c.x, cdy = d.y - c.y
+                let u = abx * cdy - aby * cdx
+                let t = u != 0 ? ((c.x - a.x) * cdy - (c.y - a.y) * cdx) / u : 0.5
+                if frame.contains(a.x + t * abx, a.y + t * aby, 0) { return true }
+            }
+        }
+        return false
     }
 
     private static func box(of lines: [Line]) -> Box {
