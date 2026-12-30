@@ -613,7 +613,7 @@ final class NoteLibrary {
     /// paper follow it.
     @discardableResult
     func createBlank(title: String, pages: Int = 1, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
-                     in folder: String = "") throws -> URL {
+                     in folder: String = "", announces: Bool = true) throws -> URL {
         let size = CGSize(width: 595, height: 842)
         var attachments: [(file: String, data: Data)] = []
         var entries: [NoteAttachment] = []
@@ -641,16 +641,16 @@ final class NoteLibrary {
                           attachments: entries, templates: (first.map { [$0] } ?? []) + [paper])
         let url = uniqueURL(for: title, in: try existingDirectory(folder))
         try NoteFileStore.create(at: url, toc: toc, attachments: attachments)
-        changed(at: [url])
+        if announces { changed(at: [url]) }
         return url
     }
 
     /// A new note whose pages are the pages of a PDF (stored once inside the note).
     @discardableResult
-    func create(title: String, pdf data: Data, in folder: String = "") throws -> URL {
+    func create(title: String, pdf data: Data, in folder: String = "", announces: Bool = true) throws -> URL {
         let url = uniqueURL(for: title, in: try existingDirectory(folder))
         try Self.writePDFNote(data, title: url.deletingPathExtension().lastPathComponent, at: url)
-        changed(at: [url])
+        if announces { changed(at: [url]) }
         return url
     }
 
@@ -682,12 +682,12 @@ final class NoteLibrary {
 
     /// Copies a note package from elsewhere (the Files app) into the library. A note that is
     /// already here (same id) is opened instead.
-    func importNote(from source: URL, in folder: String = "") throws -> URL {
+    func importNote(from source: URL, in folder: String = "", announces: Bool = true) throws -> URL {
         let toc = try NoteFileStore.readTOC(at: source)
         if let existing = Self.list(root: root, open: [:], thumbnails: false).first(where: { $0.id == toc.id }) { return existing.url }
         let target = uniqueURL(for: source.deletingPathExtension().lastPathComponent, in: try existingDirectory(folder))
         try FileManager.default.copyItem(at: source, to: target)
-        changed(at: [target])
+        if announces { changed(at: [target]) }
         return target
     }
 
@@ -695,7 +695,7 @@ final class NoteLibrary {
     /// `NoteArchiveImport`). Its name is the note's own name; when a note of that name is already
     /// here, a number follows it ("講義 2"). If the same note is already here (the same id), the
     /// new one gets an id of its own, so nothing is overwritten. Off the main thread.
-    func importArchive(_ data: Data, name: String, in folder: String = "") throws -> URL {
+    func importArchive(_ data: Data, name: String, in folder: String = "", announces: Bool = true) throws -> URL {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         let unpacked = try NoteArchiveImport.unpack(data, into: temporary)
@@ -719,7 +719,7 @@ final class NoteLibrary {
             do { try FileManager.default.moveItem(at: package, to: url) } catch { moveError = error }
         }
         if let error = coordinationError ?? moveError { throw error }
-        changed(at: [target])
+        if announces { changed(at: [target]) }
         return target
     }
 
@@ -1068,25 +1068,52 @@ final class NoteLibrary {
 
     func createBlank(title: String, pages: Int = 1, template: NoteTemplate? = nil, cover: NoteTemplate? = nil,
                      in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
-        changing({ try self.createBlank(title: title, pages: pages, template: template, cover: cover, in: folder) }, done: done)
+        changing({ () throws -> URL in
+            let url = try self.createBlank(title: title, pages: pages, template: template, cover: cover, in: folder, announces: false)
+            self.drawFirstCover(of: url)
+            return url
+        }, done: done)
     }
 
-    func create(title: String, pdf data: Data, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
-        changing({ try self.create(title: title, pdf: data, in: folder) }, done: done)
+    /// `drawsCover`: with its cover at once (one of many files: later, as `CoverDrawing` does).
+    func create(title: String, pdf data: Data, in folder: String = "", drawsCover: Bool = true,
+                done: @escaping (Result<URL, Error>) -> Void) {
+        changing({ () throws -> URL in
+            let url = try self.create(title: title, pdf: data, in: folder, announces: !drawsCover)
+            if drawsCover { self.drawFirstCover(of: url) }
+            return url
+        }, done: done)
+    }
+
+    /// The cover of a note just made, then the lists are told of the note: it comes with its
+    /// cover (without one if it cannot be drawn). Drawn beside the save queue, which opening the
+    /// note waits for; written on it, unless a save of the note has written one meanwhile.
+    private func drawFirstCover(of url: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let drawn = autoreleasepool { NoteThumbnail.drawMissing(for: url) }
+            NoteDocument.saveQueue.async(qos: .userInitiated) {
+                if let drawn, NoteThumbnail.isMissing(for: url) { _ = NoteThumbnail.write(drawn, for: url) }
+                self.changed(at: [url])
+            }
+        }
     }
 
     /// Copies a note package (or unpacks a `.flownotez`) from outside the library. `source` is
     /// read in the background; a security-scoped URL stays accessible until it is read.
-    func importFile(_ source: URL, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
+    func importFile(_ source: URL, in folder: String = "", drawsCover: Bool = false, done: @escaping (Result<URL, Error>) -> Void) {
         guard !policy.readOnly else { return done(.failure(NoteFileError.io("この端末では見るだけです"))) }
         let scoped = source.startAccessingSecurityScopedResource()
         inBackground({ () throws -> URL in
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let url: URL
             if source.pathExtension.lowercased() == NoteFormat.archiveExtension {
-                return try self.importArchive(Data(contentsOf: source, options: .mappedIfSafe), name: source.deletingPathExtension().lastPathComponent,
-                                              in: folder)
+                url = try self.importArchive(Data(contentsOf: source, options: .mappedIfSafe), name: source.deletingPathExtension().lastPathComponent,
+                                             in: folder, announces: !drawsCover)
+            } else {
+                url = try self.importNote(from: source, in: folder, announces: !drawsCover)
             }
-            return try self.importNote(from: source, in: folder)
+            if drawsCover { self.drawFirstCover(of: url) }
+            return url
         }, done: done)
     }
 
@@ -1205,7 +1232,7 @@ final class NoteLibrary {
 
     /// Moves a finished package into the library under a free name (coordinated, on the save
     /// queue); `done` on the main thread.
-    func adoptImported(_ package: URL, title: String, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
+    func adoptImported(_ package: URL, title: String, in folder: String = "", drawsCover: Bool = false, done: @escaping (Result<URL, Error>) -> Void) {
         changing({ () throws -> URL in
             let target = self.uniqueURL(for: title, in: try self.existingDirectory(folder))
             var moveError: Error?
@@ -1214,9 +1241,10 @@ final class NoteLibrary {
                 do { try FileManager.default.moveItem(at: package, to: url) } catch { moveError = error }
             }
             if let error = coordinationError ?? moveError { throw error }
+            if drawsCover { self.drawFirstCover(of: target) }
             return target
         }, done: { result in
-            if case .success(let target) = result { self.changed(at: [target]) }
+            if case .success(let target) = result, !drawsCover { self.changed(at: [target]) }
             done(result)
         })
     }

@@ -1247,6 +1247,19 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     /// The sub bar's width marks: their thickness is the pen's width times this.
     private let penIconRatioSlider = TuningSlider(title: "太さアイコン比", range: 0.3...2, value: 1, format: "%.2f",
                                                   identifier: "penIconRatio")
+    /// How much thicker the pen writes on a page as tall as A4 (a slide: 1, as set). Read at each
+    /// stroke's start, so it holds from the next stroke, in every tab.
+    private let portraitScaleSlider = TuningSlider(title: "A4の太さ倍率", range: 1...2, value: 1.333, format: "%.2f",
+                                                   identifier: "penPortraitScale")
+    /// The pen's width on a page of this shape, by what is set: 1 up to 4:3 landscape, the
+    /// slider's from A4 portrait on, straight between them.
+    static func penScale(on page: CGSize) -> CGFloat {
+        guard page.width > 0 else { return 1 }
+        let saved = UserDefaults.standard.object(forKey: TuningSlider.key("penPortraitScale")) as? Double
+        let k = CGFloat(saved ?? 1.333), slide: CGFloat = 0.75, portrait: CGFloat = 1.414
+        let r = min(max(page.height / page.width, slide), portrait)
+        return 1 + (k - 1) * (r - slide) / (portrait - slide)
+    }
     /// On (at first): the new scratch-out rule (`ScribbleJudge`); off: the one before, with the
     /// values below. Read at each stroke's end, so it holds from the next stroke, in every tab.
     private let newRuleToggle = TuningToggle(title: "新しいゴシゴシ判定", isOn: true, identifier: "scribbleNewRule", titleWidth: 124)
@@ -1882,7 +1895,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.setShadow(shadowSettings)
         zoomOutPagesSlider.onChange = { [weak self] _ in self?.updateZoomOutLimit() }
         penIconRatioSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.penIconRatioChanged, object: nil) }
-        let tuning = ScrollingPanel([penIconRatioSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, newRuleToggle, dotSizeSlider, dotSizeNote, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
+        let tuning = ScrollingPanel([penIconRatioSlider, portraitScaleSlider, pageGapSlider, zoomOutPagesSlider, shadowOpacitySlider, shadowBlurSlider, shadowOffsetSlider, hookStrengthSlider, hookForceSlider, hookLengthSlider, hookAngleSlider, newRuleToggle, dotSizeSlider, dotSizeNote, swingsSlider, inkCrossSlider, speedSlider, densitySlider, scribbleAreaSlider, turnsToggle, eraseExtraSlider, pullSlider, narrowTabSlider])
         newRuleToggle.toggle.addAction(UIAction { [weak self] _ in self?.showScribbleRows() }, for: .valueChanged)
         showScribbleRows()
         narrowTabSlider.onChange = { _ in NotificationCenter.default.post(name: ChromeStyle.tabWidthChanged, object: nil) }
@@ -1930,6 +1943,7 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             // (It may have been switched in another tab.)
             self.newRuleToggle.toggle.isOn = Self.usesNewScribbleRule
             self.dotSizeSlider.reload()
+            self.portraitScaleSlider.reload()
             self.showScribbleRows()
             self.tuningPanels.forEach { $0.isHidden = !show }
         }, for: .touchUpInside)
@@ -3211,8 +3225,10 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             guard let start = page(containing: first.location), let pageFrame = layout?.pages[start].frame else { return }
             strokeFrame = pageFrame
             let zoom = scrollView.zoomScale
-            // Width in page units, converted to canvas units; not divided by the zoom.
-            let stroke = InkStroke(width: CGFloat(PenSettings.shared.width) * canvasUnitsPerPageUnit, color: penColor)
+            // Width in page units, converted to canvas units; not divided by the zoom. By the shape
+            // of the page it begins on, for the whole stroke (a shape made of it too).
+            let width = CGFloat(PenSettings.shared.width) * Self.penScale(on: pageFrame.size)
+            let stroke = InkStroke(width: width * canvasUnitsPerPageUnit, color: penColor)
             stroke.style = PenSettings.shared.style
             // The pen's colour painted over the page, whatever is under it.
             stroke.paints = true

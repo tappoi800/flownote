@@ -148,7 +148,7 @@ final class GoodnotesImporter {
 extension NoteLibrary {
     /// Moves a note package built elsewhere (an import) into the library under `title`, in one
     /// step, without the main thread waiting.
-    func adopt(_ package: URL, title: String, in folder: String = "", done: @escaping (Result<URL, Error>) -> Void) {
-        adoptImported(package, title: title, in: folder, done: done)
+    func adopt(_ package: URL, title: String, in folder: String = "", drawsCover: Bool = false, done: @escaping (Result<URL, Error>) -> Void) {
+        adoptImported(package, title: title, in: folder, drawsCover: drawsCover, done: done)
     }
 }
