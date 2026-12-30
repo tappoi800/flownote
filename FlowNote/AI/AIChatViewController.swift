@@ -33,7 +33,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
     private let editStop = UIButton(type: .system)
     private var editHeight: NSLayoutConstraint?
     /// The question being edited, and what was in the field before.
-    private var editing: (message: UUID, before: String)?
+    private var edited: (message: UUID, before: String)?
     /// The answers whose pages' pictures were asked for, and those still to be drawn.
     private var drawn = Set<UUID>()
     private var toDraw: [(message: UUID, links: [AIPageLink])] = []
@@ -138,8 +138,8 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         wide.priority = UILayoutPriority(999)
         keyNotice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let editing = editRow.heightAnchor.constraint(equalToConstant: 0)
-        editHeight = editing
+        let edited = editRow.heightAnchor.constraint(equalToConstant: 0)
+        editHeight = edited
         NSLayoutConstraint.activate([
             page.topAnchor.constraint(equalTo: safe.topAnchor),
             page.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
@@ -151,7 +151,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
             editRow.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
             editRow.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8),
             editRow.bottomAnchor.constraint(equalTo: bar.topAnchor),
-            editing,
+            edited,
             editLabel.leadingAnchor.constraint(equalTo: editRow.leadingAnchor),
             editLabel.centerYAnchor.constraint(equalTo: editRow.centerYAnchor),
             editStop.trailingAnchor.constraint(equalTo: editRow.trailingAnchor),
@@ -236,7 +236,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         let working = run?.state == .working
         title = kept?.title ?? "新しい会話"
         middle.isHidden = !(kept?.messages.isEmpty ?? true) || !hasKey
-        if let editing, kept?.messages.contains(where: { $0.id == editing.message }) != true || working { stopEditing() }
+        if let edited, kept?.messages.contains(where: { $0.id == edited.message }) != true || working { stopEditing() }
         var shown: [[String: Any]] = []
         var messages = kept?.messages ?? []
         // Answered once more: the new answer in the last one's place (it comes back if that fails).
@@ -391,7 +391,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
     // MARK: A question once more, in other words
 
     private func edit(_ message: AIMessage) {
-        editing = (message.id, editing?.before ?? field.text)
+        edited = (message.id, edited?.before ?? field.text)
         field.text = message.text
         editHeight?.constant = 36
         textViewDidChange(field)
@@ -400,9 +400,9 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
 
     /// What was in the field before is back; nothing in the conversation changed.
     private func stopEditing() {
-        guard let editing else { return }
-        self.editing = nil
-        field.text = editing.before
+        guard let edited else { return }
+        self.edited = nil
+        field.text = edited.before
         editHeight?.constant = 0
         textViewDidChange(field)
     }
@@ -429,20 +429,20 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         field.unmarkText()
         let question = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        guard let editing else { return ask(question) }
+        guard let edited else { return ask(question) }
         let messages = chat.flatMap(AIChatStore.shared.chat)?.messages ?? []
-        let after = messages.drop { $0.id != editing.message }.dropFirst().filter { $0.role == .user }.count
-        guard after > 0 else { return ask(question, from: editing.message) }
+        let after = messages.drop { $0.id != edited.message }.dropFirst().filter { $0.role == .user }.count
+        guard after > 0 else { return ask(question, from: edited.message) }
         let what = "この質問より後ろの質問\(after)個と、その答えが消えます。元に戻せません。"
         present(ConfirmDialog(title: "聞き直しますか？", message: what, action: "聞き直す") { [weak self] in
-            guard let self, self.editing?.message == editing.message else { return }
-            self.ask(question, from: editing.message)
+            guard let self, self.edited?.message == edited.message else { return }
+            self.ask(question, from: edited.message)
         }, animated: true)
     }
 
     private func ask(_ question: String, from: UUID? = nil) {
-        let draft = editing?.before ?? ""
-        editing = nil
+        let draft = edited?.before ?? ""
+        edited = nil
         editHeight?.constant = 0
         field.text = draft
         textViewDidChange(field)
