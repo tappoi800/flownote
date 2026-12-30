@@ -164,6 +164,8 @@ struct AIChat: Codable, Equatable {
     var version = 1
     var id = UUID()
     var title: String
+    /// It has a name of its own: by hand, or the AI's (else: its first question).
+    var titled: Bool?
     var created = Date()
     var modified = Date()
     var messages: [AIMessage] = []
@@ -251,7 +253,10 @@ final class AIChatStore {
         for (chat, date) in fresh where !deleted.contains(chat.id) {
             dates[chat.id] = date
             if let index = chats.firstIndex(where: { $0.id == chat.id }) {
-                guard chat.modified > chats[index].modified else { continue }
+                let mine = chats[index]
+                // (A name the AI gave it on another device: its date stays.)
+                let isNamed = chat.titled == true && mine.titled != true && abs(chat.modified.timeIntervalSince(mine.modified)) < 1
+                guard chat.modified > mine.modified || isNamed else { continue }
                 // (Being asked in here: put together when it is saved.)
                 if AIRunner.shared.isRunning(chat.id) {
                     elsewhere[chat.id] = chat
@@ -318,7 +323,26 @@ final class AIChatStore {
     func rename(_ id: UUID, to title: String) {
         guard var chat = self.chat(id), !title.isEmpty else { return }
         chat.title = title
+        chat.titled = true
         save(chat)
+    }
+
+    /// The AI's name for a chat still called `before`: its date and place in the list stay. In
+    /// the file only the name is changed (another device may have written more in it).
+    func give(_ id: UUID, title: String, inPlaceOf before: String) {
+        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].titled != true, chats[index].title == before,
+              let folder = AIFolder.chats else { return }
+        chats[index].title = title
+        chats[index].titled = true
+        tell()
+        AIFolder.queue.async {
+            let url = folder.appendingPathComponent("\(id.uuidString).json")
+            guard AILibrary.isHere(url), let data = try? Data(contentsOf: url),
+                  var chat = try? Self.decoder().decode(AIChat.self, from: data), chat.titled != true, chat.title == before else { return }
+            chat.title = title
+            chat.titled = true
+            guard let new = try? Self.encoder().encode(chat), (try? AIFolder.write(new, to: url)) != nil else { return }
+        }
     }
 
     func delete(_ id: UUID) {

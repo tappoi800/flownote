@@ -208,6 +208,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         Self.last = chat
         AIRunner.shared.watch(chat, by: self)
         AIChatStore.shared.load { [weak self] in self?.refresh() }
+        AITitles.shared.lookAll()
         refresh()
         if !middle.isHidden { missing.count() }
     }

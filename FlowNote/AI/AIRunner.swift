@@ -72,7 +72,11 @@ final class AIRunner {
     func ask(_ question: String, in chat: UUID?, from: UUID? = nil, window: String) -> UUID {
         let store = AIChatStore.shared
         var asked = chat.flatMap(store.chat) ?? AIChat(title: AIChat.title(from: question))
-        if let from, let index = asked.messages.firstIndex(where: { $0.id == from }) { asked.messages.removeSubrange(index...) }
+        if let from, let index = asked.messages.firstIndex(where: { $0.id == from }) {
+            let isFirst = !asked.messages[..<index].contains { $0.role == .user }
+            if isFirst, asked.titled != true, asked.title == AIChat.title(from: asked.messages[index].text) { asked.title = AIChat.title(from: question) }
+            asked.messages.removeSubrange(index...)
+        }
         asked.messages.append(AIMessage(role: .user, text: question))
         store.save(asked)
         start(asked.id, window: window, again: false)
@@ -152,6 +156,7 @@ final class AIRunner {
                                 model: answer.model.rawValue, error: error)
         chat.messages.append(message)
         AIChatStore.shared.save(chat)
+        if error == nil { AITitles.shared.look(chat.id) }
         run.state = error.map { AIRun.State.failed($0) } ?? .ended(found: Self.found(answer.text))
         run.text = ""
         if isWatched(run.chat) { runs.removeAll { $0 === run } }
