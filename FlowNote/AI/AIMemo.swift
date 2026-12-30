@@ -104,17 +104,17 @@ final class AIMemoStore {
 
     /// A note's memos before they are added to; nil only when it has none anywhere. Those still
     /// in iCloud are waited for (not the main thread); throws when they do not come or cannot be
-    /// read: nothing may be written over them.
-    func whole(_ note: UUID) throws -> AIMemoFile? {
+    /// read: nothing may be written over them. (`waits` false: looked at once.)
+    func whole(_ note: UUID, waits: Bool = true) throws -> AIMemoFile? {
         guard let url = self.url(note) else { throw NotHere() }
         let standIn = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
-        for turn in 0..<40 {
+        for turn in 0..<(waits ? 40 : 1) {
             var info = stat()
             if lstat(url.path, &info) != 0, lstat(standIn.path, &info) != 0 { return nil }
             if let file = self.file(note) { return file }
             if AILibrary.isHere(url) { throw NotHere() }
             if turn == 0 { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
-            Thread.sleep(forTimeInterval: 0.5)
+            if waits { Thread.sleep(forTimeInterval: 0.5) }
         }
         throw NotHere()
     }

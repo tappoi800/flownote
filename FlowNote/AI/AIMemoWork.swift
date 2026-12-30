@@ -139,6 +139,8 @@ actor AIMemoWork {
     /// Nothing is sent until then; then one page is tried before the others.
     private var heldUntil: Date?
     private var isProbing = false
+    /// The page tried last in vain: another one's turn next.
+    private var lastProbe: UUID?
     private var pause = AIMemoWork.firstPause
     private var lastAnswer = Date.distantPast
     /// Waiting for files from iCloud.
@@ -163,7 +165,9 @@ actor AIMemoWork {
         self.told = told
         let began = Date()
         fatal = nil
+        isAway = false
         heldUntil = nil
+        lastProbe = nil
         isProbing = false
         pause = Self.firstPause
         refusedInRow = 0
@@ -172,10 +176,7 @@ actor AIMemoWork {
         do {
             guard let key = AIKey.load() else { throw AIError.noKey }
             await AIFolder.prepared()
-            for book in Array(unwritten.values) {
-                do { try save(book) } catch is NoteProblem {}
-                unwritten[book.id] = nil
-            }
+            saveUnwritten()
             try await all(key)
         } catch is CancellationError {
             end = .stopped
@@ -183,6 +184,7 @@ actor AIMemoWork {
             end = .failed(error)
         }
         if let fatal { end = .failed(fatal) }
+        saveUnwritten()
         tell(now: true)
         entry.seconds += Date().timeIntervalSince(began)
         entry.requests = requests
@@ -286,11 +288,13 @@ actor AIMemoWork {
     // MARK: Waiting for the API
 
     /// Until sending makes sense. True: this page is to try whether it does (the others wait).
-    private func clear() async throws -> Bool {
+    private func clear(_ page: UUID) async throws -> Bool {
         while let until = heldUntil {
             if let fatal { throw fatal }
-            if Date() >= until, !isProbing {
+            let turn = page == lastProbe ? until.addingTimeInterval(4) : until
+            if Date() >= turn, !isProbing {
                 isProbing = true
+                lastProbe = page
                 return true
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -346,6 +350,22 @@ actor AIMemoWork {
         }
     }
 
+    /// Those in iCloud only are waited for as long as there is no line.
+    private func memosBefore(_ note: UUID) async throws -> AIMemoFile {
+        bringing += 1
+        defer { bringing -= 1 }
+        while true {
+            do {
+                return try await Self.memos(note)
+            } catch let problem as NoteProblem {
+                guard byHand, AIMemoLine.isDown else { throw problem }
+                if let fatal { throw fatal }
+                tell()
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
     private static func prepareSearch(_ note: UUID) async { AIMemoWords.shared.prepare(note) }
 
     private func make(_ index: Int, _ key: String, _ place: Place) async throws {
@@ -363,7 +383,7 @@ actor AIMemoWork {
             }
         }
         defer { AIMemoNotes.leave(id) }
-        let before = try await Self.memos(id)
+        let before = try await memosBefore(id)
         let book = Book(index, item, toc, url, before)
         var need: [(number: Int, page: NotePage)] = []
         var blanks: [UUID] = []
@@ -393,7 +413,7 @@ actor AIMemoWork {
         }
         if !blanks.isEmpty {
             book.unsaved = blanks
-            try save(book)
+            if need.isEmpty { try await saveAtEnd(book) } else { try? save(book) }
         }
         if !need.isEmpty {
             let files = Set(need.flatMap { AIPageDrawing.files($0.page, toc, url) })
@@ -415,7 +435,7 @@ actor AIMemoWork {
                     group.addTask { try await self.one(first.number, first.page, book, place, key) }
                 }
             }
-            try save(book)
+            try await saveAtEnd(book)
         }
         finished.insert(id)
         await Self.prepareSearch(id)
@@ -471,6 +491,7 @@ actor AIMemoWork {
         var missing = files, still = 0
         while !missing.isEmpty, still < turns {
             try await Task.sleep(nanoseconds: 1_000_000_000)
+            if let fatal { throw fatal }
             let now = missing.filter { !AILibrary.isHere($0) }
             if now.count < missing.count {
                 still = 0
@@ -547,9 +568,9 @@ actor AIMemoWork {
     /// A page until it is done with, however long nothing gets through.
     private func one(_ number: Int, _ page: NotePage, _ book: Book, _ place: Place, _ key: String) async throws {
         defer { drew(page.id, of: book, place) }
-        var strikes = 0
+        var strikes = 0, alone = 0
         while true {
-            let probes = try await clear()
+            let probes = try await clear(page.id)
             do {
                 try await AIMemoGate.enter(byHand: byHand)
             } catch {
@@ -576,7 +597,15 @@ actor AIMemoWork {
             if let broken {
                 guard broken != .offline, lastAnswer > began else {
                     hold(probed: probes)
-                    continue
+                    // (The last few, and it is these the API fails on: not for ever.)
+                    if left <= 3, case .server = broken { alone += 1 }
+                    guard alone >= 8 else { continue }
+                    bad.insert(page.id)
+                    tried.insert(page.id)
+                    come(book.index, max(0, toCome[book.index] - 1))
+                    say("\(book.toc.title) p.\(number)：\(broken.localizedDescription)")
+                    onPage?(book.id, page.id, false)
+                    return tell(now: true)
                 }
                 // The others get through: only this page waits, and not for ever.
                 if probes { isProbing = false }
@@ -640,7 +669,7 @@ actor AIMemoWork {
             }
             guard let memo else { throw AIError.badShape }
             refusedInRow = 0
-            try keep(memo, hash: hash, of: page.id, in: book)
+            keep(memo, hash: hash, of: page.id, in: book)
             return .made
         } catch let error as AIError {
             switch error {
@@ -648,15 +677,11 @@ actor AIMemoWork {
                 answered()
                 return .bad(error.localizedDescription)
             case .server(let code, _) where code < 500 && code != 200:
-                // (This page's picture, perhaps; but not one page after another: then it waits.)
+                // (This page's picture, perhaps; but not one page after another: the others would
+                // only be paid no memo either, and waiting does not help.)
                 refusedInRow += 1
-                if refusedInRow < 6 {
-                    answered()
-                } else if byHand {
-                    hold(probed: probes)
-                } else {
-                    throw error
-                }
+                if refusedInRow >= (byHand ? 20 : 6) { throw error }
+                answered()
                 return .bad(error.localizedDescription)
             default:
                 throw error
@@ -692,31 +717,46 @@ actor AIMemoWork {
 
     // MARK: Saving
 
-    private func keep(_ memo: AIMemo, hash: String, of page: UUID, in book: Book) throws {
+    private func keep(_ memo: AIMemo, hash: String, of page: UUID, in book: Book) {
         book.file.pages[page.uuidString] = AIMemoFile.Page(hash: hash, memo: memo, model: model.rawValue, date: Date())
         book.unsaved.append(page)
-        if isAway { return try save(book) }
-        guard let since = book.since else {
+        if book.since == nil {
             book.since = Date()
-            let id = book.id
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(Self.longestUnsaved * 1_000_000_000))
-                await self?.saveIfDue(id)
-            }
-            return
+            saveSoon(book.id)
         }
-        if book.unsaved.count >= Self.mostUnsaved || Date().timeIntervalSince(since) >= Self.longestUnsaved { try save(book) }
+        // (What cannot be written now is tried again: soon, and at the note's end.)
+        if isAway || book.unsaved.count % Self.mostUnsaved == 0 { try? save(book) }
+    }
+
+    private func saveSoon(_ id: UUID) {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.longestUnsaved * 1_000_000_000))
+            await self?.saveIfDue(id)
+        }
     }
 
     private func saveIfDue(_ id: UUID) {
         guard let book = books[id], let since = book.since, Date().timeIntervalSince(since) >= Self.longestUnsaved - 0.5 else { return }
-        do {
-            try save(book)
-        } catch is NoteProblem {
-            // (Tried again with the next page, or at the note's end.)
-        } catch {
-            if fatal == nil { fatal = error }
+        if (try? save(book)) == nil { saveSoon(id) }
+    }
+
+    /// All of a note is made: its last pages, tried for a few minutes (longer without a line).
+    private func saveAtEnd(_ book: Book) async throws {
+        var tries = 0
+        while true {
+            do {
+                return try save(book)
+            } catch {
+                if !(byHand && AIMemoLine.isDown) { tries += 1 }
+                guard tries < 10 else { throw error }
+                if let fatal { throw fatal }
+            }
+            try await Task.sleep(nanoseconds: 20_000_000_000)
         }
+    }
+
+    private func saveUnwritten() {
+        for book in Array(unwritten.values) where (try? save(book)) != nil { unwritten[book.id] = nil }
     }
 
     /// The app goes to the background (it may be stopped any moment: each page is saved at once).
@@ -730,7 +770,7 @@ actor AIMemoWork {
         // (Another device may have made some meanwhile: the newer of each page's.)
         let there: AIMemoFile?
         do {
-            there = try AIMemoStore.shared.whole(book.id)
+            there = try AIMemoStore.shared.whole(book.id, waits: false)
         } catch {
             throw NoteProblem(why: error.localizedDescription)
         }
