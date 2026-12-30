@@ -4,7 +4,8 @@ import UIKit
 /// 325 wide, the title "詳細" (17 pt semibold) centred 30.5 from the top, then one white card
 /// (16 in, 25 round, from 80 down, 16 above the bottom): the page's number with its picture
 /// (a row 67 high), then "ページをコピー" and "ページをゴミ箱に移動" (rows 53 high, the icon
-/// centred 31.5 in, the title from 60, 17 pt; red for the trash). Shown as a bubble (`Bubble`,
+/// centred 31.5 in, the title from 60, 17 pt; red for the trash); between them the note's AI
+/// memos ("AIメモを作る", "AIメモを見る"). Shown as a bubble (`Bubble`,
 /// the page menu's look) growing out of the button.
 final class DetailMenu: UIViewController {
     static let width: CGFloat = 325
@@ -24,6 +25,8 @@ final class DetailMenu: UIViewController {
     private let pageIndex: Int
     private let onCopy: () -> Void
     private let onTrash: () -> Void
+    private let onMakeMemos: () -> Void
+    private let onShowMemos: () -> Void
     /// Closed, however (a choice, a tap outside).
     var onClosed: (() -> Void)?
 
@@ -35,11 +38,14 @@ final class DetailMenu: UIViewController {
     private var lines: [UIView] = []
     private lazy var pictures = PagePictures(note: note)
 
-    init(note: NoteDocument, page: Int, copy: @escaping () -> Void, trash: @escaping () -> Void) {
+    init(note: NoteDocument, page: Int, copy: @escaping () -> Void, trash: @escaping () -> Void,
+         makeMemos: @escaping () -> Void, showMemos: @escaping () -> Void) {
         self.note = note
         pageIndex = page
         onCopy = copy
         onTrash = trash
+        onMakeMemos = makeMemos
+        onShowMemos = showMemos
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = CGSize(width: Self.width, height: Self.cardTop + Self.cardHeight + Self.side)
     }
@@ -47,12 +53,13 @@ final class DetailMenu: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    static var cardHeight: CGFloat { pageRowHeight + 2 * rowHeight }
+    static var cardHeight: CGFloat { pageRowHeight + 4 * rowHeight }
 
     /// Shows it out of `button` (the tool bar's … button), its arrow pointing up at it.
     static func show(from button: UIView, note: NoteDocument, page: Int, by presenter: UIViewController,
-                     copy: @escaping () -> Void, trash: @escaping () -> Void) -> DetailMenu {
-        let menu = DetailMenu(note: note, page: page, copy: copy, trash: trash)
+                     copy: @escaping () -> Void, trash: @escaping () -> Void,
+                     makeMemos: @escaping () -> Void, showMemos: @escaping () -> Void) -> DetailMenu {
+        let menu = DetailMenu(note: note, page: page, copy: copy, trash: trash, makeMemos: makeMemos, showMemos: showMemos)
         Bubble.present(menu, from: button, by: presenter, arrows: [.up], background: PageMenuBubble.self)
         return menu
     }
@@ -78,7 +85,7 @@ final class DetailMenu: UIViewController {
         picture.backgroundColor = .white
         for part in [titleLabel, card] { view.addSubview(part) }
         for part in [pageLabel, picture] { card.addSubview(part) }
-        for _ in 0..<2 {
+        for _ in 0..<4 {
             let line = UIView()
             line.backgroundColor = Self.lineColor
             card.addSubview(line)
@@ -86,6 +93,8 @@ final class DetailMenu: UIViewController {
         }
         let items: [(String, String, Bool, String, () -> Void)] = [
             ("ページをコピー", "page-copy", false, "detail.copy", onCopy),
+            ("AIメモを作る", "detail-ai-make", false, "detail.aiMake", onMakeMemos),
+            ("AIメモを見る", "detail-ai-show", false, "detail.aiShow", onShowMemos),
             ("ページをゴミ箱に移動", "page-trash", true, "detail.trash", onTrash),
         ]
         for (title, icon, red, id, run) in items {
@@ -149,6 +158,9 @@ final class DetailMenu: UIViewController {
             row.viewWithTag(2)?.frame = CGRect(x: Self.iconCentre - 12, y: (Self.rowHeight - 1) / 2 - 12, width: 24, height: 24)
             row.viewWithTag(1)?.frame = CGRect(x: Self.titleX, y: 0, width: cw - Self.titleX - 20, height: Self.rowHeight - 1)
         }
-        lines[1].frame = CGRect(x: Self.titleX - 1, y: Self.pageRowHeight + Self.rowHeight - 1, width: cw - Self.titleX + 1 - 20, height: 1)
+        for (i, line) in lines.dropFirst().enumerated() {
+            let y = Self.pageRowHeight + CGFloat(i + 1) * Self.rowHeight - 1
+            line.frame = CGRect(x: Self.titleX - 1, y: y, width: cw - Self.titleX + 1 - 20, height: 1)
+        }
     }
 }

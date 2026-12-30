@@ -426,13 +426,55 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let page = currentPageIndex
         let menu = DetailMenu.show(from: button, note: note, page: page, by: self,
                                    copy: { [weak self] in self?.copyPage(page) },
-                                   trash: { [weak self] in self?.trashPage(page) })
+                                   trash: { [weak self] in self?.trashPage(page) },
+                                   makeMemos: { [weak self] in
+                                       self?.sideMenuClosed(.more)
+                                       self?.makeAIMemos()
+                                   },
+                                   showMemos: { [weak self] in
+                                       self?.sideMenuClosed(.more)
+                                       self?.showAIMemos()
+                                   })
         menu.onClosed = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.presentedViewController == nil else { return }
                 self.sideMenuClosed(.more)
             }
         }
+    }
+
+    /// "AIメモを作る": what it will send and about what it costs first, then, in the background,
+    /// a memo of each page not looked at since it changed (`AIMemoMaker`; its band says how far).
+    private func makeAIMemos() {
+        guard AIKey.isSet else {
+            let how = "設定の「AIに聞く」で API キーを入れると使えます。"
+            return present(ConfirmDialog(title: "API キーがありません", message: how, action: nil), animated: true)
+        }
+        guard AIMemoMaker.shared.job(note.id) == nil else { return showNotice("AIメモを作っているところです") }
+        flushEdits()
+        AIMemoMaker.shared.plan(note) { [weak self] plan in
+            guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+            if let problem = plan.problem {
+                return self.present(ConfirmDialog(title: "AIメモを作れません", message: problem, action: nil), animated: true)
+            }
+            guard !plan.pages.isEmpty || !plan.blanks.isEmpty else {
+                let why = "前に作ったときから変わったページはありません。"
+                return self.present(ConfirmDialog(title: "AIメモはできています", message: why, action: nil), animated: true)
+            }
+            var lines = ["\(plan.pages.count)ページの画像を Anthropic に送ります。約\(AISettings.dollars(plan.cost))（\(AISettings.memoModel.title)）です。"]
+            if !plan.blanks.isEmpty { lines.append("白紙の\(plan.blanks.count)ページは送りません。") }
+            if plan.done > 0 { lines.append("できている\(plan.done)ページは、そのまま使います。") }
+            let window = self.view.aiWindow
+            let dialog = ConfirmDialog(title: "AIメモを作りますか？", message: lines.joined(separator: "\n"), action: "作る", destructive: false) {
+                AIMemoMaker.shared.start(plan, window: window)
+            }
+            self.present(dialog, animated: true)
+        }
+    }
+
+    /// "AIメモを見る": the note's memos, page by page.
+    private func showAIMemos() {
+        AIMemoViewController.show(note.toc, from: self) { [weak self] page in self?.showPage(page) }
     }
 
     /// "ページをコピー": as the page list's copy (kept 24 hours; "ページをペースト" adds it).

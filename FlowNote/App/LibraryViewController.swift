@@ -25,6 +25,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
     private(set) var page: HomePage = .documents
     private var lists: [HomePage: DocumentListViewController] = [:]
     private var stacks: [HomePage: UINavigationController] = [:]
+    private let ai = AIHomeViewController()
     private let sidebar = HomeSidebar()
     private let bottomBar = HomeBottomBar()
     private var observers: [NSObjectProtocol] = []
@@ -38,6 +39,11 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         for page in HomePage.allCases {
+            // (Not a list of notes: its own screen.)
+            if page == .ai {
+                stacks[page] = UINavigationController(rootViewController: ai)
+                continue
+            }
             let list = DocumentListViewController(page: page, library: self)
             let stack = UINavigationController(rootViewController: list)
             stack.navigationBar.prefersLargeTitles = true
@@ -158,6 +164,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             stack.additionalSafeAreaInsets.bottom = max(0, HomeBottomBar.gap + HomeBottomBar.height + 8 - view.safeAreaInsets.bottom)
         }
         view.bringSubviewToFront(bottomBar)
+        if page == .ai { ai.widthChanged(to: stack.view.bounds.width) }
         // The large title 20 in from the list's left edge (beside the sidebar the bar's own
         // margin came out as 0).
         let bar = stack.navigationBar
@@ -207,6 +214,14 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
         view.setNeedsLayout()
         lists[page]?.showLibrary()
+    }
+
+    /// 「AIに聞く」 with a conversation open (nil: a new one).
+    func showAIChat(_ chat: UUID?) {
+        loadViewIfNeeded()
+        select(.ai)
+        view.layoutIfNeeded()
+        ai.show(chat)
     }
 
     /// Every list on screen or under it: each page and the folders opened in it.

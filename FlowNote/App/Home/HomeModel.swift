@@ -6,12 +6,13 @@ import UIKit
 
 /// The home screen's pages (the sidebar, or the bottom bar in a narrow window).
 enum HomePage: String, CaseIterable {
-    case documents, favorites
+    case documents, favorites, ai
 
     var title: String {
         switch self {
         case .documents: return "書類"
         case .favorites: return "よく使う項目"
+        case .ai: return "AIに聞く"
         }
     }
 
@@ -20,6 +21,7 @@ enum HomePage: String, CaseIterable {
         switch self {
         case .documents: return "書類"
         case .favorites: return "よく使う"
+        case .ai: return "AIに聞く"
         }
     }
 
@@ -27,6 +29,7 @@ enum HomePage: String, CaseIterable {
         switch self {
         case .documents: return "home-documents"
         case .favorites: return "home-favorites"
+        case .ai: return "home-ai"
         }
     }
 }

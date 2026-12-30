@@ -16,13 +16,15 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     }
 
     static let themeSection = 1
-    static let developerSection = 2
+    static let aiSection = 2
+    static let developerSection = 3
 
-    override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 3 : 2 }
+    override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 4 : 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return CloudStorage.viewingOnly ? 4 : 9
         case Self.themeSection: return 2
+        case Self.aiSection: return 1
         default: return 3
         }
     }
@@ -104,6 +106,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 RootViewController.fadesOnOpen = (action.sender as? UISwitch)?.isOn ?? true
             }, for: .valueChanged)
             cell.accessoryView = toggle
+        } else if indexPath.section == Self.aiSection {
+            content.text = "AIに聞く"
+            content.secondaryText = "API キー、モデル、使った金額、記録"
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings.ai"
         } else if indexPath.section == Self.themeSection, indexPath.row == 0 {
             content.text = "テーマを読み込む"
             content.secondaryText = Theme.shared.name.map { "使用中：\($0)" } ?? "使用中：標準（SF Symbols）"
@@ -161,6 +168,10 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 showDeveloper = true
                 tableView.insertSections(IndexSet(integer: Self.developerSection), with: .automatic)
             }
+            return
+        }
+        if indexPath.section == Self.aiSection {
+            navigationController?.pushViewController(AISettingsViewController(style: .insetGrouped), animated: true)
             return
         }
         if indexPath.section == Self.themeSection {

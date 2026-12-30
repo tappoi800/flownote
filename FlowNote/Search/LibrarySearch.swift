@@ -39,8 +39,14 @@ final class LibraryText {
     /// `BackgroundWork`'s jobs. Asked again meanwhile: the notes given last.
     func update(_ entries: [NoteLibrary.Entry], done: (() -> Void)? = nil) {
         following = true
+        lock.lock()
+        unread = true
+        lock.unlock()
         queue.async {
             self.rest = entries.filter { $0.id != nil && !$0.isShortcut }[...]
+            self.lock.lock()
+            self.unread = !self.rest.isEmpty
+            self.lock.unlock()
             self.forget(others: self.rest)
             self.goOn { done != nil || self.isWaitedFor }
             if let done { DispatchQueue.main.async(execute: done) }
@@ -62,7 +68,7 @@ final class LibraryText {
         get {
             lock.lock()
             defer { lock.unlock() }
-            return waitedFor
+            return waitedFor || askers > 0
         }
         set {
             lock.lock()
@@ -73,11 +79,35 @@ final class LibraryText {
         }
     }
     private var waitedFor = false
+    /// Questions of 「AIに聞く」 under way: they wait for the text as the home search does.
+    private var askers = 0
+    /// Some notes' text is still to be read.
+    private var unread = false
+
+    /// A question begins (`on`) or ends.
+    func asked(_ on: Bool) {
+        lock.lock()
+        askers = max(askers + (on ? 1 : -1), 0)
+        lock.unlock()
+        if on { queue.async { self.goOn { self.isWaitedFor } } }
+    }
+
+    /// Every note's text was read (as far as it can be) since `update`. Any thread.
+    var isAllRead: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !unread
+    }
     /// The notes still to be looked at (on `queue`).
     private var rest: ArraySlice<NoteLibrary.Entry> = []
 
     /// On `queue`: note after note while `mayGoOn`; what is left becomes a job.
     private func goOn(_ mayGoOn: () -> Bool) {
+        defer {
+            lock.lock()
+            unread = !rest.isEmpty
+            lock.unlock()
+        }
         guard !rest.isEmpty else { return }
         let start = Date()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
