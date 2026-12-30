@@ -104,14 +104,17 @@ final class FileImportBatch {
         switch url.pathExtension.lowercased() {
         case "pdf": importPDF(url, name: name)
         case NoteFormat.fileExtension:
-            library.importFile(url, in: folder) { [weak self] result in self?.done(name, result.map { [$0] }) }
+            library.importFile(url, in: folder, drawsCover: isOnlyOne) { [weak self] result in self?.done(name, result.map { [$0] }) }
         case NoteFormat.archiveExtension:
-            library.importFile(url, in: folder) { [weak self] result in self?.done(name, result.map { [$0] }) }
+            library.importFile(url, in: folder, drawsCover: isOnlyOne) { [weak self] result in self?.done(name, result.map { [$0] }) }
         case "goodnotes": importGoodnotes(url, name: name)
         case "zip": importZip(url, name: name)
         default: done(name, .failure(NoteFileError.io("読み込めない形式です")))
         }
     }
+
+    /// One file alone: its note comes with its cover (of many, the covers are drawn later).
+    private var isOnlyOne: Bool { count == 1 }
 
     /// One file finished: its notes, or why it could not be read.
     private func done(_ name: String, _ result: Result<[URL], Error>) {
@@ -144,7 +147,7 @@ final class FileImportBatch {
             switch data {
             case .failure(let error): self.done(name, .failure(error))
             case .success(let data):
-                self.library.create(title: title, pdf: data, in: folder) { result in self.done(name, result.map { [$0] }) }
+                self.library.create(title: title, pdf: data, in: folder, drawsCover: self.isOnlyOne) { result in self.done(name, result.map { [$0] }) }
             }
         }
     }
@@ -160,7 +163,7 @@ final class FileImportBatch {
             let data = pictures.isEmpty ? nil : ImagePages.pdf(pictures, width: ImagePages.defaultWidth)
             DispatchQueue.main.async {
                 guard let data else { return self.done(name, .failure(NoteFileError.io("写真を読めませんでした"))) }
-                self.library.create(title: title, pdf: data, in: folder) { result in self.done(name, result.map { [$0] }) }
+                self.library.create(title: title, pdf: data, in: folder, drawsCover: self.isOnlyOne) { result in self.done(name, result.map { [$0] }) }
             }
         }
     }
@@ -189,7 +192,7 @@ final class FileImportBatch {
                 switch built {
                 case .failure(let error): self.done(name, .failure(error))
                 case .success(let package):
-                    self.library.adopt(package, title: title, in: target) { adopted in
+                    self.library.adopt(package, title: title, in: target, drawsCover: self.isOnlyOne) { adopted in
                         try? FileManager.default.removeItem(at: package.deletingLastPathComponent())
                         self.done(name, adopted.map { [$0] })
                     }

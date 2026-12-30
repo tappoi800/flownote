@@ -1781,9 +1781,22 @@ enum NoteThumbnail {
     /// or `mayGoOn` said no before it was done (nothing is written then).
     @discardableResult
     static func writeMissing(for package: URL, mayGoOn: () -> Bool = { true }) -> Bool {
-        let file = package.appendingPathComponent(NoteFormat.thumbnailFile)
-        guard !FileManager.default.fileExists(atPath: file.path),
-              let toc = try? NoteFileStore.readTOC(at: package), let first = toc.pages.first, mayGoOn() else { return false }
+        guard let data = drawMissing(for: package, mayGoOn: mayGoOn) else { return false }
+        return write(data, for: package)
+    }
+
+    static func write(_ data: Data, for package: URL) -> Bool {
+        (try? data.write(to: package.appendingPathComponent(NoteFormat.thumbnailFile), options: .atomic)) != nil
+    }
+
+    static func isMissing(for package: URL) -> Bool {
+        !FileManager.default.fileExists(atPath: package.appendingPathComponent(NoteFormat.thumbnailFile).path)
+    }
+
+    /// The same, only drawn (nil: there is one, or nothing could be drawn).
+    static func drawMissing(for package: URL, mayGoOn: () -> Bool = { true }) -> Data? {
+        guard isMissing(for: package),
+              let toc = try? NoteFileStore.readTOC(at: package), let first = toc.pages.first, mayGoOn() else { return nil }
         let background = first.background
         var attachment: UUID?
         var number = 0
@@ -1806,8 +1819,8 @@ enum NoteThumbnail {
         let ink = first.ink.flatMap { try? NoteFileStore.readInk(at: package, file: $0) } ?? []
         guard mayGoOn(), let image = image(page: first, paper: paper, pdf: pdf, fitPDF: background.kind == .template, overlay: overlay,
                                            ink: ink, unitWidth: toc.unitWidth, images: NoteImages(package: package), width: width, mayGoOn: mayGoOn),
-              mayGoOn(), let data = image.pngData(), mayGoOn() else { return false }
-        return (try? data.write(to: file, options: .atomic)) != nil
+              mayGoOn(), let data = image.pngData(), mayGoOn() else { return nil }
+        return data
     }
 
     static func render(page: NotePage, paper: PaperStyle?, pdf: CGPDFPage?, fitPDF: Bool, overlay: CGPDFPage? = nil,
