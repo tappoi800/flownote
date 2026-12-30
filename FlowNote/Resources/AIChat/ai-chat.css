@@ -1,5 +1,5 @@
-:root { color-scheme: light dark; --text: #1c1c1e; --grey: #8a8a8e; --bubble: #ececef; --link: #0a66d8; --red: #c0392b; }
-@media (prefers-color-scheme: dark) { :root { --text: #f2f2f7; --grey: #98989f; --bubble: #2c2c2e; --link: #5aa9ff; --red: #ff7b6e; } }
+:root { color-scheme: light dark; --text: #1c1c1e; --grey: #8a8a8e; --bubble: #ececef; --link: #0a66d8; --red: #c0392b; --line: #cfcfd4; --head: #f3f3f6; }
+@media (prefers-color-scheme: dark) { :root { --text: #f2f2f7; --grey: #98989f; --bubble: #2c2c2e; --link: #5aa9ff; --red: #ff7b6e; --line: #48484c; --head: #2c2c2e; } }
 html { -webkit-text-size-adjust: 100%; background: transparent; overflow-x: hidden; overscroll-behavior-x: none; }
 body { margin: 0; font: 17px/1.6 -apple-system, sans-serif; color: var(--text); background: transparent; overflow-wrap: anywhere; overflow-x: clip; }
 #list { box-sizing: border-box; width: 100%; max-width: 796px; margin: 0 auto; padding: 16px 18px 24px; }
@@ -10,10 +10,19 @@ body { margin: 0; font: 17px/1.6 -apple-system, sans-serif; color: var(--text); 
 p { margin: 0 0 12px; }
 .heading { margin-top: 18px; }
 .list { margin: 0 0 12px; }
-.item { display: flex; margin: 3px 0; }
+.item { display: flex; align-items: baseline; margin: 3px 0; }
 .item.d1 { margin-left: 20px; } .item.d2 { margin-left: 40px; } .item.d3 { margin-left: 60px; }
 .mark { flex: none; min-width: 1.4em; }
 .body { min-width: 0; flex: 1; }
+.table { max-width: 100%; margin: 0 0 14px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+table { border-collapse: collapse; font-size: 15px; line-height: 1.5; overflow-wrap: break-word; }
+table.measured { width: max-content; white-space: nowrap; }
+th, td { box-sizing: border-box; border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: baseline; }
+th { background: var(--head); font-weight: 600; }
+.middle { text-align: center; } .right { text-align: right; }
+blockquote { margin: 0 0 12px; padding: 1px 0 1px 14px; border-left: 3px solid var(--line); }
+blockquote > :last-child { margin-bottom: 0; }
+code { font: .88em/1.4 ui-monospace, Menlo, monospace; background: var(--bubble); border-radius: 4px; padding: .1em .35em; }
 a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .status, .foot { color: var(--grey); font-size: 13px; }
 .status { animation: breathe 1.6s ease-in-out infinite alternate; }
