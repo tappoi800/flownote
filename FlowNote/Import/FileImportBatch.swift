@@ -53,6 +53,8 @@ final class FileImportBatch {
     private var imported = 0
     private var failed: [String] = []
     private var notes: [URL] = []
+    /// What the zips brought: notes, and folders of them.
+    private var fromZips: [URL] = []
     /// Each zip's notes: in all, read, not read (shown with the result).
     private var zipNotes: [String] = []
     /// Tests: called on the main thread when a batch has finished.
@@ -72,6 +74,7 @@ final class FileImportBatch {
             imported = 0
             failed = []
             notes = []
+            fromZips = []
             zipNotes = []
         }
         let jobs = PageImport.groups(urls)
@@ -90,6 +93,7 @@ final class FileImportBatch {
             state = nil
             let result = Outcome(total: count, imported: imported, failed: failed, notes: notes, zips: zipNotes)
             outcome = result
+            AIMemoAuto.shared.made(notes + fromZips)
             changed()
             finished?(result)
             return
@@ -208,8 +212,7 @@ final class FileImportBatch {
         let title = url.deletingPathExtension().lastPathComponent
         let target = folder, library = self.library
         let scoped = url.startAccessingSecurityScopedResource()
-        let idle = UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
+        ScreenAwake.begin()
         queue.async {
             let result = Result { () throws -> FolderZipImporter.Outcome in
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -224,11 +227,12 @@ final class FileImportBatch {
             }
             Self.removeOwnCopy(url)
             DispatchQueue.main.async {
-                UIApplication.shared.isIdleTimerDisabled = idle
+                ScreenAwake.end()
                 switch result {
                 case .failure(let error): self.done(name, .failure(error))
                 case .success(let outcome):
                     self.zipNotes.append(Self.zipSummary(name, outcome))
+                    self.fromZips += outcome.made
                     self.failed += outcome.failed.map { "\(name)／\($0)" }
                     if let error = outcome.error {
                         self.done(name, .failure(NoteFileError.io(error)))

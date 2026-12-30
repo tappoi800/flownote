@@ -599,7 +599,10 @@ final class NoteDocument: NSObject {
         dirty.insert(id)
         touch()
         // Its handwriting is read again later (only marked now).
-        if !policy.readOnly { HandwritingReader.shared.mark(note: self.id, pages: [id], written: true) }
+        if !policy.readOnly {
+            HandwritingReader.shared.mark(note: self.id, pages: [id], written: true)
+            AIMemoAuto.shared.mark(note: self.id, pages: [id])
+        }
     }
 
     private func touch() {
@@ -647,6 +650,7 @@ final class NoteDocument: NSObject {
                 if !(ink[page.id] ?? []).isEmpty { dirty.insert(page.id) }
             }
         }
+        if !policy.readOnly { AIMemoAuto.shared.mark(note: id, pages: pages.map(\.id)) }
     }
 
     /// A new page with the template `template` and the given size.

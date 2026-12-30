@@ -211,18 +211,20 @@ final class HomeSelectionCircle: UIView {
 
 // MARK: - Selection bar
 
-/// Selection mode's bar under the navigation bar: 書き出す, 複製, 移動, ゴミ箱 (icons over labels).
+/// Selection mode's bar under the navigation bar: 書き出す, 複製, 移動, AIメモ (with a key), ゴミ箱 (icons
+/// over labels).
 final class HomeSelectionBar: UIView {
     static let height: CGFloat = 90
 
     enum Action: CaseIterable {
-        case export, duplicate, move, trash
+        case export, duplicate, move, memo, trash
 
         var title: String {
             switch self {
             case .export: return "書き出す"
             case .duplicate: return "複製"
             case .move: return "移動"
+            case .memo: return "AIメモ"
             case .trash: return "ゴミ箱"
             }
         }
@@ -232,12 +234,19 @@ final class HomeSelectionBar: UIView {
             case .export: return "home-export"
             case .duplicate: return "home-duplicate"
             case .move: return "home-move"
+            case .memo: return "detail-ai-make"
             case .trash: return "home-trash"
             }
         }
     }
 
     var onAction: ((Action, UIView) -> Void)?
+    /// Without a key for the AI, its button is not there.
+    var showsMemo = false {
+        didSet {
+            if showsMemo != oldValue { setNeedsLayout() }
+        }
+    }
     /// The icons' and names' opacity (the bar itself is always solid).
     var buttonsAlpha: CGFloat = 1 {
         didSet {
@@ -294,9 +303,15 @@ final class HomeSelectionBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let pitch: CGFloat = 124.4
-        let first = bounds.midX - pitch * CGFloat(buttons.count - 1) / 2
-        for (index, item) in buttons.enumerated() {
+        let shown = buttons.filter { showsMemo || $0.action != .memo }
+        for item in buttons {
+            let isOut = !showsMemo && item.action == .memo
+            for part in [item.icon, item.label, item.button] as [UIView] { part.isHidden = isOut }
+        }
+        // (Closer together where five do not fit.)
+        let pitch = shown.count > 4 ? min(124.4, bounds.width / CGFloat(shown.count)) : 124.4
+        let first = bounds.midX - pitch * CGFloat(shown.count - 1) / 2
+        for (index, item) in shown.enumerated() {
             let x = first + CGFloat(index) * pitch
             item.icon.frame = CGRect(x: x - 15, y: 40 - 15, width: 30, height: 30)
             item.label.frame = CGRect(x: x - pitch / 2, y: 65 - 8, width: pitch, height: 16)

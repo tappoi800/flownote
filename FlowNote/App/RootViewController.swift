@@ -374,11 +374,22 @@ final class RootViewController: UIViewController {
         aiPresent(stack)
     }
 
-    func showAIMemos(of plan: AIMemoMaker.Plan) {
-        let toc = NoteLibrary.shared.openDocument(plan.note)?.toc ?? plan.toc
+    func showAIMemos(of note: UUID?, at url: URL) {
+        let library = NoteLibrary.shared
+        if let id = note ?? library.id(of: url) {
+            if let open = library.openDocument(id) { return showAIMemos(open.toc) }
+        }
+        let place = note.flatMap(library.url) ?? url
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let toc = try? NoteFileStore.readTOC(at: place) else { return }
+            DispatchQueue.main.async { [weak self] in self?.showAIMemos(toc) }
+        }
+    }
+
+    private func showAIMemos(_ toc: NoteTOC) {
         guard presentedViewController == nil else { return }
         AIMemoViewController.show(toc, from: self) { [weak self] page in
-            if toc.pages.indices.contains(page) { self?.openAIPage(note: plan.note, page: toc.pages[page].id) }
+            if toc.pages.indices.contains(page) { self?.openAIPage(note: toc.id, page: toc.pages[page].id) }
         }
     }
 
@@ -631,7 +642,9 @@ final class RootViewController: UIViewController {
         NoteLibrary.shared.create(title: name, pdf: data, in: folder) { [weak self] result in
             self?.showLoading(false)
             switch result {
-            case .success(let url): self?.openNote(at: url, newTab: true)
+            case .success(let url):
+                AIMemoAuto.shared.made([url])
+                self?.openNote(at: url, newTab: true)
             case .failure(let error): self?.showError(error)
             }
         }

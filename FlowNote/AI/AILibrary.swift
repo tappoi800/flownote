@@ -188,6 +188,37 @@ final class AILibrary {
     }
 
     static func hasLink(_ text: String) -> Bool { text.contains("](page:") }
+
+    /// The pages a kept answer links to, in its order, each once.
+    static func pages(in text: String) -> [AIPageLink] {
+        guard hasLink(text) else { return [] }
+        var found: [AIPageLink] = []
+        _ = replace(kept, in: text) { whole, match in
+            if let link = link(whole, match), !found.contains(link) { found.append(link) }
+            return ""
+        }
+        return found
+    }
+
+    /// A kept answer as plain words: each link as `name` says (nil: its own words).
+    static func plain(_ text: String, name: (AIPageLink) -> String?) -> String {
+        guard hasLink(text) else { return text }
+        return replace(kept, in: text) { whole, match in
+            link(whole, match).flatMap(name) ?? whole.substring(with: match.range(at: 1))
+        }
+    }
+
+    private static func link(_ whole: NSString, _ match: NSTextCheckingResult) -> AIPageLink? {
+        guard let note = UUID(uuidString: whole.substring(with: match.range(at: 2))),
+              let page = UUID(uuidString: whole.substring(with: match.range(at: 3))) else { return nil }
+        return AIPageLink(note: note, page: page)
+    }
+}
+
+/// A page an answer links to.
+struct AIPageLink: Hashable {
+    var note: UUID
+    var page: UUID
 }
 
 /// A page drawn for the AI, as the covers are (`NoteThumbnail.image`): paper, PDF, pictures, text
@@ -198,14 +229,14 @@ enum AIPageDrawing {
     static let longest: CGFloat = 1990
 
     /// The picture's width in pixels for a page.
-    static func width(_ page: NotePage) -> CGFloat {
+    static func width(_ page: NotePage, pixels: CGFloat = AIPageDrawing.pixels) -> CGFloat {
         guard page.width > 0, page.height > 0 else { return pixels }
         let height = pixels * CGFloat(page.height / page.width)
         return height > longest ? pixels * longest / height : pixels
     }
 
     /// The page's PDF file and page in it, if any (the page's own, or its paper's).
-    private static func source(_ page: NotePage, _ toc: NoteTOC) -> (file: String, page: Int)? {
+    static func source(_ page: NotePage, _ toc: NoteTOC) -> (file: String, page: Int)? {
         var attachment = page.background.attachment
         var number = page.background.page ?? 0
         if page.background.kind != .pdf {
@@ -219,15 +250,19 @@ enum AIPageDrawing {
 
     /// The files a page is drawn from are all on this device.
     static func isHere(_ page: NotePage, _ toc: NoteTOC, _ package: URL, needsInk: Bool) -> Bool {
+        files(page, toc, package, needsInk: needsInk).allSatisfy(AILibrary.isHere)
+    }
+
+    static func files(_ page: NotePage, _ toc: NoteTOC, _ package: URL, needsInk: Bool = true) -> [URL] {
         var files = page.images ?? []
         if needsInk, let ink = page.ink { files.append(ink) }
         if let pdf = source(page, toc) { files.append(pdf.file) }
         if let overlay = page.overlay, let entry = toc.attachments.first(where: { $0.id == overlay.attachment }) { files.append(entry.file) }
-        return files.allSatisfy { AILibrary.isHere(package.appendingPathComponent($0)) }
+        return files.map { package.appendingPathComponent($0) }
     }
 
     /// `ink`: as in memory (nil: from its file). `pdf`: the document opened last, kept for the next.
-    static func jpeg(_ page: NotePage, toc: NoteTOC, package: URL, ink: [PageStroke]?,
+    static func jpeg(_ page: NotePage, toc: NoteTOC, package: URL, ink: [PageStroke]?, pixels: CGFloat = AIPageDrawing.pixels,
                      pdf kept: inout (url: URL, document: CGPDFDocument)?) -> AILibrary.Picture {
         guard isHere(page, toc, package, needsInk: ink == nil) else { return .failed("まだ端末にありません") }
         return autoreleasepool { () -> AILibrary.Picture in
@@ -252,7 +287,7 @@ enum AIPageDrawing {
             let paper = fits ? toc.template(page.background.template)?.paper : nil
             // (Drawn at two pixels a point.)
             let image = NoteThumbnail.image(page: page, paper: paper, pdf: back, fitPDF: fits, overlay: over, ink: strokes,
-                                            unitWidth: toc.unitWidth, images: NoteImages(package: package), width: width(page) / 2)
+                                            unitWidth: toc.unitWidth, images: NoteImages(package: package), width: width(page, pixels: pixels) / 2)
             guard let data = image?.jpegData(compressionQuality: 0.8) else { return .failed("画像にできませんでした") }
             return .drawn(data, title: "")
         }

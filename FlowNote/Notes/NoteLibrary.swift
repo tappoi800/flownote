@@ -912,6 +912,7 @@ final class NoteLibrary {
         // Its date, pages and cover in the lists, once it is saved.
         let url = document.url
         NoteDocument.saveQueue.async { [weak self] in self?.notesChanged([url]) }
+        AIMemoAuto.shared.closed(document.id)
     }
 
     func openDocument(_ id: UUID) -> NoteDocument? { openNotes[id]?.document }

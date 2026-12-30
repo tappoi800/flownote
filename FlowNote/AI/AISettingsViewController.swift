@@ -4,11 +4,10 @@ import UIKit
 final class AISettingsViewController: UITableViewController, UITextFieldDelegate {
     private let field = UITextField()
     private var testing = false
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private let missing = AIMemoMissingView()
 
-    deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-    }
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -24,29 +23,49 @@ final class AISettingsViewController: UITableViewController, UITextFieldDelegate
         field.returnKeyType = .done
         field.delegate = self
         field.accessibilityIdentifier = "ai.key"
-        observer = NotificationCenter.default.addObserver(forName: AIKey.changed, object: nil, queue: .main) { [weak self] _ in
-            self?.tableView.reloadData()
+        missing.host = self
+        missing.onChange = { [weak self] in
+            // (Its row is as high as it needs.)
+            guard let self, self.missing.window != nil else { return }
+            UIView.performWithoutAnimation { self.tableView.performBatchUpdates(nil) }
         }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AIKey.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.tableView.reloadData()
+            self?.missing.count()
+        })
+        observers.append(center.addObserver(forName: AIMemoAuto.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.tableView.reloadData()
+        })
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         tableView.reloadData()
+        missing.count()
     }
 
     private enum Row {
-        case field, save, ending, test, remove, answerModel, memoModel, spent, log
+        case field, save, ending, test, remove, answerModel, memoModel, auto, missing, spent, log
     }
 
     private var sections: [(title: String?, footer: String?, rows: [Row])] {
         let key: [Row] = AIKey.isSet ? [.ending, .test, .remove] : [.field, .save]
         let about = "キーはこの端末のキーチェーンに入り、iCloud キーチェーンが入なら、ほかの端末でも使えます。質問に関係するページの文字と画像が Anthropic に送られます。"
-        return [
+        var auto = "この端末で書いたページ、足したページ、新しく作ったり読み込んだりしたノートのメモを、ノートを閉じたときなどに自動で作ります。"
+        if let why = AIMemoAuto.shared.why { auto += "\n\n止まっています：\(why)" }
+        var memos: [Row] = AIKey.isSet ? [.missing] : []
+        if !CloudStorage.viewingOnly { memos.insert(.auto, at: 0) }
+        var all: [(title: String?, footer: String?, rows: [Row])] = [
             ("API キー", about, key),
             ("モデル", nil, [.answerModel, .memoModel]),
-            (nil, "この端末で使った分の、おおよその金額です。", [.spent]),
-            (nil, "質問ごとの、使った道具・見たページ・時間・トークン数・エラーです。直近\(AILog.limit)件を、この端末の中だけに残します。", [.log]),
         ]
+        if !memos.isEmpty { all.append(("AIメモ", CloudStorage.viewingOnly ? nil : auto, memos)) }
+        all += [
+            (nil, "この端末で使った分の、おおよその金額です。", [.spent]),
+            (nil, "質問ごとの、使った道具・見たページ・時間・トークン数・エラーです。質問とメモの直近\(AILog.limit)件ずつを、この端末の中だけに残します。", [.log]),
+        ]
+        return all
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
@@ -85,6 +104,27 @@ final class AISettingsViewController: UITableViewController, UITextFieldDelegate
             content.text = "メモを作るとき"
             cell.accessoryView = modelButton(AISettings.memoModel) { AISettings.memoModel = $0 }
             cell.selectionStyle = .none
+        case .auto:
+            content.text = "自動でAIメモを作る"
+            let toggle = UISwitch()
+            toggle.isOn = AIMemoAuto.shared.isOn
+            toggle.accessibilityIdentifier = "ai.auto"
+            toggle.addAction(UIAction { action in
+                if let toggle = action.sender as? UISwitch { AIMemoAuto.shared.isOn = toggle.isOn }
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.selectionStyle = .none
+        case .missing:
+            missing.translatesAutoresizingMaskIntoConstraints = false
+            cell.contentView.addSubview(missing)
+            NSLayoutConstraint.activate([
+                missing.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 14),
+                missing.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -14),
+                missing.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 20),
+                missing.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -20),
+            ])
+            cell.selectionStyle = .none
+            return cell
         case .spent:
             content.text = "今月使った金額の目安"
             content.secondaryText = AISettings.dollars(AISpend.thisMonth)
@@ -206,7 +246,7 @@ final class AILogViewController: UITableViewController {
         content.text = "\(entry.kind)：\(entry.title)"
         content.textProperties.numberOfLines = 1
         var parts = [HomeDate.text(entry.date), "\(Int(entry.seconds.rounded()))秒", AISettings.dollars(entry.cost)]
-        parts.append("やり取り\(entry.rounds.count)回")
+        parts.append("やり取り\(entry.requests ?? entry.rounds.count)回")
         if let error = entry.error { parts.append(error) }
         content.secondaryText = parts.joined(separator: "・")
         content.secondaryTextProperties.color = entry.error == nil ? .secondaryLabel : .systemRed

@@ -14,6 +14,8 @@ final class AIRun {
     let window: String
     /// Begun again by itself (once at most).
     let again: Bool
+    /// もう一度答える: the last answer once more, by this model; it stays until the new one is there.
+    let redo: AIModel?
     let began = Date()
     fileprivate(set) var state = State.working
     fileprivate(set) var status = "考えています…"
@@ -25,7 +27,8 @@ final class AIRun {
     fileprivate var waitsForReturn = false
     fileprivate var task: Task<Void, Never>?
 
-    fileprivate init(chat: UUID, window: String, again: Bool) {
+    fileprivate init(chat: UUID, window: String, again: Bool, redo: AIModel?) {
+        self.redo = redo
         self.chat = chat
         self.window = window
         self.again = again
@@ -38,6 +41,9 @@ final class AIRunner {
     static let shared = AIRunner()
     /// Posted (main thread) when a run began, went on, ended or was put away.
     static let changed = Notification.Name("FlowNoteAIRunChanged")
+    /// Posted (main thread) when answering once more failed with the chat on screen (userInfo
+    /// "chat", "why"): the answer before is still there.
+    static let redoFailed = Notification.Name("FlowNoteAIRedoFailed")
 
     private(set) var runs: [AIRun] = []
     /// The chats on screen now, by who shows them.
@@ -60,11 +66,13 @@ final class AIRunner {
 
     // MARK: Ask
 
-    /// Asks in a chat (nil: a new one). The chat's id.
+    /// Asks in a chat (nil: a new one). The chat's id. `from`: in place of this earlier question,
+    /// which goes with everything after it.
     @discardableResult
-    func ask(_ question: String, in chat: UUID?, window: String) -> UUID {
+    func ask(_ question: String, in chat: UUID?, from: UUID? = nil, window: String) -> UUID {
         let store = AIChatStore.shared
         var asked = chat.flatMap(store.chat) ?? AIChat(title: AIChat.title(from: question))
+        if let from, let index = asked.messages.firstIndex(where: { $0.id == from }) { asked.messages.removeSubrange(index...) }
         asked.messages.append(AIMessage(role: .user, text: question))
         store.save(asked)
         start(asked.id, window: window, again: false)
@@ -73,6 +81,7 @@ final class AIRunner {
 
     /// The last question once more (what came of it before goes).
     func retry(_ chat: UUID, window: String) {
+        if let last = run(chat), case .failed = last.state, let model = last.redo { return redo(chat, model: model, window: window) }
         guard !isRunning(chat), var asked = AIChatStore.shared.chat(chat) else { return }
         while let last = asked.messages.last, last.role == .assistant, last.error != nil { asked.messages.removeLast() }
         guard asked.messages.last?.role == .user else { return }
@@ -80,17 +89,25 @@ final class AIRunner {
         start(chat, window: window, again: false)
     }
 
-    private func start(_ chat: UUID, window: String, again: Bool) {
-        guard let asked = AIChatStore.shared.chat(chat) else { return }
+    /// The last answer once more, by a model chosen for it alone.
+    func redo(_ chat: UUID, model: AIModel, window: String) {
+        guard !isRunning(chat), let last = AIChatStore.shared.chat(chat)?.messages.last, last.role == .assistant else { return }
+        start(chat, window: window, again: false, redo: model)
+    }
+
+    private func start(_ chat: UUID, window: String, again: Bool, redo: AIModel? = nil) {
+        guard var asked = AIChatStore.shared.chat(chat) else { return }
+        if redo != nil { while asked.messages.last?.role == .assistant { asked.messages.removeLast() } }
+        guard asked.messages.last?.role == .user else { return }
         runs.removeAll { $0.chat == chat }
-        let run = AIRun(chat: chat, window: window, again: again)
+        let run = AIRun(chat: chat, window: window, again: again, redo: redo)
         runs.append(run)
         note(run)
         AIBackground.shared.look()
-        let model = AISettings.answerModel
+        let model = redo ?? AISettings.answerModel, question = asked
         run.wentBack = UIApplication.shared.applicationState == .background
         run.task = Task.detached(priority: .userInitiated) { [weak run] in
-            let answer = await AIRunner.answer(asked, model: model) { status, text in
+            let answer = await AIRunner.answer(question, model: model) { status, text in
                 DispatchQueue.main.async {
                     guard let run, run.state == .working else { return }
                     if let status { run.status = status }
@@ -109,7 +126,7 @@ final class AIRunner {
         guard run.state == .working, runs.contains(where: { $0 === run }) else { return }
         // Cut off while the app was away: from the start again, once.
         if answer.isBroken, run.wentBack, !run.again {
-            if UIApplication.shared.applicationState == .active { return start(run.chat, window: run.window, again: true) }
+            if UIApplication.shared.applicationState == .active { return start(run.chat, window: run.window, again: true, redo: run.redo) }
             run.waitsForReturn = true
             run.status = "アプリに戻ると、もう一度調べます"
             AIBackground.shared.look()
@@ -118,6 +135,19 @@ final class AIRunner {
         forget(run)
         guard var chat = AIChatStore.shared.chat(run.chat) else { return putAway(run) }
         let error = answer.error?.errorDescription
+        if run.redo != nil {
+            if let error {
+                run.state = .failed(error)
+                run.text = ""
+                if isWatched(run.chat) {
+                    runs.removeAll { $0 === run }
+                    NotificationCenter.default.post(name: Self.redoFailed, object: nil, userInfo: ["chat": run.chat, "why": error])
+                }
+                AIBackground.shared.look()
+                return tell()
+            }
+            while chat.messages.last?.role == .assistant { chat.messages.removeLast() }
+        }
         let message = AIMessage(role: .assistant, text: answer.text, seconds: Date().timeIntervalSince(run.began), cost: answer.cost,
                                 model: answer.model.rawValue, error: error)
         chat.messages.append(message)
@@ -141,7 +171,7 @@ final class AIRunner {
         guard run.state == .working else { return }
         run.task?.cancel()
         forget(run)
-        if var chat = AIChatStore.shared.chat(run.chat) {
+        if run.redo == nil, var chat = AIChatStore.shared.chat(run.chat) {
             chat.messages.append(AIMessage(role: .assistant, text: "", error: "調べるのをやめました"))
             AIChatStore.shared.save(chat)
         }
@@ -174,7 +204,7 @@ final class AIRunner {
     }
 
     fileprivate func cameBack() {
-        for run in runs where run.state == .working && run.waitsForReturn { start(run.chat, window: run.window, again: true) }
+        for run in runs where run.state == .working && run.waitsForReturn { start(run.chat, window: run.window, again: true, redo: run.redo) }
     }
 
     /// Questions under way, remembered for when the app is ended by iPadOS meanwhile.
@@ -350,17 +380,20 @@ final class AIBackground {
         let center = NotificationCenter.default
         _ = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             AIRunner.shared.wentToBackground()
+            AIMemoMaker.shared.wentToBackground()
             AIBackground.shared.look()
         }
         _ = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             AIRunner.shared.cameBack()
+            AIMemoMaker.shared.cameBack()
             AIBackground.shared.look()
         }
     }
 
     /// Something began or ended.
     func look() {
-        let working = AIRunner.shared.runsNow || AIMemoMaker.shared.isWorking
+        AIMemoGate.isAsking = AIRunner.shared.runsNow
+        let working = AIRunner.shared.runsNow || AIMemoMaker.shared.runsNow || AIMemoAuto.shared.isRunning
         if working, task == .invalid {
             task = UIApplication.shared.beginBackgroundTask(withName: "AI") { [weak self] in self?.end() }
         } else if !working {

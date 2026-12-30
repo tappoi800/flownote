@@ -25,6 +25,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if !ciRun {
             HandwritingReader.shared.begin()
             CoverDrawing.shared.drawTheRest()
+            AIMemoAuto.shared.begin()
         }
         return true
     }
