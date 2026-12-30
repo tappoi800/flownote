@@ -190,6 +190,9 @@ final class AIChatStore {
     private var deleted = Set<UUID>()
     /// What another device wrote in a chat while a question was under way in it here.
     private var elsewhere: [UUID: AIChat] = [:]
+    /// Messages taken out here (answered again, asked in other words): another device's copy of
+    /// the chat does not bring them back.
+    private var removed = Set<UUID>()
     private var waiters: [() -> Void] = []
     private var reading = false
     private var readAgain = false
@@ -288,9 +291,10 @@ final class AIChatStore {
     func save(_ chat: AIChat) {
         var chat = chat
         chat.modified = Date()
+        if let before = self.chat(chat.id) { removed.formUnion(Set(before.messages.map(\.id)).subtracting(chat.messages.map(\.id))) }
         if let other = elsewhere.removeValue(forKey: chat.id) {
             let mine = Set(chat.messages.map(\.id))
-            chat.messages += other.messages.filter { !mine.contains($0.id) && $0.error == nil }
+            chat.messages += other.messages.filter { !mine.contains($0.id) && !removed.contains($0.id) && $0.error == nil }
             chat.messages.sort { $0.date < $1.date }
         }
         if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index] = chat } else { chats.append(chat) }

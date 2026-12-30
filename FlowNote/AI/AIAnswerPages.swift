@@ -190,6 +190,9 @@ final class AIWaiting {
     private var alert: UIAlertController?
     private var isOver = false
     private var show: DispatchWorkItem?
+    /// The alert has come all the way (one still coming cannot be sent away).
+    private var isUp = false
+    private var after: (() -> Void)?
 
     init(_ text: String, on host: UIViewController, stop: @escaping () -> Void) {
         self.host = host
@@ -202,7 +205,11 @@ final class AIWaiting {
                 stop()
             })
             self.alert = alert
-            host.present(alert, animated: true)
+            // (Held until then, whoever began it may be over.)
+            host.present(alert, animated: true) {
+                self.isUp = true
+                self.leave()
+            }
         }
         show = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
@@ -213,8 +220,15 @@ final class AIWaiting {
         guard !isOver else { return }
         isOver = true
         show?.cancel()
-        guard let alert else { return then() }
+        guard alert != nil else { return then() }
+        after = then
+        leave()
+    }
+
+    private func leave() {
+        guard isUp, let alert, let then = after else { return }
         self.alert = nil
+        after = nil
         alert.dismiss(animated: true, completion: then)
     }
 }

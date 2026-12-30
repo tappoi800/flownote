@@ -200,8 +200,10 @@ actor AIMemoWork {
         case .stopped: entry.error = "やめました"
         case .failed(let error): entry.error = error.localizedDescription
         }
-        // (Nothing was sent, nothing went wrong: nothing to record.)
-        if requests > 0 || entry.error != nil || !entry.pages.isEmpty { AILog.shared.add(entry) }
+        // (Nothing was sent, nothing went wrong: nothing to record. Tries by itself that came to
+        // nothing are not either: they would push the others out.)
+        let isWorth = byHand ? requests > 0 || entry.error != nil || !entry.pages.isEmpty : entry.cost > 0
+        if isWorth { AILog.shared.add(entry) }
         return end
     }
 
@@ -268,11 +270,11 @@ actor AIMemoWork {
                 var left = need[...]
                 for _ in 0..<AIMemoGate.most {
                     guard let first = left.popFirst() else { break }
-                    group.addTask { try await self.one(first.number, first.page, toc, painter, key) }
+                    group.addTask { try await self.one(first.number, first.page, toc, item, painter, key) }
                 }
                 while try await group.next() != nil {
                     guard let first = left.popFirst() else { continue }
-                    group.addTask { try await self.one(first.number, first.page, toc, painter, key) }
+                    group.addTask { try await self.one(first.number, first.page, toc, item, painter, key) }
                 }
             }
         }
@@ -359,12 +361,29 @@ actor AIMemoWork {
         }
     }
 
-    private func one(_ number: Int, _ page: NotePage, _ toc: NoteTOC, _ painter: Painter, _ key: String) async throws {
+    private func one(_ number: Int, _ planned: NotePage, _ start: NoteTOC, _ item: Item, _ painter: Painter, _ key: String) async throws {
+        var page = planned, toc = start
         try await AIMemoGate.enter(byHand: byHand)
         defer { AIMemoGate.leave() }
         var why: String?
         do {
-            let picture = try await painter.picture(page)
+            let picture: Data
+            do {
+                picture = try await painter.picture(page)
+            } catch let problem as PageProblem {
+                // Written on, or the note renamed or moved, since it was looked at: as it is now.
+                guard let now = try? await here(item) else { throw problem }
+                try Task.checkCancellation()
+                guard let found = now.toc.pages.first(where: { $0.id == planned.id }) else {
+                    // (Not in the note any more.)
+                    status.total -= 1
+                    onPage?(start.id, planned.id, true)
+                    return tell()
+                }
+                page = found
+                toc = now.toc
+                picture = try await Painter(now.toc, now.url, byHand: byHand).picture(found)
+            }
             var memo: AIMemo?
             // (An answer not in the asked shape: asked once more.)
             for attempt in 0..<2 where memo == nil {
@@ -425,7 +444,13 @@ actor AIMemoWork {
             file.pages[memo.page.uuidString] = AIMemoFile.Page(hash: memo.hash, memo: memo.memo, model: model.rawValue, date: Date())
         }
         // (Another device may have made some meanwhile: the newer of each page's.)
-        if let now = try AIMemoStore.shared.whole(file.note) {
+        let there: AIMemoFile?
+        do {
+            there = try AIMemoStore.shared.whole(file.note)
+        } catch {
+            throw NoteProblem(why: error.localizedDescription)
+        }
+        if let now = there {
             file.pages.merge(now.pages) { mine, theirs in theirs.date > mine.date ? theirs : mine }
         }
         try AIMemoStore.shared.write(file)

@@ -230,7 +230,7 @@ const AIChat = (() => {
       const line = formula.closest("p, .body, .words");
       if (!line) continue;
       const most = line.clientWidth;
-      if ([...formula.querySelectorAll(".base")].some((part) => part.offsetWidth > most)) formula.classList.add("wide");
+      if ([...formula.querySelectorAll(".katex-base, .base")].some((part) => part.offsetWidth > most)) formula.classList.add("wide");
     }
   }
 

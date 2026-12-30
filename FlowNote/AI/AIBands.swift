@@ -101,7 +101,7 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
                 if now.failedPages > 0 { bad.append("できなかったページ：\(now.failedPages)") }
                 if now.failedNotes > 0 { bad.append("できなかったノート：\(now.failedNotes)冊") }
                 let made = notes - now.failedNotes
-                guard made > 0 else { return (bad.joined(separator: "、"), nil) }
+                guard made > 0, now.failedPages == 0 || now.failedPages < now.made else { return (bad.joined(separator: "、"), nil) }
                 let done = isOne ? "AIメモができました" : "AIメモができました（\(made)冊）"
                 return (([done] + bad).joined(separator: "　"), isOne ? "見る" : nil)
             case .failed(let why): return ("AIメモ：\(why)", "続ける")
