@@ -94,7 +94,8 @@ enum AIMemoSurvey {
         var new: [String: Look] = [:]
         let dates = AIFolder.memos.map { AIFolder.files(in: $0) } ?? [:]
         var plan = AIMemoMaker.Plan()
-        for target in targets {
+        // (Made in this order: those written in last first.)
+        for target in targets.sorted(by: { $0.modified > $1.modified }) {
             if Task.isCancelled { break }
             var look: Look?
             if let id = target.id {

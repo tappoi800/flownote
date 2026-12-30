@@ -1,11 +1,13 @@
 import UIKit
 
 /// The home screen's 「AIに聞く」: the conversation, as wide as the page; ☰ brings the list of all
-/// of them over it from the left.
+/// of them over it (and over the bar) from the left.
 final class AIHomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private var detail: AIChatViewController?
     private let shade = UIControl()
     private let drawer = UIView()
+    private let close = GlassButton(.menu)
+    private let heading = UILabel()
     private let table = UITableView(frame: .zero, style: .plain)
     private let line = UIView()
     private var isListShown = false
@@ -42,10 +44,16 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         table.register(UITableViewCell.self, forCellReuseIdentifier: "chat")
         table.accessibilityIdentifier = "ai.list"
         line.backgroundColor = .separator
+        close.addAction(UIAction { [weak self] _ in self?.showList(false) }, for: .touchUpInside)
+        close.accessibilityLabel = "一覧を閉じる"
+        close.accessibilityIdentifier = "ai.menuClose"
+        heading.text = "会話"
+        heading.font = .systemFont(ofSize: 17, weight: .semibold)
+        heading.accessibilityTraits = .header
         drawer.addSubview(table)
+        drawer.addSubview(close)
+        drawer.addSubview(heading)
         drawer.addSubview(line)
-        view.addSubview(shade)
-        view.addSubview(drawer)
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AIChatStore.changed, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
@@ -84,17 +92,39 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         detail?.view.frame = view.bounds
-        shade.frame = view.bounds
         placeDrawer()
+        // (The bar's buttons take their places after this.)
+        if isListShown { DispatchQueue.main.async { [weak self] in self?.placeDrawer() } }
     }
 
+    /// The whole page beside the sidebar, its bar too.
+    private var host: UIView { navigationController?.view ?? view }
+
     private func placeDrawer() {
-        let width = min(320, (view.bounds.width * 0.85).rounded())
-        let place = CGRect(x: isListShown ? 0 : -width - 1, y: 0, width: width, height: view.bounds.height)
+        let all = host.bounds
+        shade.frame = all
+        let width = min(320, (all.width * 0.85).rounded())
+        let place = CGRect(x: isListShown ? 0 : -width - 1, y: 0, width: width, height: all.height)
         // (Not while it slides: only when it is different.)
         if drawer.frame != place { drawer.frame = place }
-        table.frame = drawer.bounds
-        line.frame = CGRect(x: width, y: 0, width: 0.5, height: view.bounds.height)
+        let button = menuPlace(width)
+        close.frame = button
+        heading.frame = CGRect(x: button.maxX + 12, y: button.minY, width: max(0, width - button.maxX - 24), height: button.height)
+        let top = button.maxY + 8
+        table.frame = CGRect(x: 0, y: top, width: width, height: max(0, all.height - top))
+        line.frame = CGRect(x: width, y: 0, width: 0.5, height: all.height)
+    }
+
+    /// Where the bar has its ☰ (it keeps clear of the window's own buttons).
+    private func menuPlace(_ width: CGFloat) -> CGRect {
+        let size = GlassButton.size
+        var middle = CGPoint(x: host.safeAreaInsets.left + 16 + size / 2, y: host.safeAreaInsets.top + size / 2)
+        if let bar = navigationController?.navigationBar, bar.frame.height > 0 { middle.y = bar.frame.midY }
+        let shown: CGRect? = navigationItem.leftBarButtonItem?.frame(in: host)
+        if let there = shown, there.width > 0, there.midX < width {
+            middle = CGPoint(x: there.midX, y: there.midY)
+        }
+        return CGRect(x: middle.x - size / 2, y: middle.y - size / 2, width: size, height: size)
     }
 
     /// The list comes over the conversation, or goes.
@@ -103,8 +133,9 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         view.endEditing(true)
         if shows {
             refresh()
-            view.bringSubviewToFront(shade)
-            view.bringSubviewToFront(drawer)
+            // (Over the bar; in a narrow window the bottom bar stays over it.)
+            host.addSubview(shade)
+            host.addSubview(drawer)
             placeDrawer()
             shade.alpha = 0
             shade.isHidden = false
@@ -131,7 +162,7 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         screen.onMade = { [weak self] _ in self?.refresh() }
         addChild(screen)
         screen.view.frame = view.bounds
-        view.insertSubview(screen.view, belowSubview: shade)
+        view.insertSubview(screen.view, at: 0)
         screen.didMove(toParent: self)
     }
 

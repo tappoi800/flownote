@@ -93,9 +93,11 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
             let now = job.status, notes = job.items.count, isOne = notes == 1
             switch job.state {
             case .working:
-                if job.waitsForReturn { return ("アプリに戻ると、AIメモの続きを作ります", nil) }
-                if isOne { return ("\(job.items[0].title) のAIメモを作っています… \(now.made)/\(now.total)", nil) }
-                return ("AIメモを作っています… \(now.note)/\(notes)冊（\(now.made)/\(now.total)ページ）", nil)
+                if now.waits { return ("通信を待っています…（続きから自動で再開します）", nil) }
+                let left = now.minutesLeft.map { "・残り" + Self.time($0) } ?? ""
+                let pages = "\(Self.number(now.made))/\(Self.number(now.total))"
+                if isOne { return ("\(job.items[0].title) のAIメモを作っています… \(pages)\(left)", nil) }
+                return ("AIメモを作っています… \(Self.number(now.note))/\(Self.number(notes))冊（\(pages)ページ）\(left)", nil)
             case .ended:
                 var bad: [String] = []
                 if now.failedPages > 0 { bad.append("できなかったページ：\(now.failedPages)") }
@@ -108,6 +110,15 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
             case .stopped: return ("", nil)
             }
         }
+    }
+
+    private static func number(_ value: Int) -> String {
+        NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+    }
+
+    private static func time(_ minutes: Int) -> String {
+        if minutes >= 60 { return "約\(Int((Double(minutes) / 60).rounded()))時間" }
+        return minutes > 10 ? "約\(min((minutes + 4) / 5 * 5, 55))分" : "約\(max(minutes, 1))分"
     }
 
     // MARK: Taps

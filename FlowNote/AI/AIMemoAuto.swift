@@ -52,6 +52,7 @@ final class AIMemoAuto {
     /// Notes not in the library when their turn came.
     private var gone: [UUID: Int] = [:]
     private var running: Task<Void, Never>?
+    private var work: AIMemoWork?
     private var wentBack = false
     private var notBefore = Date.distantPast
     private var timer: DispatchWorkItem?
@@ -236,6 +237,7 @@ final class AIMemoAuto {
         let work = AIMemoWork(items, title: title, model: AISettings.memoModel, byHand: false) { note, page, isDone in
             DispatchQueue.main.async { AIMemoAuto.shared.did(note, page, isDone, taken[page]) }
         }
+        self.work = work
         running = Task.detached(priority: .utility) {
             let end = await work.run { _ in }
             DispatchQueue.main.async { AIMemoAuto.shared.ended(end, items) }
@@ -257,6 +259,7 @@ final class AIMemoAuto {
 
     private func ended(_ end: AIMemoWork.End, _ items: [AIMemoWork.Item]) {
         running = nil
+        work = nil
         AIBackground.shared.look()
         if case .failed(let error) = end {
             switch error as? AIError {
@@ -286,11 +289,13 @@ final class AIMemoAuto {
     func wentToBackground() {
         guard hasBegun else { return }
         if running != nil { wentBack = true }
+        if let work { Task.detached { await work.goAway() } }
         if saving != nil { saveNow() }
     }
 
     func cameBack() {
         guard hasBegun else { return }
+        if let work { Task.detached { await work.wake() } }
         lookForKey()
     }
 }

@@ -33,9 +33,6 @@ final class AIMemoMaker {
         fileprivate(set) var state = State.working
         fileprivate let work: AIMemoWork
         fileprivate var task: Task<Void, Never>?
-        /// The app was away while it worked: what broke off then goes on by itself.
-        fileprivate var wentBack = false
-        fileprivate(set) var waitsForReturn = false
 
         fileprivate init(_ plan: Plan, window: String) {
             items = plan.items
@@ -55,13 +52,12 @@ final class AIMemoMaker {
     }
 
     var isWorking: Bool { jobs.contains { $0.state == .working } }
-    /// Really at it (not only waiting for the app to be back).
-    var runsNow: Bool { jobs.contains { $0.state == .working && !$0.waitsForReturn } }
 
     private var keepsAwake = false
+    private var isAway = false
 
     private func tell() {
-        let works = runsNow
+        let works = isWorking
         if works != keepsAwake {
             keepsAwake = works
             if works { ScreenAwake.begin() } else { ScreenAwake.end() }
@@ -80,8 +76,6 @@ final class AIMemoMaker {
 
     private func run(_ job: Job) {
         job.state = .working
-        job.waitsForReturn = false
-        job.wentBack = UIApplication.shared.applicationState == .background
         let work = job.work
         job.task = Task.detached(priority: .utility) { [weak job] in
             let end = await work.run { status in
@@ -104,13 +98,7 @@ final class AIMemoMaker {
         switch end {
         case .ended: job.state = .ended
         case .stopped: job.state = .stopped
-        case .failed(let error):
-            if job.wentBack, Self.isLine(error) {
-                if UIApplication.shared.applicationState == .active { return run(job) }
-                job.waitsForReturn = true
-            } else {
-                job.state = .failed(error.localizedDescription)
-            }
+        case .failed(let error): job.state = .failed(error.localizedDescription)
         }
         AIBackground.shared.look()
         tell()
@@ -144,12 +132,22 @@ final class AIMemoMaker {
     }
 
     func wentToBackground() {
-        for job in jobs where job.state == .working { job.wentBack = true }
+        for job in jobs where job.state == .working {
+            isAway = true
+            let work = job.work
+            Task.detached { await work.goAway() }
+        }
         AIMemoAuto.shared.wentToBackground()
     }
 
     func cameBack() {
-        for job in jobs where job.state == .working && job.waitsForReturn { run(job) }
+        if isAway {
+            isAway = false
+            for job in jobs where job.state == .working {
+                let work = job.work
+                Task.detached { await work.wake() }
+            }
+        }
         AIMemoAuto.shared.cameBack()
     }
 }

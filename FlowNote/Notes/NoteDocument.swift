@@ -603,6 +603,7 @@ final class NoteDocument: NSObject {
             HandwritingReader.shared.mark(note: self.id, pages: [id], written: true)
             AIMemoAuto.shared.mark(note: self.id, pages: [id])
         }
+        AIMemoGate.wrote()
     }
 
     private func touch() {
