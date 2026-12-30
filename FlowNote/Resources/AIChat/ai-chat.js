@@ -109,15 +109,99 @@ const AIChat = (() => {
 
   const tell = (message) => window.webkit.messageHandlers.chat.postMessage(message);
 
+  // Where something is on the screen (the app's menus point at it).
+  function place(element) {
+    const r = element.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  }
+
+  // The small pictures of the pages an answer names, by the answer's id: { n: {src, note, page,
+  // title, number} }. They come one by one, apart from the messages (`picture`).
+  const pictures = {};
+
+  function strip(id) {
+    const row = document.createElement("div");
+    row.className = "pictures";
+    const mine = pictures[id] || {};
+    for (const n of Object.keys(mine).map(Number).sort((a, b) => a - b)) {
+      const p = mine[n];
+      const tile = document.createElement("div");
+      tile.className = "picture";
+      tile.setAttribute("role", "link");
+      const image = document.createElement("img");
+      image.src = p.src;
+      image.alt = "";
+      if (p.ratio) image.style.aspectRatio = String(p.ratio);
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = p.title;
+      const number = document.createElement("div");
+      number.className = "number";
+      number.textContent = p.number;
+      tile.append(image, title, number);
+      tile.addEventListener("click", () => tell({ kind: "page", note: p.note, page: p.page }));
+      row.appendChild(tile);
+    }
+    return row;
+  }
+
+  const TOOLS = { copy: "コピー", export: "書き出す", redo: "もう一度答える" };
+
+  function tools(m) {
+    const row = document.createElement("div");
+    row.className = "tools";
+    for (const kind of m.tools) {
+      const tool = document.createElement("button");
+      tool.className = "tool " + kind;
+      tool.setAttribute("aria-label", TOOLS[kind]);
+      tool.appendChild(document.createElement("i"));
+      tool.addEventListener("click", () => {
+        if (kind === "copy") {
+          tool.classList.add("done");
+          setTimeout(() => tool.classList.remove("done"), 1500);
+        }
+        tell({ kind, id: m.id, rect: place(tool) });
+      });
+      row.appendChild(tool);
+    }
+    return row;
+  }
+
+  // Held down (a finger, the Pencil), or the other mouse button.
+  function whenHeld(element, run) {
+    let timer = null, x = 0, y = 0;
+    const end = () => { clearTimeout(timer); timer = null; element.classList.remove("held"); };
+    element.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      end();
+      x = e.clientX; y = e.clientY;
+      element.classList.add("held");
+      timer = setTimeout(() => { end(); run(); }, 450);
+    });
+    element.addEventListener("pointermove", (e) => { if (timer && Math.hypot(e.clientX - x, e.clientY - y) > 10) end(); });
+    for (const name of ["pointerup", "pointercancel", "pointerleave"]) element.addEventListener(name, end);
+    element.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (e.pointerType === "mouse") { end(); run(); }
+    });
+  }
+
   function build(m) {
     const box = document.createElement("div");
     box.className = "message " + (m.role === "user" ? "user" : "ai");
     if (m.text) {
       const words = document.createElement("div");
       words.className = "words";
-      if (m.role === "user") words.textContent = m.text; else words.innerHTML = render(m.text, m.arriving === true);
+      if (m.role === "user") {
+        words.textContent = m.text;
+        if (m.id) whenHeld(words, () => tell({ kind: "question", id: m.id, rect: place(words) }));
+      } else {
+        words.innerHTML = render(m.text, m.arriving === true);
+      }
       box.appendChild(words);
     }
+    if (m.id && pictures[m.id]) box.appendChild(strip(m.id));
+    if (m.tools && m.tools.length) box.appendChild(tools(m));
     for (const kind of ["error", "status", "foot"]) {
       if (!m[kind]) continue;
       const line = document.createElement("div");
@@ -137,26 +221,78 @@ const AIChat = (() => {
     return box;
   }
 
-  let shown = [];
+  // A formula in a line that is wider than the line scrolls by itself (it breaks at its signs, so
+  // only one with a long part in it is too wide).
+  function fit(box) {
+    for (const formula of box.querySelectorAll(".words .katex")) {
+      if (formula.closest(".katex-display")) continue;
+      formula.classList.remove("wide");
+      const line = formula.closest("p, .body, .words");
+      if (!line) continue;
+      const most = line.clientWidth;
+      if ([...formula.querySelectorAll(".base")].some((part) => part.offsetWidth > most)) formula.classList.add("wide");
+    }
+  }
+
+  let shown = [], messagesNow = [];
+
+  const isAtEnd = () => {
+    const page = document.scrollingElement;
+    return page.scrollHeight - page.scrollTop - window.innerHeight < 60;
+  };
+  const toEnd = () => window.scrollTo(0, document.scrollingElement.scrollHeight);
 
   // The whole conversation; only what is different is made again. `end`: to the bottom.
   function show(messages, end) {
     const list = document.getElementById("list");
-    const page = document.scrollingElement;
-    const atEnd = end || page.scrollHeight - page.scrollTop - window.innerHeight < 60;
+    const atEnd = end || isAtEnd();
+    messagesNow = messages;
     messages.forEach((m, i) => {
       const key = JSON.stringify(m);
       if (shown[i] === key) return;
       const box = build(m);
       if (list.children[i]) list.replaceChild(box, list.children[i]); else list.appendChild(box);
+      fit(box);
       shown[i] = key;
     });
     while (list.children.length > messages.length) list.removeChild(list.lastChild);
     shown.length = messages.length;
-    if (atEnd) window.scrollTo(0, page.scrollHeight);
+    if (atEnd) toEnd();
   }
 
-  return { show, render };
+  // One small picture is there: put in its answer's row.
+  function picture(id, n, p) {
+    (pictures[id] = pictures[id] || {})[n] = p;
+    const at = messagesNow.findIndex((m) => m.id === id);
+    const box = at < 0 ? null : document.getElementById("list").children[at];
+    if (!box) return;
+    const atEnd = isAtEnd(), old = box.querySelector(".pictures"), row = strip(id);
+    if (old) {
+      const x = old.scrollLeft;
+      old.replaceWith(row);
+      row.scrollLeft = x;
+    } else {
+      const words = box.querySelector(".words");
+      if (words) words.after(row); else box.prepend(row);
+    }
+    if (atEnd) toEnd();
+  }
+
+  // The buttons' icons: { name: data address }.
+  function icons(all) {
+    for (const [name, address] of Object.entries(all)) {
+      document.documentElement.style.setProperty("--icon-" + name, `url("${address}")`);
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    const again = () => fit(document.getElementById("list"));
+    window.addEventListener("resize", again);
+    // (The formulas' own letters come a moment after the first formula.)
+    document.fonts?.addEventListener("loadingdone", again);
+  }
+
+  return { show, render, picture, icons };
 })();
 
 if (typeof module !== "undefined") module.exports = AIChat;

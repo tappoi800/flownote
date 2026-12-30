@@ -325,7 +325,10 @@ final class NewNoteViewController: UIViewController, UICollectionViewDataSource,
         NoteLibrary.shared.createBlank(title: name, template: TemplateLibrary.shared.noteTemplate(paper), cover: coverTemplate,
                                        in: folder) { [weak self] result in
             guard let self else { return }
-            if case .success = result { NewNoteChoices.remember(paper: paper, cover: cover) }
+            if case .success(let url) = result {
+                NewNoteChoices.remember(paper: paper, cover: cover)
+                AIMemoAuto.shared.made([url])
+            }
             let done = self.onCreated
             self.dismiss(animated: true) { done(result) }
         }

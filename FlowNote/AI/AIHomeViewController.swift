@@ -1,14 +1,14 @@
 import UIKit
 
-/// The home screen's 「AIに聞く」: the conversations, and beside them (wide enough) the one chosen;
-/// in a narrow window the list leads to it.
+/// The home screen's 「AIに聞く」: the conversation, as wide as the page; ☰ brings the list of all
+/// of them over it from the left.
 final class AIHomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private var detail: AIChatViewController?
+    private let shade = UIControl()
+    private let drawer = UIView()
     private let table = UITableView(frame: .zero, style: .plain)
     private let line = UIView()
-    private let empty = UILabel()
-    /// Beside the list.
-    private var detail: AIChatViewController?
-    private var isWide: Bool?
+    private var isListShown = false
     private var observers: [NSObjectProtocol] = []
 
     private var chats: [AIChat] { AIChatStore.shared.chats }
@@ -17,7 +17,6 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = HomePage.ai.title
         view.backgroundColor = .systemBackground
         navigationItem.largeTitleDisplayMode = .never
         let new = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), primaryAction: UIAction { [weak self] _ in self?.show(nil) })
@@ -28,107 +27,121 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         })
         settings.accessibilityLabel = "AIに聞くの設定"
         navigationItem.rightBarButtonItems = [new, settings]
+        navigationItem.leftBarButtonItem = listButton()
+
+        shade.backgroundColor = UIColor(white: 0, alpha: 0.25)
+        shade.addAction(UIAction { [weak self] _ in self?.showList(false) }, for: .touchUpInside)
+        shade.accessibilityLabel = "一覧を閉じる"
+        shade.isAccessibilityElement = true
+        shade.isHidden = true
+        drawer.backgroundColor = .systemBackground
+        drawer.isHidden = true
         table.dataSource = self
         table.delegate = self
+        table.backgroundColor = .clear
         table.register(UITableViewCell.self, forCellReuseIdentifier: "chat")
+        table.accessibilityIdentifier = "ai.list"
         line.backgroundColor = .separator
-        empty.numberOfLines = 0
-        empty.textAlignment = .center
-        empty.textColor = .secondaryLabel
-        empty.font = .systemFont(ofSize: 16)
-        for part in [table, line, empty] as [UIView] { view.addSubview(part) }
+        drawer.addSubview(table)
+        drawer.addSubview(line)
+        view.addSubview(shade)
+        view.addSubview(drawer)
+
         let center = NotificationCenter.default
-        for name in [AIChatStore.changed, AIKey.changed] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
-        }
+        observers.append(center.addObserver(forName: AIChatStore.changed, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
         observers.append(center.addObserver(forName: AIRunner.changed, object: nil, queue: .main) { [weak self] _ in self?.runsChanged() })
+    }
+
+    /// ☰: on iPadOS 26 the bar's own Liquid Glass button; before that the app's round one.
+    private func listButton() -> UIBarButtonItem {
+        let item: UIBarButtonItem
+        let press = UIAction { [weak self] _ in
+            guard let self else { return }
+            self.showList(!self.isListShown)
+        }
+        if #available(iOS 26.0, *) {
+            item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal"), primaryAction: press)
+        } else {
+            let button = GlassButton(.menu)
+            button.addAction(press, for: .touchUpInside)
+            button.widthAnchor.constraint(equalToConstant: GlassButton.size).isActive = true
+            button.heightAnchor.constraint(equalToConstant: GlassButton.size).isActive = true
+            item = UIBarButtonItem(customView: button)
+        }
+        item.accessibilityLabel = "会話の一覧"
+        item.accessibilityIdentifier = "ai.menu"
+        return item
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // The conversation looked at last (over a note, perhaps), else a new one.
+        if detail == nil || detail?.chat != AIChatViewController.last { put(AIChatViewController(chat: AIChatViewController.last)) }
         AIChatStore.shared.load { [weak self] in self?.refresh() }
         refresh()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let bounds = view.bounds, wide = bounds.width >= Self.wideFrom
-        if wide != isWide {
-            isWide = wide
-            arrange(wide)
-        }
-        let top = view.safeAreaInsets.top
-        let list = wide ? min(300, (bounds.width * 0.36).rounded()) : bounds.width
-        table.frame = CGRect(x: 0, y: 0, width: list, height: bounds.height)
-        line.isHidden = !wide
-        line.frame = CGRect(x: list, y: top, width: 0.5, height: bounds.height - top)
-        detail?.view.frame = CGRect(x: list + 0.5, y: 0, width: bounds.width - list - 0.5, height: bounds.height)
-        empty.frame = CGRect(x: 24, y: top + 40, width: list - 48, height: 160)
+        detail?.view.frame = view.bounds
+        shade.frame = view.bounds
+        placeDrawer()
     }
 
-    /// The page's width changed (a conversation gone on to may cover this screen): wide enough,
-    /// it comes beside the list.
-    func widthChanged(to width: CGFloat) {
-        guard width >= Self.wideFrom, let stack = navigationController, stack.topViewController is AIChatViewController else { return }
-        DispatchQueue.main.async { [weak self, weak stack] in
-            guard let self, let stack, stack.view.bounds.width >= Self.wideFrom, stack.transitionCoordinator == nil,
-                  let shown = stack.topViewController as? AIChatViewController else { return }
-            stack.popToViewController(self, animated: false)
-            self.put(shown)
-            self.refresh()
-        }
+    private func placeDrawer() {
+        let width = min(320, (view.bounds.width * 0.85).rounded())
+        let place = CGRect(x: isListShown ? 0 : -width - 1, y: 0, width: width, height: view.bounds.height)
+        // (Not while it slides: only when it is different.)
+        if drawer.frame != place { drawer.frame = place }
+        table.frame = drawer.bounds
+        line.frame = CGRect(x: width, y: 0, width: 0.5, height: view.bounds.height)
     }
 
-    /// From this width on the conversation is beside the list.
-    private static let wideFrom: CGFloat = 560
-
-    private func arrange(_ wide: Bool) {
-        if wide {
-            if detail == nil { put(AIChatViewController(chat: nil)) }
-        } else if let shown = detail {
-            take(shown)
-            // The one looked at stays on screen.
-            if shown.chat != nil, view.window != nil {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.navigationController?.topViewController === self else { return }
-                    self.navigationController?.pushViewController(shown, animated: false)
-                }
-            }
+    /// The list comes over the conversation, or goes.
+    private func showList(_ shows: Bool) {
+        guard shows != isListShown else { return }
+        view.endEditing(true)
+        if shows {
+            refresh()
+            view.bringSubviewToFront(shade)
+            view.bringSubviewToFront(drawer)
+            placeDrawer()
+            shade.alpha = 0
+            shade.isHidden = false
+            drawer.isHidden = false
         }
-        refresh()
+        isListShown = shows
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.shade.alpha = shows ? 1 : 0
+            self.placeDrawer()
+        } completion: { [weak self] _ in
+            guard let self, !self.isListShown else { return }
+            self.shade.isHidden = true
+            self.drawer.isHidden = true
+        }
     }
 
     private func put(_ screen: AIChatViewController) {
-        if let old = detail { take(old) }
+        if let old = detail {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+        }
         detail = screen
         screen.onMade = { [weak self] _ in self?.refresh() }
         addChild(screen)
-        view.addSubview(screen.view)
+        screen.view.frame = view.bounds
+        view.insertSubview(screen.view, belowSubview: shade)
         screen.didMove(toParent: self)
-        view.setNeedsLayout()
-    }
-
-    private func take(_ screen: AIChatViewController) {
-        screen.willMove(toParent: nil)
-        screen.view.removeFromSuperview()
-        screen.removeFromParent()
-        detail = nil
     }
 
     /// Shows a conversation (nil: a new one).
     func show(_ chat: UUID?) {
         loadViewIfNeeded()
-        view.layoutIfNeeded()
-        if isWide == true {
-            navigationController?.popToViewController(self, animated: false)
-            if let detail, detail.chat == chat { return refresh() }
-            put(AIChatViewController(chat: chat))
-            refresh()
-        } else {
-            if let shown = navigationController?.topViewController as? AIChatViewController, shown.chat == chat { return }
-            navigationController?.popToViewController(self, animated: false)
-            navigationController?.pushViewController(AIChatViewController(chat: chat), animated: true)
-        }
+        if navigationController?.topViewController !== self { navigationController?.popToViewController(self, animated: false) }
+        if detail == nil || detail?.chat != chat { put(AIChatViewController(chat: chat)) }
+        showList(false)
+        refresh()
     }
 
     /// The chats said to be looked into. (While an answer comes in, runs change many times a
@@ -142,43 +155,48 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
     private func refresh() {
         working = Set(AIRunner.shared.runs.filter { $0.state == .working }.map(\.chat))
         guard isViewLoaded else { return }
+        navigationItem.title = detail?.chat.flatMap(AIChatStore.shared.chat)?.title ?? HomePage.ai.title
+        guard isListShown || !drawer.isHidden || table.window == nil else { return table.reloadData() }
         table.reloadData()
         if let chosen = detail?.chat, let row = chats.firstIndex(where: { $0.id == chosen }) {
-            table.selectRow(at: IndexPath(row: row, section: 0), animated: false, scrollPosition: .none)
+            table.selectRow(at: IndexPath(row: row, section: 1), animated: false, scrollPosition: .none)
         }
-        let hasKey = AIKey.isSet
-        // (Beside the list the conversation says it.)
-        if !hasKey, isWide != true {
-            empty.text = AIChatViewController.needsKey
-        } else {
-            empty.text = AIChatStore.shared.isLoaded ? "会話はまだありません" : ""
-        }
-        empty.isHidden = !chats.isEmpty
     }
 
     // MARK: The list
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { chats.count }
+    func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : chats.count }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "chat", for: indexPath)
-        let chat = chats[indexPath.row]
         var content = cell.defaultContentConfiguration()
-        content.text = chat.title
-        content.textProperties.numberOfLines = 1
-        content.secondaryText = AIRunner.shared.isRunning(chat.id) ? "調べています…" : HomeDate.text(chat.modified)
-        content.secondaryTextProperties.color = .secondaryLabel
+        if indexPath.section == 0 {
+            content.text = "新しい会話"
+            content.image = UIImage(systemName: "square.and.pencil")
+            content.textProperties.color = .systemBlue
+        } else {
+            let chat = chats[indexPath.row]
+            content.text = chat.title
+            content.textProperties.numberOfLines = 1
+            content.secondaryText = AIRunner.shared.isRunning(chat.id) ? "調べています…" : HomeDate.text(chat.modified)
+            content.secondaryTextProperties.color = .secondaryLabel
+        }
         cell.contentConfiguration = content
-        cell.accessoryType = isWide == true ? .none : .disclosureIndicator
         return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if isWide != true { tableView.deselectRow(at: indexPath, animated: true) }
-        show(chats[indexPath.row].id)
+        if indexPath.section == 0 {
+            tableView.deselectRow(at: indexPath, animated: true)
+            show(nil)
+        } else if chats.indices.contains(indexPath.row) {
+            show(chats[indexPath.row].id)
+        }
     }
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        guard indexPath.section == 1 else { return nil }
         let chat = chats[indexPath.row]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             let rename = UIAction(title: "名前を変更", image: UIImage(systemName: "pencil")) { _ in self?.rename(chat) }
@@ -202,7 +220,10 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         let dialog = ConfirmDialog(title: "この会話を削除しますか？", message: "ほかの端末からも消えます。元に戻せません。", action: "削除") { [weak self] in
             AIRunner.shared.drop(chat.id)
             AIChatStore.shared.delete(chat.id)
-            if let self, self.detail?.chat == chat.id { self.put(AIChatViewController(chat: nil)) }
+            if let self, self.detail?.chat == chat.id {
+                self.put(AIChatViewController(chat: nil))
+                self.refresh()
+            }
         }
         present(dialog, animated: true)
     }

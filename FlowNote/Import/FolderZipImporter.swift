@@ -23,6 +23,8 @@ final class FolderZipImporter {
         let failed: [String]
         /// The zip itself could not be read.
         let error: String?
+        /// What came into the library: notes, and folders of them.
+        var made: [URL] = []
     }
 
     /// What is being read now (main thread).
@@ -153,7 +155,7 @@ final class FolderZipImporter {
             progress?(index + 1, plan.notes.count)
         }
         keepStaging = true  // adoptStaged removes it
-        _ = try library.adoptStaged(staging, into: folder)
-        return Outcome(file: name, total: plan.notes.count, imported: imported, failed: failed, error: nil)
+        let made = try library.adoptStaged(staging, into: folder)
+        return Outcome(file: name, total: plan.notes.count, imported: imported, failed: failed, error: nil, made: made)
     }
 }

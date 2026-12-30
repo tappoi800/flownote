@@ -90,10 +90,20 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
             case .failed(let why): return (why, "もう一度")
             }
         case .job(let job):
-            let all = job.plan.pages.count
+            let now = job.status, notes = job.items.count, isOne = notes == 1
             switch job.state {
-            case .working: return ("\(job.plan.title) のAIメモを作っています… \(job.made)/\(all)", nil)
-            case .ended(let failed): return (failed == 0 ? "AIメモができました" : "AIメモができました（\(failed)ページはできませんでした）", "見る")
+            case .working:
+                if job.waitsForReturn { return ("アプリに戻ると、AIメモの続きを作ります", nil) }
+                if isOne { return ("\(job.items[0].title) のAIメモを作っています… \(now.made)/\(now.total)", nil) }
+                return ("AIメモを作っています… \(now.note)/\(notes)冊（\(now.made)/\(now.total)ページ）", nil)
+            case .ended:
+                var bad: [String] = []
+                if now.failedPages > 0 { bad.append("できなかったページ：\(now.failedPages)") }
+                if now.failedNotes > 0 { bad.append("できなかったノート：\(now.failedNotes)冊") }
+                let made = notes - now.failedNotes
+                guard made > 0 else { return (bad.joined(separator: "、"), nil) }
+                let done = isOne ? "AIメモができました" : "AIメモができました（\(made)冊）"
+                return (([done] + bad).joined(separator: "　"), isOne ? "見る" : nil)
             case .failed(let why): return ("AIメモ：\(why)", "続ける")
             case .stopped: return ("", nil)
             }
@@ -164,7 +174,8 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
             AIMemoMaker.shared.goOn(job)
         case (.ended, _):
             AIMemoMaker.shared.putAway(job)
-            root.showAIMemos(of: job.plan)
+            let one = job.items[0]
+            if job.items.count == 1, job.status.failedNotes == 0 { root.showAIMemos(of: one.note, at: one.url) }
         default:
             break
         }

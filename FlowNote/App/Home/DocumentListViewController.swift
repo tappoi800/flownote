@@ -708,6 +708,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             for case let cell as HomeSelectingCell in collectionView.visibleCells { cell.show(checked: false) }
             navigationItem.titleView = nil
             updateBarItems()
+            selectionBar.showsMemo = AIKey.isSet
             selectionChanged()
             if !turnedRound { startOpening() }
         } else {
@@ -964,6 +965,8 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             library.duplicate(chosen.compactMap(\.entry)) { [weak self] in self?.setSelecting(false) }
         case .move:
             library.showMove(chosen) { [weak self] in self?.setSelecting(false) }
+        case .memo:
+            AIMemoAsk.ask(AIMemoSurvey.targets(chosen), from: self) { [weak self] in self?.setSelecting(false) }
         case .trash:
             library.trash(chosen, from: self) { [weak self] in self?.setSelecting(false) }
         }

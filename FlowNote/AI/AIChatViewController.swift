@@ -5,13 +5,15 @@ extension UIView {
     var aiWindow: String { window?.windowScene?.session.persistentIdentifier ?? "" }
 }
 
-/// One conversation: what was said, and the field to ask in. On the home screen beside (or after)
-/// the list; over a note as a sheet.
+/// One conversation: what was said, and the field to ask in. On the home screen (its list comes
+/// over it); over a note as a sheet.
 final class AIChatViewController: UIViewController, UITextViewDelegate {
     /// nil: a new one, made with its first question.
     private(set) var chat: UUID?
     /// The first question made it.
     var onMade: ((UUID) -> Void)?
+    /// The conversation looked at last since the app was opened (nil: none yet, or a new one).
+    private(set) static var last: UUID?
 
     static let needsKey = "設定で API キーを入れると使えます。質問に関係するページの文字と画像が Anthropic に送られます"
 
@@ -22,6 +24,20 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
     private let send = UIButton(type: .system)
     private let keyNotice = UILabel()
     private let welcome = UILabel()
+    private let missing = AIMemoMissingView()
+    private let middle = UIStackView()
+    private let down = GlassButton(.down)
+    /// 編集して聞き直す: over the field while an earlier question is in it.
+    private let editRow = UIView()
+    private let editLabel = UILabel()
+    private let editStop = UIButton(type: .system)
+    private var editHeight: NSLayoutConstraint?
+    /// The question being edited, and what was in the field before.
+    private var editing: (message: UUID, before: String)?
+    /// The answers whose pages' pictures were asked for, and those still to be drawn.
+    private var drawn = Set<UUID>()
+    private var toDraw: [(message: UUID, links: [AIPageLink])] = []
+    private var drawing: (message: UUID, task: Task<Void, Never>)?
     private var fieldHeight: NSLayoutConstraint?
     private var observers: [NSObjectProtocol] = []
     private var isShown = false
@@ -50,6 +66,32 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
             self.toEnd = true
             AIRunner.shared.retry(chat, window: self.view.aiWindow)
         }
+        page.onTool = { [weak self] tool, message, rect in self?.pressed(tool, message, rect) }
+        page.onEnd = { [weak self] isAtEnd in self?.showDown(!isAtEnd) }
+        page.onReady = { [weak self] in
+            guard let self else { return }
+            self.drawing?.task.cancel()
+            self.drawing = nil
+            self.toDraw = []
+            self.drawn = []
+            self.refresh()
+        }
+        down.addAction(UIAction { [weak self] _ in self?.page.scrollToEnd() }, for: .touchUpInside)
+        down.accessibilityIdentifier = "ai.down"
+        down.alpha = 0
+        down.isHidden = true
+        editLabel.text = "質問を編集しています"
+        editLabel.font = .systemFont(ofSize: 14)
+        editLabel.textColor = .secondaryLabel
+        editStop.setTitle("やめる", for: .normal)
+        editStop.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        editStop.addAction(UIAction { [weak self] _ in self?.stopEditing() }, for: .touchUpInside)
+        editStop.accessibilityIdentifier = "ai.editStop"
+        editRow.clipsToBounds = true
+        missing.host = self
+        middle.axis = .vertical
+        middle.alignment = .center
+        middle.spacing = 20
 
         bar.backgroundColor = .secondarySystemBackground
         bar.layer.cornerRadius = 22
@@ -73,7 +115,13 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         keyNotice.text = Self.needsKey
         welcome.text = "ノートを調べて答えます"
 
-        for part in [page, welcome, bar, keyNotice] as [UIView] {
+        middle.addArrangedSubview(welcome)
+        middle.addArrangedSubview(missing)
+        for part in [editLabel, editStop] as [UIView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            editRow.addSubview(part)
+        }
+        for part in [page, middle, editRow, bar, keyNotice, down] as [UIView] {
             part.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(part)
         }
@@ -84,22 +132,45 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         let safe = view.safeAreaLayoutGuide
         let height = field.heightAnchor.constraint(equalToConstant: 44)
         fieldHeight = height
+        // The bar: always inside the chat, 12 from its sides, 760 wide at most. (Nothing in it or
+        // on it may push it wider: the notice has its own width.)
         let wide = bar.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -24)
-        wide.priority = .defaultHigh
+        wide.priority = UILayoutPriority(999)
+        keyNotice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let editing = editRow.heightAnchor.constraint(equalToConstant: 0)
+        editHeight = editing
         NSLayoutConstraint.activate([
             page.topAnchor.constraint(equalTo: safe.topAnchor),
             page.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             page.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            page.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -8),
-            welcome.centerXAnchor.constraint(equalTo: page.centerXAnchor),
-            welcome.centerYAnchor.constraint(equalTo: page.centerYAnchor),
-            welcome.widthAnchor.constraint(lessThanOrEqualTo: page.widthAnchor, constant: -48),
+            page.bottomAnchor.constraint(equalTo: editRow.topAnchor, constant: -8),
+            middle.centerXAnchor.constraint(equalTo: page.centerXAnchor),
+            middle.centerYAnchor.constraint(equalTo: page.centerYAnchor),
+            middle.widthAnchor.constraint(lessThanOrEqualTo: page.widthAnchor, constant: -48),
+            editRow.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            editRow.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8),
+            editRow.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            editing,
+            editLabel.leadingAnchor.constraint(equalTo: editRow.leadingAnchor),
+            editLabel.centerYAnchor.constraint(equalTo: editRow.centerYAnchor),
+            editStop.trailingAnchor.constraint(equalTo: editRow.trailingAnchor),
+            editStop.centerYAnchor.constraint(equalTo: editRow.centerYAnchor),
+            editStop.widthAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            editStop.heightAnchor.constraint(equalToConstant: 44),
+            down.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
+            down.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -6),
+            down.widthAnchor.constraint(equalToConstant: GlassButton.size),
+            down.heightAnchor.constraint(equalToConstant: GlassButton.size),
             bar.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             wide,
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12),
             bar.widthAnchor.constraint(lessThanOrEqualToConstant: 760),
             bar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
-            keyNotice.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
-            keyNotice.widthAnchor.constraint(equalTo: bar.widthAnchor, constant: -16),
+            keyNotice.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            keyNotice.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -40),
+            keyNotice.widthAnchor.constraint(lessThanOrEqualToConstant: 700),
             keyNotice.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
             field.topAnchor.constraint(equalTo: bar.topAnchor),
             field.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
@@ -122,6 +193,11 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         for name in [AIRunner.changed, AIChatStore.changed] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
         }
+        observers.append(center.addObserver(forName: AIRunner.redoFailed, object: nil, queue: .main) { [weak self] told in
+            guard let self, self.isShown, let chat = told.userInfo?["chat"] as? UUID, chat == self.chat else { return }
+            let why = told.userInfo?["why"] as? String ?? ""
+            self.tell("もう一度答えられませんでした", why + "\n前の答えを残しています。")
+        })
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -129,15 +205,25 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         isShown = true
         hasKey = AIKey.isSet
         toEnd = true
+        Self.last = chat
         AIRunner.shared.watch(chat, by: self)
         AIChatStore.shared.load { [weak self] in self?.refresh() }
         refresh()
+        if !middle.isHidden { missing.count() }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isShown = false
         AIRunner.shared.watch(nil, by: self)
+        // (The pictures not drawn yet: when it is back.)
+        if let now = drawing {
+            now.task.cancel()
+            drawing = nil
+            drawn.remove(now.message)
+        }
+        toDraw.forEach { drawn.remove($0.message) }
+        toDraw = []
     }
 
     /// Everything on the screen as it is now.
@@ -149,11 +235,20 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         let run = chat.flatMap(AIRunner.shared.run)
         let working = run?.state == .working
         title = kept?.title ?? "新しい会話"
-        welcome.isHidden = !(kept?.messages.isEmpty ?? true) || !hasKey
+        middle.isHidden = !(kept?.messages.isEmpty ?? true) || !hasKey
+        if let editing, kept?.messages.contains(where: { $0.id == editing.message }) != true || working { stopEditing() }
         var shown: [[String: Any]] = []
-        let messages = kept?.messages ?? []
+        var messages = kept?.messages ?? []
+        // Answered once more: the new answer in the last one's place (it comes back if that fails).
+        if working, run?.redo != nil { while messages.last?.role == .assistant { messages.removeLast() } }
         for (index, message) in messages.enumerated() {
-            var item: [String: Any] = ["role": message.role == .user ? "user" : "assistant", "text": message.text]
+            var item: [String: Any] = ["role": message.role == .user ? "user" : "assistant", "text": message.text, "id": message.id.uuidString]
+            if message.role == .assistant, message.error == nil, !message.text.isEmpty {
+                var tools = ["copy"]
+                if AILibrary.hasLink(message.text) { tools.append("export") }
+                if index == messages.count - 1, !working { tools.append("redo") }
+                item["tools"] = tools
+            }
             if let error = message.error { item["error"] = error }
             if let foot = Self.foot(message) { item["foot"] = foot }
             if message.error != nil, index == messages.count - 1, !working { item["retry"] = true }
@@ -167,6 +262,149 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         page.show(shown, end: toEnd)
         toEnd = false
         showSend(working)
+        askForPictures(messages)
+    }
+
+    private func showDown(_ shows: Bool) {
+        let shows = shows && !(chat.flatMap(AIChatStore.shared.chat)?.messages.isEmpty ?? true)
+        guard down.isHidden == shows || (down.alpha == 1) != shows else { return }
+        if shows { down.isHidden = false }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.down.alpha = shows ? 1 : 0
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.down.isHidden = self.down.alpha == 0
+        }
+    }
+
+    // MARK: The pages' small pictures
+
+    /// The last answers first, one after another, off the main thread.
+    private func askForPictures(_ messages: [AIMessage]) {
+        for message in messages.reversed() where message.role == .assistant && message.error == nil && !drawn.contains(message.id) {
+            drawn.insert(message.id)
+            let links = AILibrary.pages(in: message.text)
+            if !links.isEmpty { toDraw.append((message.id, links)) }
+        }
+        drawNext()
+    }
+
+    private func drawNext() {
+        guard isShown, drawing == nil, !toDraw.isEmpty else { return }
+        let next = toDraw.removeFirst()
+        let put: (Int, AIAnswerPages.Picture) -> Void = { [weak self] index, picture in
+            guard let self, self.drawing?.message == next.message else { return }
+            self.page.show(picture, at: index, of: next.message)
+        }
+        let over: () -> Void = { [weak self] in
+            guard let self, self.drawing?.message == next.message else { return }
+            self.drawing = nil
+            self.drawNext()
+        }
+        let links = next.links
+        let task = Task.detached(priority: .utility) {
+            await AIAnswerPages.draw(links, each: put)
+            guard !Task.isCancelled else { return }
+            DispatchQueue.main.async(execute: over)
+        }
+        drawing = (next.message, task)
+    }
+
+    // MARK: What an answer or a question offers
+
+    private func pressed(_ tool: AIChatWebView.Tool, _ id: UUID, _ rect: CGRect) {
+        guard let kept = chat.flatMap(AIChatStore.shared.chat), let message = kept.messages.first(where: { $0.id == id }) else { return }
+        switch tool {
+        case .copy:
+            let text = message.text
+            Task { UIPasteboard.general.string = await AIAnswerPages.words(text) }
+        case .export:
+            let links = AILibrary.pages(in: message.text)
+            choose([("載っているページだけ", { [weak self] in self?.exportPages(links, name: kept.title) }),
+                    ("ノートまるごと", { [weak self] in self?.exportNotes(links) })], at: rect)
+        case .redo:
+            choose(AIModel.allCases.map { model in
+                ("\(model.title) で", { [weak self] in
+                    guard let self, let chat = self.chat else { return }
+                    self.toEnd = true
+                    AIRunner.shared.redo(chat, model: model, window: self.view.aiWindow)
+                })
+            }, at: rect)
+        case .question:
+            var offers: [(String, () -> Void)] = [("コピー", { UIPasteboard.general.string = message.text })]
+            if !AIRunner.shared.isRunning(kept.id) {
+                offers.append(("編集して聞き直す", { [weak self] in self?.edit(message) }))
+            }
+            choose(offers, at: rect)
+        }
+    }
+
+    private func choose(_ offers: [(String, () -> Void)], at rect: CGRect) {
+        guard presentedViewController == nil else { return }
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        for (title, run) in offers { sheet.addAction(UIAlertAction(title: title, style: .default) { _ in run() }) }
+        sheet.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = page
+        sheet.popoverPresentationController?.sourceRect = rect
+        present(sheet, animated: true)
+    }
+
+    private func tell(_ title: String, _ message: String?) {
+        guard presentedViewController == nil else { return }
+        present(ConfirmDialog(title: title, message: message, action: nil), animated: true)
+    }
+
+    private func exportPages(_ links: [AIPageLink], name: String) {
+        var work: Task<Void, Never>?
+        let waiting = AIWaiting("PDFを作っています…", on: self) { work?.cancel() }
+        work = Task { [weak self] in
+            var made: AIAnswerPages.Export?
+            var problem: String?
+            do {
+                made = try await AIAnswerPages.pdf(links, name: name)
+                if made == nil { problem = "載っているページは、まだこの端末にないか、もうありません。" }
+            } catch {
+                problem = error.localizedDescription
+            }
+            let result = made, why = problem
+            waiting.end { [weak self] in
+                guard let self else { return }
+                guard let result else { return self.tell("書き出せませんでした", why) }
+                let share = UIActivityViewController(activityItems: [result.file], applicationActivities: nil)
+                share.completionWithItemsHandler = { [weak self] _, _, _, _ in
+                    try? FileManager.default.removeItem(at: result.file.deletingLastPathComponent())
+                    if result.left > 0 { self?.tell("入っていないページがあります", "\(result.left)ページは、まだこの端末にないか、もうありません。") }
+                }
+                share.present(inMiddleBy: self)
+            }
+        }
+    }
+
+    private func exportNotes(_ links: [AIPageLink]) {
+        var ids: [UUID] = []
+        for link in links where !ids.contains(link.note) { ids.append(link.note) }
+        let items = ids.compactMap { NoteLibrary.shared.entry($0) }.map { HomeItem.note($0) }
+        guard !items.isEmpty else { return tell("書き出せませんでした", "ノートが見つかりません。") }
+        present(ExportViewController(items: items), animated: true)
+    }
+
+    // MARK: A question once more, in other words
+
+    private func edit(_ message: AIMessage) {
+        editing = (message.id, editing?.before ?? field.text)
+        field.text = message.text
+        editHeight?.constant = 36
+        textViewDidChange(field)
+        field.becomeFirstResponder()
+    }
+
+    /// What was in the field before is back; nothing in the conversation changed.
+    private func stopEditing() {
+        guard let editing else { return }
+        self.editing = nil
+        field.text = editing.before
+        editHeight?.constant = 0
+        textViewDidChange(field)
     }
 
     private static func foot(_ message: AIMessage) -> String? {
@@ -191,12 +429,28 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         field.unmarkText()
         let question = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        field.text = ""
+        guard let editing else { return ask(question) }
+        let messages = chat.flatMap(AIChatStore.shared.chat)?.messages ?? []
+        let after = messages.drop { $0.id != editing.message }.dropFirst().filter { $0.role == .user }.count
+        guard after > 0 else { return ask(question, from: editing.message) }
+        let what = "この質問より後ろの質問\(after)個と、その答えが消えます。元に戻せません。"
+        present(ConfirmDialog(title: "聞き直しますか？", message: what, action: "聞き直す") { [weak self] in
+            guard let self, self.editing?.message == editing.message else { return }
+            self.ask(question, from: editing.message)
+        }, animated: true)
+    }
+
+    private func ask(_ question: String, from: UUID? = nil) {
+        let draft = editing?.before ?? ""
+        editing = nil
+        editHeight?.constant = 0
+        field.text = draft
         textViewDidChange(field)
         toEnd = true
         let isNew = chat == nil
-        let asked = AIRunner.shared.ask(question, in: chat, window: view.aiWindow)
+        let asked = AIRunner.shared.ask(question, in: chat, from: from, window: view.aiWindow)
         chat = asked
+        Self.last = asked
         AIRunner.shared.watch(asked, by: self)
         if isNew { onMade?(asked) }
         toEnd = true

@@ -164,7 +164,6 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             stack.additionalSafeAreaInsets.bottom = max(0, HomeBottomBar.gap + HomeBottomBar.height + 8 - view.safeAreaInsets.bottom)
         }
         view.bringSubviewToFront(bottomBar)
-        if page == .ai { ai.widthChanged(to: stack.view.bounds.width) }
         // The large title 20 in from the list's left edge (beside the sidebar the bar's own
         // margin came out as 0).
         let bar = stack.navigationBar
@@ -373,6 +372,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
                 DispatchQueue.main.async {
                     NoteLibrary.shared.create(title: Self.imageNoteTitle, pdf: data, in: folder) { [weak self] result in
                         self?.showWorking(false)
+                        if case .success(let url) = result { AIMemoAuto.shared.made([url]) }
                         self?.created(result)
                     }
                 }
@@ -680,7 +680,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
 
     // MARK: A note's or folder's bubble
 
-    /// The chevron's bubble: the name, then 複製 (notes), 移動, 書き出す, ゴミ箱に入れる. Pointed
+    /// The chevron's bubble: the name, then 複製 (notes), 移動, 書き出す, AIメモを作る (with a key), ゴミ箱に入れる. Pointed
     /// at where the chevron is now, in `view` of `presenter` (a cell may be given to another item
     /// while the bubble is open). The home lists and the search results use it.
     func showItemMenu(_ item: HomeItem, from source: UIView, in view: UIView, by presenter: UIViewController) {
@@ -695,6 +695,12 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         rows.append(.init(title: "書き出す", icon: "item-export", id: "itemMenu.export") { [weak self] in
             self?.export([item])
         })
+        if AIKey.isSet {
+            rows.append(.init(title: "AIメモを作る", icon: "detail-ai-make", id: "itemMenu.aiMemo") { [weak self, weak presenter] in
+                guard let host: UIViewController = presenter ?? self else { return }
+                AIMemoAsk.ask(AIMemoSurvey.targets([item]), from: host)
+            })
+        }
         rows.append(.init(title: "ゴミ箱に入れる", icon: "page-trash", destructive: true, id: "itemMenu.trash") { [weak self, weak presenter] in
             self?.trash([item], from: presenter) {}
         })

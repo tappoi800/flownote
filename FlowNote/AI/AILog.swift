@@ -1,7 +1,7 @@
 import Foundation
 
 /// AIの記録: what each question (or memo making) did — the tools and what was asked of them, the
-/// pages looked at, each round's time and tokens, what went wrong. The last 50, on this device
+/// pages looked at, each round's time and tokens, what went wrong. The last 50 of each kind, on this device
 /// only (not in iCloud, not in a backup); shared by hand from the settings. Never the key.
 final class AILog {
     static let shared = AILog()
@@ -35,6 +35,9 @@ final class AILog {
         var seconds: Double = 0
         var cost: Double = 0
         var error: String?
+        /// Memos: requests in all and their tokens (`rounds` has the last of them only).
+        var requests: Int?
+        var tokens: AIUsage?
     }
 
     private let queue = DispatchQueue(label: "flownote.ai-log", qos: .utility)
@@ -63,10 +66,15 @@ final class AILog {
         return read
     }
 
-    /// Newest first.
+    /// Newest first; one written before (the same work went on) in its place.
     func add(_ entry: Entry) {
         queue.async {
-            let kept = Array(([entry] + self.loaded()).prefix(Self.limit))
+            let all = [entry] + self.loaded().filter { $0.id != entry.id }
+            var counts: [String: Int] = [:]
+            let kept = all.filter { one in
+                counts[one.kind, default: 0] += 1
+                return counts[one.kind, default: 0] <= Self.limit
+            }
             self.entries = kept
             self.write(kept)
         }

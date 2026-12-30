@@ -88,6 +88,7 @@ final class AIClient {
                 var reply = try await once(request, text: text, usage: &usage)
                 reply.seconds = Date().timeIntervalSince(began)
                 used(AILog.Round(seconds: reply.seconds, tokens: reply.usage, stop: reply.stopReason, error: nil))
+                DispatchQueue.main.async { AIMemoAuto.shared.worked() }
                 return reply
             } catch {
                 let failure = Failure.of(error)

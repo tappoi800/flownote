@@ -36,7 +36,7 @@ private enum AIChatPage {
         let policy = "default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline'; font-src data:; img-src data:"
         var html = "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\">"
         html += "<meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\">"
-        html += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        html += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no\">"
         html += "<style>" + math + "</style><style>" + text("ai-chat", "css") + "</style></head>"
         html += "<body><div id=\"list\"></div>"
         html += "<script nonce=\"\(nonce)\">" + text("katex.min", "js") + "</script>"
@@ -50,10 +50,21 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
     /// A link to a page was pressed.
     var onPage: ((_ note: UUID, _ page: UUID) -> Void)?
     var onRetry: (() -> Void)?
+    /// A button under an answer, or a question held down; where it is in this view.
+    var onTool: ((_ tool: Tool, _ message: UUID, _ rect: CGRect) -> Void)?
+    /// The end of the conversation came on screen or went off it.
+    var onEnd: ((_ isAtEnd: Bool) -> Void)?
+    /// The page is there (again): what is not in the messages is to be given once more.
+    var onReady: (() -> Void)?
+
+    enum Tool: String { case copy, export, redo, question }
 
     private let web: WKWebView
     private var isReady = false
     private var latest: [[String: Any]] = []
+    private var scrolling: [NSKeyValueObservation] = []
+    private var isAtEnd = true
+    private var themeChanged: NSObjectProtocol?
 
     /// (The web view keeps its handler: not this view itself.)
     private final class Handler: NSObject, WKScriptMessageHandler {
@@ -79,8 +90,44 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
         web.scrollView.keyboardDismissMode = .interactive
+        // Only up and down: sideways the page never moves (long formulas scroll by themselves).
+        let scroll = web.scrollView
+        scroll.alwaysBounceHorizontal = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.isDirectionalLockEnabled = true
+        scroll.contentInsetAdjustmentBehavior = .never
+        if #available(iOS 17.4, *) { scroll.bouncesHorizontally = false }
+        scrolling = [
+            scroll.observe(\.contentOffset) { [weak self] scroll, _ in
+                if scroll.contentOffset.x != 0 { scroll.contentOffset.x = 0 }
+                self?.lookForEnd()
+            },
+            scroll.observe(\.contentSize) { [weak self] _, _ in self?.lookForEnd() },
+        ]
         addSubview(web)
+        themeChanged = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.showIcons()
+        }
         load()
+    }
+
+    deinit {
+        if let themeChanged { NotificationCenter.default.removeObserver(themeChanged) }
+    }
+
+    private func lookForEnd() {
+        let scroll = web.scrollView
+        let below = scroll.contentSize.height - scroll.contentOffset.y - scroll.bounds.height
+        let now = below < 80
+        guard now != isAtEnd else { return }
+        isAtEnd = now
+        onEnd?(now)
+    }
+
+    func scrollToEnd() {
+        let scroll = web.scrollView
+        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
     }
 
     @available(*, unavailable)
@@ -89,6 +136,7 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         web.frame = bounds
+        lookForEnd()
     }
 
     private func load() {
@@ -104,6 +152,38 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
         web.evaluateJavaScript("AIChat.show(\(json), \(end)); null", completionHandler: nil)
     }
 
+    /// The small picture of the `index`th page an answer names.
+    func show(_ picture: AIAnswerPages.Picture, at index: Int, of message: UUID) {
+        let ratio = picture.size.height > 0 ? Double(picture.size.width / picture.size.height) : 0.7
+        let item: [String: Any] = [
+            "src": "data:image/jpeg;base64," + picture.data.base64EncodedString(), "ratio": ratio,
+            "note": picture.note.uuidString, "page": picture.page.uuidString,
+            "title": picture.title, "number": "p.\(picture.number)",
+        ]
+        guard isReady, let json = Self.json(item) else { return }
+        web.evaluateJavaScript("AIChat.picture(\"\(message.uuidString)\", \(index), \(json)); null", completionHandler: nil)
+    }
+
+    private static func json(_ object: Any) -> String? {
+        (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// The buttons' icons, as the theme has them (only their shape: the page colours them).
+    private func showIcons() {
+        let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        let icons: [(String, UIImage?)] = [
+            ("copy", Theme.shared.icon("page-copy")), ("export", Theme.shared.icon("export-all")),
+            ("redo", Theme.shared.icon("history-redo")), ("done", UIImage(systemName: "checkmark", withConfiguration: config)),
+        ]
+        var all: [String: String] = [:]
+        for (name, icon) in icons {
+            guard let png = icon?.withTintColor(.black, renderingMode: .alwaysOriginal).pngData() else { continue }
+            all[name] = "data:image/png;base64," + png.base64EncodedString()
+        }
+        guard isReady, let json = Self.json(all) else { return }
+        web.evaluateJavaScript("AIChat.icons(\(json)); null", completionHandler: nil)
+    }
+
     fileprivate func told(_ message: [String: Any]) {
         switch message["kind"] as? String {
         case "retry":
@@ -113,13 +193,20 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
                   let page = (message["page"] as? String).flatMap(UUID.init(uuidString:)) else { return }
             onPage?(note, page)
         default:
-            break
+            guard let tool = (message["kind"] as? String).flatMap(Tool.init(rawValue:)),
+                  let id = (message["id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+            let place = message["rect"] as? [String: Any] ?? [:]
+            func number(_ key: String) -> CGFloat { CGFloat((place[key] as? NSNumber)?.doubleValue ?? 0) }
+            let rect = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
+            onTool?(tool, id, rect.intersection(bounds).isNull ? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1) : rect.intersection(bounds))
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isReady = true
+        showIcons()
         show(latest, end: true)
+        onReady?()
     }
 
     /// Only the page itself; no address is opened.
