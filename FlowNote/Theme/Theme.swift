@@ -414,6 +414,8 @@ enum ThemeIcons {
         add("page-move", "ページのメニュー：移動先", "arrow.right.doc.on.clipboard", 16)
         add("page-export", "ページのメニュー：書き出す／このページを書き出す", "square.and.arrow.up", 16)
         add("page-trash", "ページのメニュー：ゴミ箱に入れる", "trash", 16)
+        add("detail-ai-make", "詳細：AIメモを作る", "sparkles", 16)
+        add("detail-ai-show", "詳細：AIメモを見る", "list.bullet.rectangle", 16)
         // The lasso's button bar (its copy, duplicate and delete are the page menu's icons).
         add("lasso-transform", "投げ縄の帯：変形", "selection.pin.in.out", 18)
         add("lasso-cut", "投げ縄の帯：カット", "scissors", 18)
@@ -432,6 +434,8 @@ enum ThemeIcons {
         add("home-documents-selected", "ホーム：書類（選んだとき、色付き）", nil)
         add("home-favorites", "ホーム：よく使う項目", "star.square.on.square", 18)
         add("home-favorites-selected", "ホーム：よく使う項目（選んだとき、色付き）", nil)
+        add("home-ai", "ホーム：AIに聞く", "sparkles", 18)
+        add("home-ai-selected", "ホーム：AIに聞く（選んだとき、色付き）", nil)
         add("home-settings", "ホーム：設定", "gearshape")
         add("home-filter", "ホーム：絞り込み", "line.3.horizontal.decrease", 18)
         add("home-plus", "ホーム：「新規」の＋", "plus", 17, .medium)

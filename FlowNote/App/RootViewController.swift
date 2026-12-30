@@ -247,10 +247,15 @@ final class RootViewController: UIViewController {
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
                 self.restoreSession()
+                // A question that was being looked into when the app was ended goes on (once).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    if let self { AIRunner.shared.resume(window: self.sessionID) }
+                }
                 CloudStorage.showKeepDownloadedGuideOnce(from: self)
             }
         }
         refresh()
+        aiBands.start(in: self)
         // CI screenshots: `-FlowNoteShare <kind>` (see `runShareDemo`).
         if let kind = UserDefaults.standard.string(forKey: "FlowNoteShare") {
             DispatchQueue.main.asyncAfter(deadline: .now() + (isDemo ? 6 : 3)) { [weak self] in self?.runShareDemo(kind) }
@@ -342,6 +347,60 @@ final class RootViewController: UIViewController {
             let editor = self?.editor
             editor?.whenReady { [weak editor] in editor?.showPage(page) }
         }
+    }
+
+    // MARK: - AIに聞く
+
+    /// What questions asked in this window are doing (and memos being made).
+    private lazy var aiBands = AIBandStack(sessionID: sessionID)
+
+    /// How far from the bottom the bands are: over the home screen's bottom bar when it shows.
+    var aiBandInset: CGFloat {
+        let bar = showsHome && traitCollection.horizontalSizeClass == .compact
+        return bar ? HomeBottomBar.gap + HomeBottomBar.height + 10 : view.safeAreaInsets.bottom + 14
+    }
+
+    /// A conversation: on the home screen its page, over a note as a sheet (the note stays).
+    func showAIChat(_ chat: UUID) {
+        if showsHome { return library.showAIChat(chat) }
+        let screen = AIChatViewController(chat: chat)
+        screen.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak screen] _ in
+            screen?.dismiss(animated: true)
+        })
+        let stack = UINavigationController(rootViewController: screen)
+        stack.modalPresentationStyle = .pageSheet
+        aiPresent(stack)
+    }
+
+    func showAIMemos(of plan: AIMemoMaker.Plan) {
+        let toc = NoteLibrary.shared.openDocument(plan.note)?.toc ?? plan.toc
+        guard presentedViewController == nil else { return }
+        AIMemoViewController.show(toc, from: self) { [weak self] page in
+            if toc.pages.indices.contains(page) { self?.openAIPage(note: plan.note, page: toc.pages[page].id) }
+        }
+    }
+
+    private func aiPresent(_ screen: UIViewController) {
+        guard presentedViewController != nil else { return present(screen, animated: true) }
+        dismiss(animated: true) { [weak self] in self?.present(screen, animated: true) }
+    }
+
+    /// A page an answer names: in the tab showing its note, else in a new one.
+    func openAIPage(note: UUID, page: UUID) {
+        let open = { [weak self] () -> Void in
+            guard let self else { return }
+            guard let url = NoteLibrary.shared.url(of: note) else {
+                return self.showMessage("ノートが見つかりません", "削除されたか、まだこの端末に届いていません。")
+            }
+            self.openNote(at: url, resumes: false) { [weak self] in
+                let editor = self?.editor
+                editor?.whenReady { [weak editor] in
+                    guard let editor, let index = editor.note.toc.pages.firstIndex(where: { $0.id == page }) else { return }
+                    editor.showPage(index)
+                }
+            }
+        }
+        if presentedViewController != nil { dismiss(animated: true, completion: open) } else { open() }
     }
 
     // MARK: - Where notes were last looked at
@@ -1040,8 +1099,14 @@ final class RootViewController: UIViewController {
         view.bringSubviewToFront(tabPanel)
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        aiBands.refresh()
+    }
+
     /// The band and the tabs only over a note; the home screen fills the window.
     private func showChrome() {
+        defer { aiBands.refresh() }
         let home = showsHome
         if usesTabStrip {
             statusBand.isHidden = home
