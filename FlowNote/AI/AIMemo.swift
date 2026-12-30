@@ -61,7 +61,8 @@ struct AIMemoFile: Codable {
 final class AIMemoStore {
     static let shared = AIMemoStore()
     private let lock = NSLock()
-    private var kept: [UUID: (date: Date, file: AIMemoFile)] = [:]
+    /// The last few (there may be tens of thousands of pages in all).
+    private var kept = RecentCache<UUID, (date: Date, file: AIMemoFile)>(limit: 8)
 
     private static func coders() -> (JSONEncoder, JSONDecoder) {
         let encoder = JSONEncoder(), decoder = JSONDecoder()
@@ -116,16 +117,6 @@ final class AIMemoStore {
             Thread.sleep(forTimeInterval: 0.5)
         }
         throw NotHere()
-    }
-
-    /// Every note that has memos here.
-    func all() -> [UUID: AIMemoFile] {
-        guard let folder = AIFolder.memos else { return [:] }
-        var found: [UUID: AIMemoFile] = [:]
-        for name in AIFolder.files(in: folder).keys {
-            if let id = UUID(uuidString: name), let file = self.file(id) { found[id] = file }
-        }
-        return found
     }
 
     func write(_ file: AIMemoFile) throws {

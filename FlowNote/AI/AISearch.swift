@@ -52,7 +52,7 @@ enum AISearch {
         for (index, word) in words.enumerated() {
             for id in LibraryText.shared.notes(containing: word.key, among: ids) { inText[id, default: []].append(index) }
         }
-        let memos = AIMemoStore.shared.all()
+        let memos = AIMemoWords.shared.dates()
         struct Candidate {
             var note: AILibrary.Note
             var byTitle: [Int]
@@ -82,7 +82,8 @@ enum AISearch {
             let named = Set(candidate.byTitle), placed = Set(candidate.byFolder)
             if let id = candidate.note.id, !candidate.byText.isEmpty || memos[id] != nil, let toc = library.toc(candidate.note) {
                 autoreleasepool {
-                    found = pages(of: candidate.note, toc, words, inText: candidate.byText, memos: memos[id], named: named, placed: placed)
+                    let kept = memos[id].flatMap { AIMemoWords.shared.note(id, date: $0) }
+                    found = pages(of: candidate.note, toc, words, inText: candidate.byText, memos: kept, named: named, placed: placed)
                 }
             }
             if found.isEmpty {
@@ -114,7 +115,7 @@ enum AISearch {
     }
 
     /// The pages of a note with any of the words.
-    private static func pages(of note: AILibrary.Note, _ toc: NoteTOC, _ words: [Word], inText: [Int], memos: AIMemoFile?,
+    private static func pages(of note: AILibrary.Note, _ toc: NoteTOC, _ words: [Word], inText: [Int], memos: AIMemoWords.Note?,
                               named: Set<Int>, placed: Set<Int>) -> [Row] {
         var indexes: [UUID: SearchIndex.File] = [:]
         if !inText.isEmpty {
@@ -124,18 +125,18 @@ enum AISearch {
             }
         }
         let handwriting = inText.isEmpty ? HandwritingIndex.NoteFile() : HandwritingIndex.shared.file(toc.id)
+        let keys = words.map(\.key)
         var rows: [Row] = []
         for (index, page) in toc.pages.enumerated() {
             var hits = Set<Int>()
             var places: [String] = []
             var snippet = ""
-            if let memo = memos?.pages[page.id.uuidString]?.memo, !memo.isBlank {
-                let keys = ([memo.heading, memo.content] + memo.words).map(SearchIndex.normalize)
-                let here = words.indices.filter { word in keys.contains { $0.contains(words[word].key) } }
+            if let memo = memos?.pages[page.id.uuidString] {
+                let here = memo.hits(keys)
                 if !here.isEmpty {
                     hits.formUnion(here)
                     places.append("メモ")
-                    snippet = "\(memo.heading)：\(memo.content)"
+                    snippet = memo.snippet
                 }
             }
             func look(_ lines: [SearchIndex.Line], _ place: String) {

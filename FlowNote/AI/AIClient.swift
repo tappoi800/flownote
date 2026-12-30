@@ -58,6 +58,7 @@ final class AIClient {
         config.timeoutIntervalForRequest = 180
         config.timeoutIntervalForResource = 1800
         config.urlCache = nil
+        config.httpMaximumConnectionsPerHost = 20
         config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }()
@@ -69,7 +70,8 @@ final class AIClient {
 
     /// Sends a request; tries again up to three times when the API is busy or the line broke.
     /// `text`: the words so far (from the start of this answer). `used`: each try's tokens.
-    func send(_ body: [String: Any], key: String, text: ((String) -> Void)? = nil,
+    /// `busy`: the API said it is too much (each time).
+    func send(_ body: [String: Any], key: String, tries most: Int = 3, text: ((String) -> Void)? = nil, busy: (() -> Void)? = nil,
               used: @escaping (AILog.Round) -> Void) async throws -> AIReply {
         var body = body
         body["stream"] = true
@@ -95,10 +97,11 @@ final class AIClient {
                 let said = failure.error?.errorDescription ?? "やめました"
                 used(AILog.Round(seconds: Date().timeIntervalSince(began), tokens: usage, stop: nil, error: said))
                 guard let known = failure.error else { throw CancellationError() }
+                if case .busy = known { busy?() }
                 tries += 1
-                guard failure.again, tries <= 3 else { throw known }
+                guard failure.again, tries <= most else { throw known }
                 text?("")
-                let wait = failure.after ?? [2, 6, 15][tries - 1]
+                let wait = failure.after ?? [2, 6, 15][min(tries, 3) - 1]
                 try await Task.sleep(nanoseconds: UInt64(min(wait, 60) * 1_000_000_000))
             }
         }

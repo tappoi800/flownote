@@ -1,88 +1,11 @@
 import UIKit
 
-/// How many pages are looked at at once, whoever asked: four; while a question is being answered
-/// one, so that the answer comes first. Memos begun by hand go before those made by themselves.
-enum AIMemoGate {
-    static let most = 4
-
-    private final class Waiter {
-        let byHand: Bool
-        var go: CheckedContinuation<Void, Error>?
-        var isOver = false
-        init(byHand: Bool) { self.byHand = byHand }
-    }
-
-    private static let lock = NSLock()
-    private static var inside = 0
-    private static var asking = false
-    private static var waiting: [Waiter] = []
-
-    static var isAsking: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return asking
-        }
-        set {
-            lock.lock()
-            asking = newValue
-            lock.unlock()
-            letIn()
-        }
-    }
-
-    static func enter(byHand: Bool) async throws {
-        let one = Waiter(byHand: byHand)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (go: CheckedContinuation<Void, Error>) in
-                lock.lock()
-                let over = one.isOver
-                if !over {
-                    one.go = go
-                    waiting.append(one)
-                }
-                lock.unlock()
-                if over { go.resume(throwing: CancellationError()) } else { letIn() }
-            }
-        } onCancel: {
-            lock.lock()
-            one.isOver = true
-            let go = one.go
-            one.go = nil
-            waiting.removeAll { $0 === one }
-            lock.unlock()
-            go?.resume(throwing: CancellationError())
-        }
-    }
-
-    static func leave() {
-        lock.lock()
-        inside -= 1
-        lock.unlock()
-        letIn()
-    }
-
-    private static func letIn() {
-        var next: [CheckedContinuation<Void, Error>] = []
-        lock.lock()
-        while inside < (asking ? 1 : most), !waiting.isEmpty {
-            let one = waiting.remove(at: waiting.firstIndex { $0.byHand } ?? 0)
-            guard let go = one.go else { continue }
-            one.go = nil
-            inside += 1
-            next.append(go)
-        }
-        lock.unlock()
-        next.forEach { $0.resume() }
-    }
-}
-
 /// The notes whose memos are being made: one piece of work at a time on each.
 private enum AIMemoNotes {
     private static let lock = NSLock()
     private static var busy = Set<UUID>()
 
-    private static func takes(_ note: UUID) -> Bool {
+    static func takes(_ note: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return busy.insert(note).inserted
@@ -99,9 +22,11 @@ private enum AIMemoNotes {
     }
 }
 
-/// One piece of memo making: notes one after another, each looked at again when its turn comes
-/// (only pages whose contents have no memo are sent). It can break off and go on (`run` again).
-/// Off the main thread; the notes are only read.
+/// One piece of memo making: the notes in their order, a few open at once, each looked at again
+/// when its turn comes (only pages whose contents have no memo are sent). Begun by hand, it waits
+/// by itself when the API cannot be reached and goes on; only what the owner must see to (the key,
+/// the credits) ends it, and then it can go on where it was (`run` again). Off the main thread;
+/// the notes are only read.
 actor AIMemoWork {
     struct Item {
         /// nil: not on this device yet.
@@ -121,6 +46,10 @@ actor AIMemoWork {
         var total = 0
         var failedPages = 0
         var failedNotes = 0
+        /// Nothing gets through; it is tried again by itself.
+        var waits = false
+        /// About how long it still takes, as fast as it went lately (nil: not known yet).
+        var minutesLeft: Int?
     }
 
     enum End {
@@ -130,32 +59,94 @@ actor AIMemoWork {
 
     private struct NoteProblem: Error { var why: String }
     private struct PageProblem: Error { var why: String }
-    private struct Memo {
-        var page: UUID
-        var hash: String
-        var memo: AIMemo
-    }
     /// The tries of one request.
     private final class Rounds { var list: [AILog.Round] = [] }
+
+    /// A note being worked on (used on this actor only).
+    private final class Book {
+        let index: Int
+        let id: UUID
+        let item: Item
+        var toc: NoteTOC
+        var url: URL
+        var file: AIMemoFile
+        /// Pages whose memos are in `file` but not on storage yet, and since when.
+        var unsaved: [UUID] = []
+        var since: Date?
+        /// Pages drawn at least once; when all are, the note is not open any more.
+        var drawn = Set<UUID>()
+        var pages = 0
+        var painters: [Painter] = []
+
+        init(_ index: Int, _ item: Item, _ toc: NoteTOC, _ url: URL, _ file: AIMemoFile) {
+            self.index = index
+            self.item = item
+            id = toc.id
+            self.toc = toc
+            self.url = url
+            self.file = file
+        }
+    }
+
+    /// One of the places for open notes, given back once.
+    private final class Place {
+        private var isHeld = true
+        func leave() {
+            guard isHeld else { return }
+            isHeld = false
+            AIMemoGate.notes.leave()
+        }
+        func take() async throws {
+            guard !isHeld else { return }
+            try await AIMemoGate.notes.enter()
+            isHeld = true
+        }
+    }
+
+    /// Saved when this many pages have come, or after this many seconds.
+    private static let mostUnsaved = 20
+    private static let longestUnsaved: TimeInterval = 10
+    private static let firstPause: TimeInterval = 30
+    private static let longestPause: TimeInterval = 300
 
     private let items: [Item]
     private let model: AIModel
     private let byHand: Bool
-    /// A page is done with (it has its memo, or needs none), or could not be made.
+    /// A page is done with (it has its memo on storage, or needs none), or could not be made.
     private let onPage: ((_ note: UUID, _ page: UUID, _ isDone: Bool) -> Void)?
-    private var next = 0
+    /// Items done with.
+    private var over = Set<Int>()
     private var finished = Set<UUID>()
+    /// Pages still to come, by item, and together.
+    private var toCome: [Int]
+    private var left = 0
     private var tried = Set<UUID>()
     private var bad = Set<UUID>()
-    private var status = Status()
+    private var failedNotes = 0
+    private var books: [UUID: Book] = [:]
+    /// Notes left with memos that could not be written.
+    private var unwritten: [UUID: Book] = [:]
+    private var fatal: Error?
+
     private var told: (Status) -> Void = { _ in }
+    private var lastTold = Date.distantPast
     private var entry: AILog.Entry
     private var tokens = AIUsage()
     private var requests = 0
     /// Pages the API would not take, one after another with none taken between.
     private var refusedInRow = 0
-    /// The memos of the note being worked on.
-    private var file = AIMemoFile(note: UUID())
+
+    /// Nothing is sent until then; then one page is tried before the others.
+    private var heldUntil: Date?
+    private var isProbing = false
+    private var pause = AIMemoWork.firstPause
+    private var lastAnswer = Date.distantPast
+    /// Waiting for files from iCloud.
+    private var bringing = 0
+
+    /// When pages were done lately, counted from `paceFrom`.
+    private var done: [Date] = []
+    private var paceFrom = Date()
 
     init(_ items: [Item], title: String, model: AIModel, byHand: Bool, onPage: ((UUID, UUID, Bool) -> Void)? = nil) {
         self.items = items
@@ -163,35 +154,36 @@ actor AIMemoWork {
         self.byHand = byHand
         self.onPage = onPage
         entry = AILog.Entry(kind: "メモ", title: title, model: model.rawValue)
-        status.total = items.reduce(0) { $0 + $1.pages }
+        toCome = items.map(\.pages)
+        left = items.reduce(0) { $0 + $1.pages }
     }
 
     /// From where it is to the end (or to what stops it).
     func run(told: @escaping (Status) -> Void) async -> End {
         self.told = told
         let began = Date()
+        fatal = nil
+        heldUntil = nil
+        isProbing = false
+        pause = Self.firstPause
+        refusedInRow = 0
+        restartPace()
         var end = End.ended
         do {
             guard let key = AIKey.load() else { throw AIError.noKey }
             await AIFolder.prepared()
-            while next < items.count {
-                try Task.checkCancellation()
-                status.note = next + 1
-                tell()
-                do {
-                    try await make(items[next], key)
-                } catch let problem as NoteProblem {
-                    status.failedNotes += 1
-                    say("\(items[next].title)：\(problem.why)")
-                }
-                next += 1
+            for book in Array(unwritten.values) {
+                do { try save(book) } catch is NoteProblem {}
+                unwritten[book.id] = nil
             }
+            try await all(key)
         } catch is CancellationError {
             end = .stopped
         } catch {
             end = .failed(error)
         }
-        tell()
+        if let fatal { end = .failed(fatal) }
+        tell(now: true)
         entry.seconds += Date().timeIntervalSince(began)
         entry.requests = requests
         entry.tokens = tokens
@@ -207,40 +199,184 @@ actor AIMemoWork {
         return end
     }
 
-    private func tell() {
+    /// The notes one after another: the next begins as soon as one of those open is drawn to its
+    /// end (its answers may still be on their way).
+    private func all(_ key: String) async throws {
+        // (Those waiting for their files or their answers, too.)
+        let flying = AIMemoSlots { 24 }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in items.indices where !over.contains(index) {
+                if let fatal { throw fatal }
+                try await flying.enter()
+                try await AIMemoGate.notes.enter(byHand: true)
+                let place = Place()
+                group.addTask { try await self.note(index, key, place, flying) }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    private func note(_ index: Int, _ key: String, _ place: Place, _ flying: AIMemoSlots) async throws {
+        defer {
+            place.leave()
+            flying.leave()
+        }
+        do {
+            try Task.checkCancellation()
+            tell()
+            try await make(index, key, place)
+        } catch let problem as NoteProblem {
+            failedNotes += 1
+            say("\(items[index].title)：\(problem.why)")
+        } catch {
+            if !(error is CancellationError), fatal == nil { fatal = error }
+            throw error
+        }
+        over.insert(index)
+        come(index, 0)
+        tell()
+    }
+
+    // MARK: How far it is
+
+    private func come(_ index: Int, _ pages: Int) {
+        left += pages - toCome[index]
+        toCome[index] = pages
+    }
+
+    private func tell(now: Bool = false) {
+        let time = Date()
+        var status = Status()
+        status.note = min(over.count + 1, items.count)
         status.made = tried.count
+        status.total = tried.count + left
         status.failedPages = bad.count
+        status.failedNotes = failedNotes
+        status.waits = byHand && (heldUntil != nil || (bringing > 0 && AIMemoLine.isDown))
+        // (Pages come several a second.)
+        guard now || status.waits != lastWaits || time.timeIntervalSince(lastTold) > 0.5 else { return }
+        lastTold = time
+        lastWaits = status.waits
+        status.minutesLeft = minutesLeft(time)
         told(status)
+    }
+
+    private var lastWaits = false
+    private var isAway = false
+
+    private func restartPace() {
+        done = []
+        paceFrom = Date()
+    }
+
+    /// As in the last five minutes; nothing in the first minute (or after a wait).
+    private func minutesLeft(_ time: Date) -> Int? {
+        let span = min(time.timeIntervalSince(paceFrom), 300)
+        guard byHand, span >= 60, left > 0 else { return nil }
+        let lately = done.filter { time.timeIntervalSince($0) <= span }
+        if done.count > lately.count + 200 { done = lately }
+        guard lately.count >= 3 else { return nil }
+        return Int((Double(left) * span / Double(lately.count) / 60).rounded(.up))
     }
 
     private func say(_ line: String) {
         if entry.pages.count < 100 { entry.pages.append(line) }
     }
 
+    // MARK: Waiting for the API
+
+    /// Until sending makes sense. True: this page is to try whether it does (the others wait).
+    private func clear() async throws -> Bool {
+        while let until = heldUntil {
+            if let fatal { throw fatal }
+            if Date() >= until, !isProbing {
+                isProbing = true
+                return true
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        if let fatal { throw fatal }
+        try Task.checkCancellation()
+        return false
+    }
+
+    private func hold(probed: Bool) {
+        if probed { isProbing = false }
+        guard probed || heldUntil == nil else { return }
+        heldUntil = Date().addingTimeInterval(pause)
+        pause = min(pause * 2, Self.longestPause)
+        tell(now: true)
+    }
+
+    /// The API answered: go on.
+    private func answered() {
+        lastAnswer = Date()
+        pause = Self.firstPause
+        guard heldUntil != nil else { return }
+        heldUntil = nil
+        isProbing = false
+        restartPace()
+        tell(now: true)
+    }
+
+    /// The app is back: tried at once.
+    func wake() {
+        isAway = false
+        pause = Self.firstPause
+        if heldUntil != nil { heldUntil = Date() }
+        restartPace()
+    }
+
+    /// Waiting may help: nothing is wrong with the key or with the page.
+    private static func mayPass(_ error: AIError) -> Bool {
+        switch error {
+        case .offline, .network, .noAnswer, .busy: return true
+        case .server(let code, _): return code >= 500 || code == 200
+        default: return false
+        }
+    }
+
     // MARK: One note
 
-    private func make(_ item: Item, _ key: String) async throws {
-        let (toc, url) = try await here(item)
-        let id = toc.id
-        guard !finished.contains(id) else { return }
-        try await AIMemoNotes.take(id)
-        defer { AIMemoNotes.leave(id) }
+    private static func memos(_ note: UUID) async throws -> AIMemoFile {
         do {
-            file = try AIMemoStore.shared.whole(id) ?? AIMemoFile(note: id)
+            return try AIMemoStore.shared.whole(note) ?? AIMemoFile(note: note)
         } catch {
             throw NoteProblem(why: error.localizedDescription)
         }
+    }
+
+    private static func prepareSearch(_ note: UUID) async { AIMemoWords.shared.prepare(note) }
+
+    private func make(_ index: Int, _ key: String, _ place: Place) async throws {
+        let item = items[index]
+        let (toc, url) = try await here(item, place)
+        let id = toc.id
+        guard !finished.contains(id) else { return }
+        if !AIMemoNotes.takes(id) {
+            // (Whoever has it may need a place to end.)
+            place.leave()
+            try await AIMemoNotes.take(id)
+            do { try await place.take() } catch {
+                AIMemoNotes.leave(id)
+                throw error
+            }
+        }
+        defer { AIMemoNotes.leave(id) }
+        let before = try await Self.memos(id)
+        let book = Book(index, item, toc, url, before)
         var need: [(number: Int, page: NotePage)] = []
-        var blanks: [Memo] = []
-        for (index, page) in toc.pages.enumerated() {
+        var blanks: [UUID] = []
+        for (number, page) in toc.pages.enumerated() {
             if let only = item.only, !only.contains(page.id) { continue }
             let hash = AIMemoFile.hash(page, toc)
-            if file.pages[page.id.uuidString]?.hash == hash {
+            if book.file.pages[page.id.uuidString]?.hash == hash {
                 onPage?(id, page.id, true)
             } else if AIMemoFile.isBlank(page, toc) {
-                blanks.append(Memo(page: page.id, hash: hash, memo: .blank))
+                book.file.pages[page.id.uuidString] = AIMemoFile.Page(hash: hash, memo: .blank, model: model.rawValue, date: Date())
+                blanks.append(page.id)
             } else {
-                need.append((index + 1, page))
+                need.append((number + 1, page))
             }
         }
         // (Asked for, but not in the note any more.)
@@ -248,42 +384,46 @@ actor AIMemoWork {
         let ids = need.map(\.page.id)
         tried.subtract(ids)
         bad.subtract(ids)
-        status.total = tried.count + need.count + items[(next + 1)...].reduce(0) { $0 + $1.pages }
+        come(index, need.count)
         tell()
+        books[id] = book
+        defer {
+            books[id] = nil
+            if !book.unsaved.isEmpty, (try? save(book)) == nil { unwritten[id] = book }
+        }
         if !blanks.isEmpty {
-            try keep(blanks)
-            blanks.forEach { onPage?(id, $0.page, true) }
+            book.unsaved = blanks
+            try save(book)
         }
         if !need.isEmpty {
             let files = Set(need.flatMap { AIPageDrawing.files($0.page, toc, url) })
             let missing = files.filter { !AILibrary.isHere($0) }
             if !missing.isEmpty {
-                try await bring(Array(missing), package: url, turns: 180)
+                try await bring(Array(missing), package: url, turns: 180, place)
                 let isAnyHere = need.contains { AIPageDrawing.isHere($0.page, toc, url, needsInk: true) }
-                if !isAnyHere {
-                    status.total -= need.count
-                    throw NoteProblem(why: "まだ端末にありません")
-                }
+                guard isAnyHere else { throw NoteProblem(why: "まだ端末にありません") }
             }
-            let painter = Painter(toc, url, byHand: byHand)
+            book.pages = need.count
             try await withThrowingTaskGroup(of: Void.self) { group in
-                var left = need[...]
+                var rest = need[...]
                 for _ in 0..<AIMemoGate.most {
-                    guard let first = left.popFirst() else { break }
-                    group.addTask { try await self.one(first.number, first.page, toc, item, painter, key) }
+                    guard let first = rest.popFirst() else { break }
+                    group.addTask { try await self.one(first.number, first.page, book, place, key) }
                 }
                 while try await group.next() != nil {
-                    guard let first = left.popFirst() else { continue }
-                    group.addTask { try await self.one(first.number, first.page, toc, item, painter, key) }
+                    guard let first = rest.popFirst() else { continue }
+                    group.addTask { try await self.one(first.number, first.page, book, place, key) }
                 }
             }
+            try save(book)
         }
         finished.insert(id)
+        await Self.prepareSearch(id)
     }
 
     /// The note's table of contents and place: as it is now when it is open (saved first), else
-    /// from its files, brought down from iCloud if they are only there.
-    private func here(_ item: Item) async throws -> (toc: NoteTOC, url: URL) {
+    /// from its files, brought down from iCloud if they are only there (`place` nil: not then).
+    private func here(_ item: Item, _ place: Place?) async throws -> (toc: NoteTOC, url: URL) {
         var url = item.url
         if let id = item.note, let found = await Self.saved(id) {
             if let toc = found.toc { return (toc, found.url) }
@@ -292,7 +432,7 @@ actor AIMemoWork {
         let contents = url.appendingPathComponent(NoteFormat.tocFile)
         if !AILibrary.isHere(contents) {
             guard NoteFileStore.exists(url) else { throw NoteProblem(why: "ノートが見つかりません") }
-            try await bring([contents], package: url, turns: 60)
+            if let place { try await bring([contents], package: url, turns: 60, place) }
             guard AILibrary.isHere(contents) else { throw NoteProblem(why: "まだ端末にありません") }
         }
         do {
@@ -316,28 +456,44 @@ actor AIMemoWork {
         }
     }
 
-    /// Asks iCloud for files and waits while they keep coming (`turns` seconds without one: no more).
-    private func bring(_ files: [URL], package: URL, turns: Int) async throws {
+    /// Asks iCloud for files and waits while they keep coming (`turns` seconds without one: no
+    /// more; without a line they are not counted). Other notes go on meanwhile.
+    private func bring(_ files: [URL], package: URL, turns: Int, _ place: Place) async throws {
+        place.leave()
+        try await AIMemoGate.downloads.enter(byHand: byHand)
+        bringing += 1
+        defer {
+            bringing -= 1
+            AIMemoGate.downloads.leave(byHand: byHand)
+        }
         try? FileManager.default.startDownloadingUbiquitousItem(at: package)
         for file in files { try? FileManager.default.startDownloadingUbiquitousItem(at: file) }
         var missing = files, still = 0
         while !missing.isEmpty, still < turns {
             try await Task.sleep(nanoseconds: 1_000_000_000)
-            let left = missing.filter { !AILibrary.isHere($0) }
-            still = left.count < missing.count ? 0 : still + 1
-            missing = left
+            let now = missing.filter { !AILibrary.isHere($0) }
+            if now.count < missing.count {
+                still = 0
+            } else if !(byHand && AIMemoLine.isDown) {
+                still += 1
+            }
+            missing = now
+            tell()
         }
+        try await place.take()
     }
 
-    // MARK: One page
+    // MARK: Drawing
 
-    /// Pages drawn one at a time (the PDF opened once), whoever asks; not right while the pen or a
-    /// finger moves.
+    /// Draws pages of a note one at a time, its PDF kept open between; not right while the pen or
+    /// a finger moves.
     private actor Painter {
         let toc: NoteTOC
         let url: URL
         let byHand: Bool
         var pdf: (url: URL, document: CGPDFDocument)?
+        /// (An open PDF keeps more and more of what it drew: after so many it is opened anew.)
+        private(set) var drawn = 0
 
         init(_ toc: NoteTOC, _ url: URL, byHand: Bool) {
             self.toc = toc
@@ -351,78 +507,174 @@ actor AIMemoWork {
                 try await Task.sleep(nanoseconds: 250_000_000)
                 waited += 1
             }
+            drawn += 1
             var kept = pdf
-            let drawn = AIPageDrawing.jpeg(page, toc: toc, package: url, ink: nil, pdf: &kept)
-            pdf = kept
-            switch drawn {
+            let made = AIPageDrawing.jpeg(page, toc: toc, package: url, ink: nil, pdf: &kept)
+            pdf = drawn % 40 == 0 ? nil : kept
+            switch made {
             case .drawn(let data, _): return data
             case .failed(let why): throw PageProblem(why: why)
             }
         }
     }
 
-    private func one(_ number: Int, _ planned: NotePage, _ start: NoteTOC, _ item: Item, _ painter: Painter, _ key: String) async throws {
-        var page = planned, toc = start
-        try await AIMemoGate.enter(byHand: byHand)
-        defer { AIMemoGate.leave() }
-        var why: String?
-        do {
-            let picture: Data
+    private func draw(_ page: NotePage, of book: Book) async throws -> Data {
+        try await AIMemoGate.drawing.enter(byHand: byHand)
+        defer { AIMemoGate.drawing.leave(byHand: byHand) }
+        let painter = book.painters.popLast() ?? Painter(book.toc, book.url, byHand: byHand)
+        let picture = try await painter.picture(page)
+        // (Not when the note moved meanwhile, or nothing of it is left to draw.)
+        if painter.url == book.url, book.drawn.count + 1 < book.pages { book.painters.append(painter) }
+        return picture
+    }
+
+    /// A page needs the note open no more.
+    private func drew(_ page: UUID, of book: Book, _ place: Place) {
+        guard book.drawn.insert(page).inserted, book.drawn.count >= book.pages else { return }
+        book.painters = []
+        place.leave()
+    }
+
+    // MARK: One page
+
+    private enum Outcome {
+        case made
+        /// Not in the note any more.
+        case gone
+        case bad(String)
+    }
+
+    /// A page until it is done with, however long nothing gets through.
+    private func one(_ number: Int, _ page: NotePage, _ book: Book, _ place: Place, _ key: String) async throws {
+        defer { drew(page.id, of: book, place) }
+        var strikes = 0
+        while true {
+            let probes = try await clear()
             do {
-                picture = try await painter.picture(page)
-            } catch let problem as PageProblem {
-                // Written on, or the note renamed or moved, since it was looked at: as it is now.
-                guard let now = try? await here(item) else { throw problem }
-                try Task.checkCancellation()
-                guard let found = now.toc.pages.first(where: { $0.id == planned.id }) else {
-                    // (Not in the note any more.)
-                    status.total -= 1
-                    onPage?(start.id, planned.id, true)
-                    return tell()
-                }
-                page = found
-                toc = now.toc
-                picture = try await Painter(now.toc, now.url, byHand: byHand).picture(found)
+                try await AIMemoGate.enter(byHand: byHand)
+            } catch {
+                if probes { isProbing = false }
+                throw error
             }
+            // (Held while it stood in line.)
+            if !probes, heldUntil != nil {
+                AIMemoGate.leave(byHand: byHand)
+                continue
+            }
+            let began = Date()
+            var outcome: Outcome?
+            var broken: AIError?
+            do {
+                defer { AIMemoGate.leave(byHand: byHand) }
+                outcome = try await look(at: page, book, place, key, probes: probes)
+            } catch let error as AIError where byHand && Self.mayPass(error) {
+                broken = error
+            } catch {
+                if probes { isProbing = false }
+                throw error
+            }
+            if let broken {
+                guard broken != .offline, lastAnswer > began else {
+                    hold(probed: probes)
+                    continue
+                }
+                // The others get through: only this page waits, and not for ever.
+                if probes { isProbing = false }
+                if case .busy = broken {} else { strikes += 1 }
+                guard strikes >= 5 else {
+                    try await Task.sleep(nanoseconds: UInt64(Self.firstPause * 1_000_000_000))
+                    continue
+                }
+                outcome = .bad(broken.localizedDescription)
+            }
+            if probes { isProbing = false }
+            come(book.index, max(0, toCome[book.index] - 1))
+            switch outcome {
+            case .gone?, nil:
+                onPage?(book.id, page.id, true)
+                return tell()
+            case .bad(let why)?:
+                bad.insert(page.id)
+                say("\(book.toc.title) p.\(number)：\(why)")
+                onPage?(book.id, page.id, false)
+            case .made?:
+                break  // (told when it is saved)
+            }
+            tried.insert(page.id)
+            if byHand { done.append(Date()) }
+            return tell()
+        }
+    }
+
+    /// One try: drawn, sent, its memo kept. The picture is let go with it.
+    private func look(at planned: NotePage, _ book: Book, _ place: Place, _ key: String, probes: Bool) async throws -> Outcome {
+        var page = planned
+        let picture: Data
+        do {
+            do {
+                picture = try await draw(page, of: book)
+            } catch is PageProblem {
+                // Written on, or the note renamed or moved, since it was looked at: as it is now.
+                guard let now = try? await here(book.item, nil) else { return .bad("ページを読めませんでした") }
+                try Task.checkCancellation()
+                book.toc = now.toc
+                book.url = now.url
+                book.painters = []
+                guard let found = now.toc.pages.first(where: { $0.id == planned.id }) else { return .gone }
+                page = found
+                picture = try await draw(found, of: book)
+            }
+        } catch let problem as PageProblem {
+            return .bad(problem.why)
+        }
+        drew(page.id, of: book, place)
+        let hash = AIMemoFile.hash(page, book.toc)
+        do {
             var memo: AIMemo?
             // (An answer not in the asked shape: asked once more.)
             for attempt in 0..<2 where memo == nil {
-                let rounds = Rounds()
-                var sent: Result<AIReply, Error> = .failure(AIError.noAnswer)
-                do {
-                    sent = .success(try await AIClient.shared.send(Self.body(picture, model: model), key: key) { rounds.list.append($0) })
-                } catch {
-                    sent = .failure(error)
-                }
-                for round in rounds.list { used(round) }
-                let reply = try sent.get()
+                let reply = try await send(picture, key, tries: probes ? 0 : 3)
+                AIMemoGate.answered()
+                answered()
                 do { memo = try Self.memo(from: reply) } catch AIError.badShape where attempt == 0 {}
             }
             guard let memo else { throw AIError.badShape }
             refusedInRow = 0
-            try keep([Memo(page: page.id, hash: AIMemoFile.hash(page, toc), memo: memo)])
+            try keep(memo, hash: hash, of: page.id, in: book)
+            return .made
         } catch let error as AIError {
             switch error {
             case .refused, .tooLong, .badShape, .stopped, .tooLarge:
-                why = error.localizedDescription
+                answered()
+                return .bad(error.localizedDescription)
             case .server(let code, _) where code < 500 && code != 200:
-                // (This page's picture, perhaps; but not one page after another.)
+                // (This page's picture, perhaps; but not one page after another: then it waits.)
                 refusedInRow += 1
-                if refusedInRow >= 6 { throw error }
-                why = error.localizedDescription
+                if refusedInRow < 6 {
+                    answered()
+                } else if byHand {
+                    hold(probed: probes)
+                } else {
+                    throw error
+                }
+                return .bad(error.localizedDescription)
             default:
-                throw error  // (the others would fail the same way)
+                throw error
             }
-        } catch let problem as PageProblem {
-            why = problem.why
         }
-        tried.insert(page.id)
-        if let why {
-            bad.insert(page.id)
-            say("\(toc.title) p.\(number)：\(why)")
+    }
+
+    private func send(_ picture: Data, _ key: String, tries: Int) async throws -> AIReply {
+        let rounds = Rounds()
+        var sent: Result<AIReply, Error> = .failure(AIError.noAnswer)
+        do {
+            let body = Self.body(picture, model: model)
+            sent = .success(try await AIClient.shared.send(body, key: key, tries: tries, busy: AIMemoGate.busy) { rounds.list.append($0) })
+        } catch {
+            sent = .failure(error)
         }
-        onPage?(toc.id, page.id, why == nil)
-        tell()
+        for round in rounds.list { used(round) }
+        return try sent.get()
     }
 
     private func used(_ round: AILog.Round) {
@@ -438,22 +690,58 @@ actor AIMemoWork {
         AISpend.add(cost)
     }
 
-    /// Written as they come.
-    private func keep(_ memos: [Memo]) throws {
-        for memo in memos {
-            file.pages[memo.page.uuidString] = AIMemoFile.Page(hash: memo.hash, memo: memo.memo, model: model.rawValue, date: Date())
+    // MARK: Saving
+
+    private func keep(_ memo: AIMemo, hash: String, of page: UUID, in book: Book) throws {
+        book.file.pages[page.uuidString] = AIMemoFile.Page(hash: hash, memo: memo, model: model.rawValue, date: Date())
+        book.unsaved.append(page)
+        if isAway { return try save(book) }
+        guard let since = book.since else {
+            book.since = Date()
+            let id = book.id
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.longestUnsaved * 1_000_000_000))
+                await self?.saveIfDue(id)
+            }
+            return
         }
+        if book.unsaved.count >= Self.mostUnsaved || Date().timeIntervalSince(since) >= Self.longestUnsaved { try save(book) }
+    }
+
+    private func saveIfDue(_ id: UUID) {
+        guard let book = books[id], let since = book.since, Date().timeIntervalSince(since) >= Self.longestUnsaved - 0.5 else { return }
+        do {
+            try save(book)
+        } catch is NoteProblem {
+            // (Tried again with the next page, or at the note's end.)
+        } catch {
+            if fatal == nil { fatal = error }
+        }
+    }
+
+    /// The app goes to the background (it may be stopped any moment: each page is saved at once).
+    func goAway() {
+        isAway = true
+        for book in books.values { try? save(book) }
+    }
+
+    private func save(_ book: Book) throws {
+        guard !book.unsaved.isEmpty else { return }
         // (Another device may have made some meanwhile: the newer of each page's.)
         let there: AIMemoFile?
         do {
-            there = try AIMemoStore.shared.whole(file.note)
+            there = try AIMemoStore.shared.whole(book.id)
         } catch {
             throw NoteProblem(why: error.localizedDescription)
         }
         if let now = there {
-            file.pages.merge(now.pages) { mine, theirs in theirs.date > mine.date ? theirs : mine }
+            book.file.pages.merge(now.pages) { mine, theirs in theirs.date > mine.date ? theirs : mine }
         }
-        try AIMemoStore.shared.write(file)
+        try AIMemoStore.shared.write(book.file)
+        let saved = book.unsaved
+        book.unsaved = []
+        book.since = nil
+        saved.forEach { onPage?(book.id, $0, true) }
     }
 
     // MARK: The request

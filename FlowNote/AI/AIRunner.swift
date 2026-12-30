@@ -393,7 +393,7 @@ final class AIBackground {
     /// Something began or ended.
     func look() {
         AIMemoGate.isAsking = AIRunner.shared.runsNow
-        let working = AIRunner.shared.runsNow || AIMemoMaker.shared.runsNow || AIMemoAuto.shared.isRunning
+        let working = AIRunner.shared.runsNow || AIMemoMaker.shared.isWorking || AIMemoAuto.shared.isRunning
         if working, task == .invalid {
             task = UIApplication.shared.beginBackgroundTask(withName: "AI") { [weak self] in self?.end() }
         } else if !working {
