@@ -44,6 +44,9 @@ final class LibraryText {
         lock.unlock()
         queue.async {
             self.rest = entries.filter { $0.id != nil && !$0.isShortcut }[...]
+            self.lock.lock()
+            self.unread = !self.rest.isEmpty
+            self.lock.unlock()
             self.forget(others: self.rest)
             self.goOn { done != nil || self.isWaitedFor }
             if let done { DispatchQueue.main.async(execute: done) }

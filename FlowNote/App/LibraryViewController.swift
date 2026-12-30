@@ -164,6 +164,7 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
             stack.additionalSafeAreaInsets.bottom = max(0, HomeBottomBar.gap + HomeBottomBar.height + 8 - view.safeAreaInsets.bottom)
         }
         view.bringSubviewToFront(bottomBar)
+        if page == .ai { ai.widthChanged(to: stack.view.bounds.width) }
         // The large title 20 in from the list's left edge (beside the sidebar the bar's own
         // margin came out as 0).
         let bar = stack.navigationBar

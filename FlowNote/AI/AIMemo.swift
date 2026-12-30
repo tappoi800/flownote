@@ -87,6 +87,27 @@ final class AIMemoStore {
         return file
     }
 
+    struct NotHere: LocalizedError {
+        var errorDescription: String? { "前のメモがまだこの端末に届いていません。少し待ってからもう一度試してください" }
+    }
+
+    /// A note's memos before they are added to; nil only when it has none anywhere. Those still
+    /// in iCloud are waited for (not the main thread); throws when they do not come or cannot be
+    /// read: nothing may be written over them.
+    func whole(_ note: UUID) throws -> AIMemoFile? {
+        guard let url = self.url(note) else { throw NotHere() }
+        let standIn = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+        for turn in 0..<40 {
+            var info = stat()
+            if lstat(url.path, &info) != 0, lstat(standIn.path, &info) != 0 { return nil }
+            if let file = self.file(note) { return file }
+            if AILibrary.isHere(url) { throw NotHere() }
+            if turn == 0 { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        throw NotHere()
+    }
+
     /// Every note that has memos here.
     func all() -> [UUID: AIMemoFile] {
         guard let folder = AIFolder.memos else { return [:] }
@@ -121,6 +142,8 @@ final class AIMemoMaker {
         var blanks: [Int]
         var done: Int
         var cost: Double
+        /// Why it cannot be done now.
+        var problem: String?
     }
 
     enum State: Equatable {
@@ -221,8 +244,9 @@ final class AIMemoMaker {
         let model = AISettings.memoModel
         AIFolder.prepare {
             DispatchQueue.global(qos: .userInitiated).async {
-                let old = AIMemoStore.shared.file(id)
                 var plan = Plan(note: id, title: title, url: url, toc: toc, pages: [], blanks: [], done: 0, cost: 0)
+                var old: AIMemoFile?
+                do { old = try AIMemoStore.shared.whole(id) } catch { plan.problem = error.localizedDescription }
                 for (index, page) in toc.pages.enumerated() {
                     if old?.pages[page.id.uuidString]?.hash == AIMemoFile.hash(page, toc) {
                         plan.done += 1
@@ -307,6 +331,9 @@ final class AIMemoMaker {
         var errorDescription: String? { why }
     }
 
+    /// The tries of one request.
+    private final class Rounds { var list: [AILog.Round] = [] }
+
     /// The memos written as they come, and what the whole costs.
     private actor Book {
         var file: AIMemoFile
@@ -322,6 +349,10 @@ final class AIMemoMaker {
         func add(_ memos: [(NotePage, String, AIMemo)]) throws -> Int {
             for (page, hash, memo) in memos {
                 file.pages[page.id.uuidString] = AIMemoFile.Page(hash: hash, memo: memo, model: model.rawValue, date: Date())
+            }
+            // (Another device may have made some meanwhile: the newer of each page's.)
+            if let now = try AIMemoStore.shared.whole(file.note) {
+                file.pages.merge(now.pages) { mine, theirs in theirs.date > mine.date ? theirs : mine }
             }
             try AIMemoStore.shared.write(file)
             return made
@@ -344,11 +375,8 @@ final class AIMemoMaker {
 
     private static func make(_ plan: Plan, model: AIModel, told: @escaping (Int) -> Void) async -> State {
         let began = Date()
-        let there = Set(plan.toc.pages.map(\.id.uuidString))
-        var file = AIMemoStore.shared.file(plan.note) ?? AIMemoFile(note: plan.note)
-        file.pages = file.pages.filter { there.contains($0.key) }
         let entry = AILog.Entry(kind: "メモ", title: plan.title, model: model.rawValue)
-        let book = Book(file, entry, model)
+        let book = Book(AIMemoFile(note: plan.note), entry, model)
         let painter = Painter(plan)
         var state = State.ended(failed: 0)
 
@@ -359,9 +387,15 @@ final class AIMemoMaker {
                 var memo: AIMemo?
                 // (An answer not in the asked shape: asked once more.)
                 for attempt in 0..<2 where memo == nil {
-                    let reply = try await AIClient.shared.send(Self.body(picture, model: model), key: key) { round in
-                        Task { await book.used(round) }
+                    let rounds = Rounds()
+                    var sent: Result<AIReply, Error> = .failure(AIError.noAnswer)
+                    do {
+                        sent = .success(try await AIClient.shared.send(Self.body(picture, model: model), key: key) { rounds.list.append($0) })
+                    } catch {
+                        sent = .failure(error)
                     }
+                    for round in rounds.list { await book.used(round) }
+                    let reply = try sent.get()
                     do { memo = try Self.memo(from: reply) } catch AIError.badShape where attempt == 0 {}
                 }
                 guard let memo else { throw AIError.badShape }
@@ -378,6 +412,7 @@ final class AIMemoMaker {
         }
 
         do {
+            if let problem = plan.problem { throw PageProblem(why: problem) }
             if !plan.blanks.isEmpty {
                 let blanks = plan.blanks.map { index -> (NotePage, String, AIMemo) in
                     let page = plan.toc.pages[index]

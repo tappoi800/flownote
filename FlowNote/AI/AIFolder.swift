@@ -186,6 +186,10 @@ final class AIChatStore {
     private(set) var isLoaded = false
     /// The files as read or written last.
     private var dates: [UUID: Date] = [:]
+    /// Deleted in this run: a file read just before does not bring one back.
+    private var deleted = Set<UUID>()
+    /// What another device wrote in a chat while a question was under way in it here.
+    private var elsewhere: [UUID: AIChat] = [:]
     private var waiters: [() -> Void] = []
     private var reading = false
     private var readAgain = false
@@ -241,10 +245,15 @@ final class AIChatStore {
 
     private func take(_ fresh: [(AIChat, Date)], there: Set<UUID>, known: Set<UUID>) {
         var different = !isLoaded
-        for (chat, date) in fresh {
+        for (chat, date) in fresh where !deleted.contains(chat.id) {
             dates[chat.id] = date
             if let index = chats.firstIndex(where: { $0.id == chat.id }) {
-                guard chat.modified > chats[index].modified, !AIRunner.shared.isRunning(chat.id) else { continue }
+                guard chat.modified > chats[index].modified else { continue }
+                // (Being asked in here: put together when it is saved.)
+                if AIRunner.shared.isRunning(chat.id) {
+                    elsewhere[chat.id] = chat
+                    continue
+                }
                 chats[index] = chat
             } else {
                 chats.append(chat)
@@ -279,9 +288,20 @@ final class AIChatStore {
     func save(_ chat: AIChat) {
         var chat = chat
         chat.modified = Date()
+        if let other = elsewhere.removeValue(forKey: chat.id) {
+            let mine = Set(chat.messages.map(\.id))
+            chat.messages += other.messages.filter { !mine.contains($0.id) && $0.error == nil }
+            chat.messages.sort { $0.date < $1.date }
+        }
         if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index] = chat } else { chats.append(chat) }
         tell()
-        guard let folder = AIFolder.chats else { return }
+        let saved = chat
+        // (Just after the start the place may not be known yet.)
+        AIFolder.prepare { self.write(saved) }
+    }
+
+    private func write(_ chat: AIChat) {
+        guard let folder = AIFolder.chats, !deleted.contains(chat.id) else { return }
         AIFolder.queue.async {
             guard let data = try? Self.encoder().encode(chat) else { return }
             let url = folder.appendingPathComponent("\(chat.id.uuidString).json")
@@ -298,6 +318,8 @@ final class AIChatStore {
     }
 
     func delete(_ id: UUID) {
+        deleted.insert(id)
+        elsewhere[id] = nil
         chats.removeAll { $0.id == id }
         dates[id] = nil
         tell()

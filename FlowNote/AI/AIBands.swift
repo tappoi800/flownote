@@ -34,7 +34,9 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
     func start(in root: RootViewController) {
         self.root = root
         root.view.addSubview(self)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        // (A press, not a tap: a button under a band would keep a tap for itself.)
+        let tap = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        tap.minimumPressDuration = 0
         tap.allowedTouchTypes = [UITouch.TouchType.direct, .indirectPointer].map { NSNumber(value: $0.rawValue) }
         tap.delegate = self
         root.view.addGestureRecognizer(tap)
@@ -119,8 +121,13 @@ final class AIBandStack: UIView, UIGestureRecognizerDelegate {
         other is UITapGestureRecognizer
     }
 
-    @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        guard let (item, part) = part(at: tap.location(in: self)), let root else { return }
+    /// Where the finger went down.
+    private var down: Part?
+
+    @objc private func pressed(_ press: UILongPressGestureRecognizer) {
+        let now = part(at: press.location(in: self))
+        if press.state == .began { down = now?.1 }
+        guard press.state == .ended, let (item, part) = now, part == down, let root else { return }
         switch item {
         case .run(let run): pressed(run, part, root)
         case .job(let job): pressed(job, part, root)

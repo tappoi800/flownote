@@ -357,7 +357,9 @@ final class RootViewController: UIViewController {
     /// How far from the bottom the bands are: over the home screen's bottom bar when it shows.
     var aiBandInset: CGFloat {
         let bar = showsHome && traitCollection.horizontalSizeClass == .compact
-        return bar ? HomeBottomBar.gap + HomeBottomBar.height + 10 : view.safeAreaInsets.bottom + 14
+        // (「AIに聞く」: over the field to ask in, too.)
+        let field: CGFloat = showsHome && library.page == .ai ? 62 : 0
+        return field + (bar ? HomeBottomBar.gap + HomeBottomBar.height + 10 : view.safeAreaInsets.bottom + 14)
     }
 
     /// A conversation: on the home screen its page, over a note as a sheet (the note stays).

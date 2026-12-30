@@ -52,7 +52,7 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let bounds = view.bounds, wide = bounds.width >= 560
+        let bounds = view.bounds, wide = bounds.width >= Self.wideFrom
         if wide != isWide {
             isWide = wide
             arrange(wide)
@@ -65,6 +65,22 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         detail?.view.frame = CGRect(x: list + 0.5, y: 0, width: bounds.width - list - 0.5, height: bounds.height)
         empty.frame = CGRect(x: 24, y: top + 40, width: list - 48, height: 160)
     }
+
+    /// The page's width changed (a conversation gone on to may cover this screen): wide enough,
+    /// it comes beside the list.
+    func widthChanged(to width: CGFloat) {
+        guard width >= Self.wideFrom, let stack = navigationController, stack.topViewController is AIChatViewController else { return }
+        DispatchQueue.main.async { [weak self, weak stack] in
+            guard let self, let stack, stack.view.bounds.width >= Self.wideFrom, stack.transitionCoordinator == nil,
+                  let shown = stack.topViewController as? AIChatViewController else { return }
+            stack.popToViewController(self, animated: false)
+            self.put(shown)
+            self.refresh()
+        }
+    }
+
+    /// From this width on the conversation is beside the list.
+    private static let wideFrom: CGFloat = 560
 
     private func arrange(_ wide: Bool) {
         if wide {

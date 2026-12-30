@@ -427,8 +427,14 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         let menu = DetailMenu.show(from: button, note: note, page: page, by: self,
                                    copy: { [weak self] in self?.copyPage(page) },
                                    trash: { [weak self] in self?.trashPage(page) },
-                                   makeMemos: { [weak self] in self?.makeAIMemos() },
-                                   showMemos: { [weak self] in self?.showAIMemos() })
+                                   makeMemos: { [weak self] in
+                                       self?.sideMenuClosed(.more)
+                                       self?.makeAIMemos()
+                                   },
+                                   showMemos: { [weak self] in
+                                       self?.sideMenuClosed(.more)
+                                       self?.showAIMemos()
+                                   })
         menu.onClosed = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.presentedViewController == nil else { return }
@@ -448,6 +454,9 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         flushEdits()
         AIMemoMaker.shared.plan(note) { [weak self] plan in
             guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+            if let problem = plan.problem {
+                return self.present(ConfirmDialog(title: "AIメモを作れません", message: problem, action: nil), animated: true)
+            }
             guard !plan.pages.isEmpty || !plan.blanks.isEmpty else {
                 let why = "前に作ったときから変わったページはありません。"
                 return self.present(ConfirmDialog(title: "AIメモはできています", message: why, action: nil), animated: true)
