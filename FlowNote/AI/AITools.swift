@@ -79,12 +79,19 @@ enum AITools {
             let queries = (input["queries"] as? [String]) ?? (input["queries"] as? String).map { [$0] } ?? []
             if let first = queries.first { status("「\(first)」を検索中…") }
             // The first search after the app was opened: the notes' text is read again.
+            let memos = AIMemoWords.shared.update(soon: true)
             var waited = 0
             while !LibraryText.shared.isAllRead, waited < 60, !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 waited += 1
             }
-            let found = AISearch.run(queries, folder: input["folder"] as? String, in: library)
+            // (Memos that came since the last search; the first time, all of them.)
+            waited = 0
+            while !AIMemoWords.shared.isDone(memos), waited < 750, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                waited += 1
+            }
+            let found = AISearch.run(queries, folder: input["folder"] as? String, in: library, memosReady: AIMemoWords.shared.isDone(memos))
             return say(found.text, failed: found.failed, summary: found.failed ? found.text : "\(found.count)件")
         case "read_memos":
             guard let number = integer(input["note"]), let note = library.note(number) else {
