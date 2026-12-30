@@ -318,7 +318,7 @@ enum HomeDate {
 
 /// The grid's sizes for a width (Goodnotes' measured: beside the sidebar, 144 × 160 previews
 /// 182 apart, 15 at the sides; in a narrow window, 92 × 102 previews about 126 apart, dates
-/// without the time).
+/// without the time). At least three across: where they do not fit, the previews are smaller.
 struct HomeGridMetrics: Equatable {
     let columns: Int
     let pitch: CGFloat
@@ -326,18 +326,20 @@ struct HomeGridMetrics: Equatable {
     let box: CGSize
     let rowHeight: CGFloat
     let narrow: Bool
+    /// The previews are smaller than measured (three would not fit).
+    let isShrunk: Bool
 
     static func make(width: CGFloat, narrow: Bool) -> HomeGridMetrics {
-        if narrow {
-            let side: CGFloat = 9
-            let columns = max(2, Int((width - 2 * side) / 126))
-            return HomeGridMetrics(columns: columns, pitch: (width - 2 * side) / CGFloat(columns), side: side,
-                                   box: CGSize(width: 92, height: 102), rowHeight: 190, narrow: true)
-        }
-        let side: CGFloat = 15
-        let columns = max(2, Int((width - 2 * side) / 182))
-        return HomeGridMetrics(columns: columns, pitch: (width - 2 * side) / CGFloat(columns), side: side,
-                               box: CGSize(width: 144, height: 160), rowHeight: 289.5, narrow: false)
+        let side: CGFloat = narrow ? 9 : 15
+        let full = narrow ? CGSize(width: 92, height: 102) : CGSize(width: 144, height: 160)
+        let columns = max(3, Int((width - 2 * side) / (narrow ? 126 : 182)))
+        let pitch = (width - 2 * side) / CGFloat(columns)
+        // (Not laid out yet, the width may be 0.)
+        let boxWidth = max(1, min(full.width, (pitch * 0.8).rounded(.down)))
+        let isShrunk = boxWidth < full.width
+        let box = isShrunk ? CGSize(width: boxWidth, height: (boxWidth * full.height / full.width).rounded()) : full
+        return HomeGridMetrics(columns: columns, pitch: pitch, side: side, box: box,
+                               rowHeight: (narrow ? 190 : 289.5) - (full.height - box.height), narrow: narrow, isShrunk: isShrunk)
     }
 }
 

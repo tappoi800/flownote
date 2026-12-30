@@ -312,10 +312,12 @@ final class HomeGridCell: UICollectionViewCell, HomeSelectingCell {
         preview.show(model.item.entry)
         preview.isShortcut = model.item.isShortcut
         name.text = model.item.title
-        name.font = .systemFont(ofSize: metrics.narrow ? 14 : 16)
+        name.font = .systemFont(ofSize: metrics.isShrunk ? (metrics.narrow ? 13 : 14) : (metrics.narrow ? 14 : 16))
         name.textColor = HomeColors.label
         date.text = model.dateText
-        date.font = .systemFont(ofSize: metrics.narrow ? 12 : 13)
+        date.font = .systemFont(ofSize: metrics.isShrunk ? (metrics.narrow ? 11 : 12) : (metrics.narrow ? 12 : 13))
+        date.adjustsFontSizeToFitWidth = metrics.isShrunk
+        date.minimumScaleFactor = metrics.isShrunk ? 0.7 : 0
         date.textColor = HomeColors.secondaryLabel
         chevron.setImage(HomeIcon.image("home-chevron-small"), for: .normal)
         chevron.tintColor = HomeColors.chevronSmall
@@ -353,15 +355,20 @@ final class HomeGridCell: UICollectionViewCell, HomeSelectingCell {
         let starCentre = isFolder ? CGPoint(x: cover.maxX - 17 * folderScale, y: cover.minY + 35 * folderScale)
             : CGPoint(x: cover.maxX - 17, y: cover.minY + 17)
         star.frame = CGRect(x: starCentre.x - 18, y: starCentre.y - 18, width: 36, height: 36)
-        circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.narrow ? 24 : 34))
+        // (On a small low cover: in its middle, not over its top.)
+        let circleUp: CGFloat = metrics.narrow ? 24 : 34
+        circle.center = CGPoint(x: cover.midX, y: cover.maxY - (metrics.isShrunk ? min(circleUp, cover.height / 2) : circleUp))
         // The name alone is centred; the small chevron follows it (room kept for it on both sides).
-        let maxName = w - 2 * 24
+        // Small cells: less room at the sides, the chevron's button just as wide as that.
+        let room: CGFloat = metrics.isShrunk ? 16 : 24
+        let maxName = max(0, w - 2 * room)
         let fitted = name.sizeThatFits(CGSize(width: maxName, height: 60))
         let nameSize = CGSize(width: min(maxName, ceil(fitted.width)), height: ceil(fitted.height))
         let nameTop = 10 + box.height + (metrics.narrow ? 10 : 19)
         name.frame = CGRect(x: (w - nameSize.width) / 2, y: nameTop, width: nameSize.width, height: nameSize.height)
         let lastLine = name.font.lineHeight / 2
-        chevron.frame = CGRect(x: name.frame.maxX + 1, y: name.frame.maxY - lastLine - 11, width: 22, height: 22)
+        chevron.frame = metrics.isShrunk ? CGRect(x: name.frame.maxX, y: name.frame.maxY - lastLine - 11, width: room, height: 22)
+            : CGRect(x: name.frame.maxX + 1, y: name.frame.maxY - lastLine - 11, width: 22, height: 22)
         date.frame = CGRect(x: 4, y: name.frame.maxY + 2, width: w - 8, height: 17)
     }
 
