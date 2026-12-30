@@ -46,8 +46,8 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         }
         view.addSubview(sidebar)
         view.addSubview(bottomBar)
-        sidebar.onSelect = { [weak self] page in self?.select(page) }
-        bottomBar.onSelect = { [weak self] page in self?.select(page) }
+        sidebar.onSelect = { [weak self] page in self?.pressed(page) }
+        bottomBar.onSelect = { [weak self] page in self?.pressed(page) }
         select(.documents)
         let center = NotificationCenter.default
         // Something in the library is different (changed here, in another window, in the Files app).
@@ -178,6 +178,15 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
 
     /// The stack of a page's lists (a folder opened is pushed on it).
     func stack(of page: HomePage) -> UINavigationController? { stacks[page] }
+
+    /// The sidebar or the bottom bar was pressed: the page shown goes back to its first screen
+    /// (from any folder, the search or the settings, in one slide); another page is shown as it was.
+    private func pressed(_ page: HomePage) {
+        guard page == self.page, let stack = stacks[page], stack.viewControllers.count > 1 else { return select(page) }
+        // (Already sliding: that goes to its end.)
+        guard stack.transitionCoordinator == nil else { return }
+        stack.popToRootViewController(animated: true)
+    }
 
     /// Shows a page (its list keeps its place and settings).
     func select(_ page: HomePage) {
