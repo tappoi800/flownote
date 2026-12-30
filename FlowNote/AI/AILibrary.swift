@@ -117,6 +117,19 @@ final class AILibrary {
         return read
     }
 
+    /// Several notes' at once (nil for nil).
+    func tocs(_ notes: [Note?]) -> [NoteTOC?] {
+        let missing = notes.compactMap { $0 }.filter { note in note.id.map { tocs[$0] == nil } ?? false }
+        let read = AINeedles.together(missing.count) { index -> (UUID, NoteTOC)? in
+            let note = missing[index]
+            guard let id = note.id, Self.isHere(note.url.appendingPathComponent(NoteFormat.tocFile)),
+                  let toc = try? NoteFileStore.readTOC(at: note.url) else { return nil }
+            return (id, toc)
+        }
+        for case let (id, toc)? in read { tocs[id] = toc }
+        return notes.map { note in note?.id.flatMap { tocs[$0] } }
+    }
+
     enum Picture {
         case drawn(Data, title: String)
         case failed(String)

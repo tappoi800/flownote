@@ -213,6 +213,26 @@ final class LibraryText {
         return found
     }
 
+    /// Which of the words a note's text has (`AINeedles`): in all, and side by side (a page's PDF
+    /// and handwriting).
+    typealias Masks = (all: UInt64, pairs: Set<UInt64>)
+
+    /// The notes (of `ids`) whose text has some of the words, on all cores.
+    func masks(_ needles: AINeedles, among ids: [UUID]) -> [UUID: Masks] {
+        lock.lock()
+        let snapshot = texts
+        lock.unlock()
+        let pieces = AINeedles.pieces(ids.count)
+        let found = AINeedles.together(pieces.count) { piece -> [(UUID, Masks)] in
+            ids[pieces[piece]].compactMap { id -> (UUID, Masks)? in
+                guard let text = snapshot[id]?.text else { return nil }
+                let masks = needles.masks(inParts: text as String)
+                return masks.all == 0 ? nil : (id, masks)
+            }
+        }
+        return Dictionary(found.joined(), uniquingKeysWith: { first, _ in first })
+    }
+
     /// How many notes' text is ready.
     var readyCount: Int {
         lock.lock()

@@ -366,8 +366,6 @@ actor AIMemoWork {
         }
     }
 
-    private static func prepareSearch(_ note: UUID) async { AIMemoWords.shared.prepare(note) }
-
     private func make(_ index: Int, _ key: String, _ place: Place) async throws {
         let item = items[index]
         let (toc, url) = try await here(item, place)
@@ -438,7 +436,7 @@ actor AIMemoWork {
             try await saveAtEnd(book)
         }
         finished.insert(id)
-        await Self.prepareSearch(id)
+        AIMemoWords.shared.prepare(id)
     }
 
     /// The note's table of contents and place: as it is now when it is open (saved first), else

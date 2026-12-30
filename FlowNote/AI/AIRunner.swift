@@ -288,6 +288,7 @@ final class AIRunner {
                              told: @escaping (String?, String?) -> Void) async throws -> String {
         guard let key = AIKey.load() else { throw AIError.noKey }
         await AIFolder.prepared()
+        AIMemoWords.shared.update()
         let library = await AILibrary.now()
         // Only the words of this chat: no tool results, pictures or thinking of earlier questions.
         var messages: [[String: Any]] = []

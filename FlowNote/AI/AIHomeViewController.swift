@@ -85,7 +85,11 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         super.viewWillAppear(animated)
         // The conversation looked at last (over a note, perhaps), else a new one.
         if detail == nil || detail?.chat != AIChatViewController.last { put(AIChatViewController(chat: AIChatViewController.last)) }
-        AIChatStore.shared.load { [weak self] in self?.refresh() }
+        AIChatStore.shared.load { [weak self] in
+            self?.refresh()
+            // (The memos made or brought since: ready for the first question.)
+            AIMemoWords.shared.update()
+        }
         refresh()
     }
 
