@@ -1,5 +1,6 @@
 // The chat's page (AIChatWebView). The AI's words are never put in as HTML: they are escaped, and
-// only paragraphs, bold, lists, links to pages and formulas ($…$, $$…$$, drawn by KaTeX) are built.
+// only paragraphs, bold, lists, tables, quotes, code, line breaks (<br>), links to pages and
+// formulas ($…$, $$…$$, drawn by KaTeX) are built.
 "use strict";
 
 const AIChat = (() => {
@@ -20,22 +21,53 @@ const AIChat = (() => {
     }
   }
 
-  // Takes the formulas out, a mark left in each one's place. Still arriving: from a formula not
-  // closed yet on, nothing is shown.
+  function lineEnd(text, from) {
+    const end = text.indexOf("\n", from);
+    return end < 0 ? text.length : end;
+  }
+
+  // Takes the formulas and `code` out, a mark left in each one's place (nothing in them counts as
+  // anything else). Still arriving: from a formula not closed yet on, nothing is shown.
   function takeFormulas(text, arriving, kept) {
     let out = "", i = 0;
     while (i < text.length) {
       const c = text[i];
       if (c === "\\" && text[i + 1] === "$") { out += "$"; i += 2; continue; }
+      if (c === "`") {
+        let from = i;
+        while (text[from] === "`") from += 1;
+        const ticks = from - i, line = lineEnd(text, i);
+        // To as many ` again, on the same line.
+        let end = from, run = 0;
+        while (end < line && run !== ticks) {
+          end += run;
+          while (end < line && text[end] !== "`") end += 1;
+          for (run = 0; end + run < line && text[end + run] === "`";) run += 1;
+        }
+        if (end < line) {
+          const code = text.slice(from, end);
+          kept.push("<code>" + links(escape(code.trim())) + "</code>");
+          out += OPEN + (kept.length - 1) + CLOSE;
+          i = end + ticks;
+        } else {
+          if (!(arriving && line === text.length && ticks === 1)) out += "`".repeat(ticks);
+          i = from;
+        }
+        continue;
+      }
       if (c !== "$") { out += c; i += 1; continue; }
+      // (In a table's row a formula ends in that row.)
+      const before = text.slice(text.lastIndexOf("\n", i) + 1, i);
+      const rowEnd = /^[\s>]*\|/.test(before) ? lineEnd(text, i) : -1;
       const display = text[i + 1] === "$";
       const start = i + (display ? 2 : 1);
       let end = -1;
       if (display) {
         end = text.indexOf("$$", start);
-        if (end < 0 && arriving) return out + "…";
+        if (rowEnd >= 0 && end > rowEnd) end = -1;
+        if (end < 0 && arriving && (rowEnd < 0 || rowEnd === text.length)) return out + "…";
       } else {
-        let limit = text.indexOf("\n\n", start);
+        let limit = rowEnd < 0 ? text.indexOf("\n\n", start) : rowEnd < text.length ? rowEnd : -1;
         const last = limit < 0;
         if (last) limit = text.length;
         for (let k = start; k < limit; k++) {
@@ -48,27 +80,74 @@ const AIChat = (() => {
             && !/[\\^_={}]/.test(text.slice(start, end))) end = -1;
       }
       if (end < 0) { out += display ? "$$" : "$"; i = start; continue; }
-      kept.push(formula(text.slice(start, end).trim(), display));
+      let tex = text.slice(start, end);
+      if (/^\s{0,3}>/.test(before)) tex = tex.replace(/\n[ \t]*>/g, "\n");
+      kept.push(formula(tex.trim(), display));
       out += OPEN + (kept.length - 1) + CLOSE;
       i = end + (display ? 2 : 1);
     }
     return out;
   }
 
-  function inline(text) {
-    let s = escape(text);
-    s = s.replace(/\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(page:([0-9A-Fa-f-]{36}):([0-9A-Fa-f-]{36})\)/g,
+  const LINK = "\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])+\\]\\(page:[0-9A-Fa-f-]{36}:[0-9A-Fa-f-]{36}\\)";
+
+  // In escaped words.
+  function links(s) {
+    return s.replace(/\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(page:([0-9A-Fa-f-]{36}):([0-9A-Fa-f-]{36})\)/g,
       (_, label, note, page) => `<a role="link" data-note="${note}" data-page="${page}">${label}</a>`);
-    return s.replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>");
   }
 
-  function render(raw, arriving) {
-    const kept = [];
-    let text = raw.replace(/[\uE000\uE001]/g, "").replace(/\r\n?/g, "\n");
-    text = takeFormulas(text, arriving, kept);
-    // A link still arriving: its words only.
-    if (arriving) text = text.replace(/\[([^\[\]\n]*)(\]\([^)\n]*)?$/, "$1");
-    const html = [];
+  function inline(text) {
+    return links(escape(text)).replace(/&#60;br\s*\/?&#62;/gi, "<br>")
+      .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>");
+  }
+
+  // A table's line in its cells; null: there is no | in it. (\| is a letter; one in a link's words
+  // does not part them.)
+  function cells(line) {
+    if (!line.includes("|")) return null;
+    const parts = [""];
+    let bars = 0;
+    for (const [piece] of line.trim().matchAll(new RegExp("\\\\\\||" + LINK + "|[\\s\\S]", "g"))) {
+      if (piece === "|") { bars += 1; parts.push(""); } else parts[parts.length - 1] += piece === "\\|" ? "|" : piece;
+    }
+    if (!bars) return null;
+    if (!parts[0].trim()) parts.shift();
+    if (parts.length > 1 && !parts[parts.length - 1].trim()) parts.pop();
+    return parts.map((part) => part.trim());
+  }
+
+  // The line under a table's head: how each column is set; null: it is none.
+  function columns(line) {
+    if (line === undefined || !/^[\s|:-]+$/.test(line)) return null;
+    const parts = cells(line);
+    if (!parts || !parts.every((part) => /^:?-+:?$/.test(part))) return null;
+    return parts.map((part) => (part.endsWith(":") ? (part.startsWith(":") ? "middle" : "right") : ""));
+  }
+
+  function row(parts, sides, tag, kept) {
+    const all = sides.map((side, n) => {
+      // (\| in code, as outside it.)
+      const words = (parts[n] || "").replace(/\uE000(\d+)\uE001/g, (mark, k) => {
+        if ((kept[+k] || "").startsWith("<code>")) kept[+k] = kept[+k].replace(/\\\|/g, "|");
+        return mark;
+      });
+      return `<${tag}${side ? ` class="${side}"` : ""}>${inline(words)}</${tag}>`;
+    });
+    return "<tr>" + all.join("") + "</tr>";
+  }
+
+  const QUOTE = /^\s{0,3}>\s?/;
+  const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*$/;
+
+  function listItem(line) {
+    const item = /^(\s*)(?:([-*+•・])\s*(?!\*)|(\d{1,3})[.)．]\s+)(.*)$/.exec(line);
+    return item && (item[3] || item[2] === "・" || item[2] === "•" || /^\s*[-*+]\s/.test(line)) ? item : null;
+  }
+
+  // Lines, their formulas taken out, as HTML. `arriving`: the last line may not be whole yet.
+  function blocks(lines, arriving, kept, depth) {
+    const html = [], last = lines.length - 1;
     let paragraph = [], list = null;
     const endParagraph = () => {
       if (paragraph.length) html.push("<p>" + paragraph.map(inline).join("<br>") + "</p>");
@@ -78,11 +157,38 @@ const AIChat = (() => {
       if (list) html.push('<div class="list">' + list.join("") + "</div>");
       list = null;
     };
-    for (const line of text.split("\n")) {
-      const item = /^(\s*)(?:([-*+•・])\s*(?!\*)|(\d{1,3})[.)．]\s+)(.*)$/.exec(line);
-      const marked = item && (item[3] || item[2] === "・" || item[2] === "•" || /^\s*[-*+]\s/.test(line));
-      const heading = /^\s{0,3}#{1,6}\s+(.*?)\s*#*$/.exec(line);
-      if (marked) {
+    for (let i = 0; i <= last; i++) {
+      const line = lines[i];
+      const item = listItem(line), heading = HEADING.exec(line);
+      if (QUOTE.test(line) && depth < 5) {
+        endParagraph(); endList();
+        const inside = [];
+        while (i <= last && QUOTE.test(lines[i])) inside.push(lines[i++].replace(QUOTE, ""));
+        i -= 1;
+        html.push("<blockquote>" + blocks(inside, arriving && i === last, kept, depth + 1) + "</blockquote>");
+        continue;
+      }
+      const head = item || heading ? null : cells(line);
+      if (head) {
+        const sides = columns(lines[i + 1]);
+        if (sides && sides.length === head.length) {
+          endParagraph(); endList();
+          const rows = [], barFirst = /^\s*\|/.test(line);
+          for (i += 2; i <= last; i++) {
+            const next = lines[i], parts = cells(next);
+            // (A row is added when it is whole.)
+            if (arriving && i === last && (parts || !barFirst && next.trim())) continue;
+            if (!parts || !/^\s*\|/.test(next) && (listItem(next) || HEADING.test(next) || QUOTE.test(next))) break;
+            rows.push(row(parts, sides, "td", kept));
+          }
+          i -= 1;
+          html.push('<div class="table"><table><thead>' + row(head, sides, "th", kept) + "</thead><tbody>" + rows.join("") + "</tbody></table></div>");
+          continue;
+        }
+        // Perhaps a table's head: not shown before the next line tells.
+        if (arriving && (i === last || i + 1 === last && /^[\s|:-]*$/.test(lines[last]))) break;
+      }
+      if (item) {
         endParagraph();
         list = list || [];
         const depth = Math.min(Math.floor(item[1].replace(/\t/g, "  ").length / 2), 3);
@@ -97,14 +203,23 @@ const AIChat = (() => {
         endParagraph(); endList();
       } else if (list && /^\s{2,}/.test(line) && !paragraph.length) {
         // The words of an item go on.
-        list[list.length - 1] = list[list.length - 1].replace(/<\/span><\/div>$/, "<br>" + inline(line.trim()) + "</span></div>");
+        list[list.length - 1] = list[list.length - 1].replace(/<\/span><\/div>$/, () => "<br>" + inline(line.trim()) + "</span></div>");
       } else {
         endList();
         paragraph.push(line);
       }
     }
     endParagraph(); endList();
-    return html.join("").replace(/\uE000(\d+)\uE001/g, (_, n) => kept[+n] || "");
+    return html.join("");
+  }
+
+  function render(raw, arriving) {
+    const kept = [];
+    let text = raw.replace(/[\uE000\uE001]/g, "").replace(/\r\n?/g, "\n");
+    text = takeFormulas(text, arriving, kept);
+    // A link still arriving: its words only.
+    if (arriving) text = text.replace(/\[([^\[\]\n]*)(\]\([^)\n]*)?$/, "$1");
+    return blocks(text.split("\n"), arriving, kept, 0).replace(/\uE000(\d+)\uE001/g, (_, n) => kept[+n] || "");
   }
 
   const tell = (message) => window.webkit.messageHandlers.chat.postMessage(message);
@@ -225,12 +340,23 @@ const AIChat = (() => {
   // only one with a long part in it is too wide).
   function fit(box) {
     for (const formula of box.querySelectorAll(".words .katex")) {
-      if (formula.closest(".katex-display")) continue;
+      // (In a table: the table scrolls.)
+      if (formula.closest(".katex-display, .table")) continue;
       formula.classList.remove("wide");
       const line = formula.closest("p, .body, .words");
       if (!line) continue;
       const most = line.clientWidth;
       if ([...formula.querySelectorAll(".katex-base, .base")].some((part) => part.offsetWidth > most)) formula.classList.add("wide");
+    }
+    // A table's columns get no narrower than some six letters (or what is in them): with too many
+    // for the line, that table scrolls.
+    for (const table of box.querySelectorAll(".table table")) {
+      const heads = [...table.querySelectorAll("th")];
+      heads.forEach((head) => { head.style.minWidth = ""; });
+      table.classList.add("measured");
+      const widths = heads.map((head) => head.getBoundingClientRect().width);
+      table.classList.remove("measured");
+      heads.forEach((head, n) => { head.style.minWidth = Math.min(Math.ceil(widths[n]), 110) + "px"; });
     }
   }
 
@@ -251,8 +377,12 @@ const AIChat = (() => {
       const key = JSON.stringify(m);
       if (shown[i] === key) return;
       const box = build(m);
-      if (list.children[i]) list.replaceChild(box, list.children[i]); else list.appendChild(box);
+      // (Tables stay scrolled as they are while more arrives.)
+      const old = list.children[i];
+      const scrolled = old ? [...old.querySelectorAll(".table")].map((table) => table.scrollLeft) : [];
+      if (old) list.replaceChild(box, old); else list.appendChild(box);
       fit(box);
+      box.querySelectorAll(".table").forEach((table, n) => { if (scrolled[n]) table.scrollLeft = scrolled[n]; });
       shown[i] = key;
     });
     while (list.children.length > messages.length) list.removeChild(list.lastChild);
