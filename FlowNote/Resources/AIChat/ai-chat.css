@@ -36,6 +36,20 @@ button { font: inherit; font-size: 15px; color: var(--link); background: var(--b
 .picture img { display: block; width: 110px; max-height: 200px; object-fit: contain; object-position: top; background: #fff; border-radius: 6px; box-shadow: 0 0 0 .5px rgba(128, 128, 128, .6), 0 1px 4px rgba(0, 0, 0, .15); -webkit-touch-callout: none; }
 .picture .title { margin-top: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .picture .number { color: var(--grey); }
+.places { color: var(--grey); font-size: 14px; line-height: 1.6; margin: 4px 0 10px; }
+.places .title { font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.places ul { list-style: none; margin: 0; padding: 0; }
+.places li { position: relative; }
+.places li li { padding-left: var(--step); }
+.places li li::before { content: ""; position: absolute; left: calc(var(--step) * .35); top: 0; bottom: 0; border-left: 1px solid var(--line); }
+.places li li:last-child::before { bottom: auto; height: 14px; }
+.places li li::after { content: ""; position: absolute; left: calc(var(--step) * .35); top: 14px; width: calc(var(--step) * .45); border-top: 1px solid var(--line); }
+.places li > .named { display: block; position: relative; padding: 2px 0 2px 19px; }
+.places li > .named i { position: absolute; left: 0; top: 6px; margin: 0; }
+.places i { display: inline-block; width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; background: var(--grey); -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+.places i.folder { --icon: var(--icon-folder); }
+.places i.note { --icon: var(--icon-note); }
+.places a { padding: 4px 1px; white-space: nowrap; }
 .tools { display: flex; margin: -4px 0 0 -12px; }
 .tool { width: 44px; height: 44px; margin: 0; padding: 0; background: none; border-radius: 22px; display: flex; align-items: center; justify-content: center; }
 .tool:active { background: var(--bubble); }

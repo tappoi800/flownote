@@ -107,6 +107,33 @@ enum AIAnswerPages {
         return AILibrary.plain(text) { names[$0] }
     }
 
+    /// Where the pages are now (what is gone, or not on this device yet, is left out).
+    static func places(_ links: [AIPageLink]) async -> AIPlaces {
+        var order: [UUID] = []
+        for link in links where !order.contains(link.note) { order.append(link.note) }
+        var places = AIPlaces()
+        for id in order {
+            if Task.isCancelled { break }
+            guard let note = await find(id) else { continue }
+            let folder = await MainActor.run { NoteLibrary.shared.folderPath(of: note.url.deletingLastPathComponent()) }
+            var numbers: [UUID: Int] = [:]
+            for (index, page) in note.toc.pages.enumerated() { numbers[page.id] = index + 1 }
+            var seen = Set<UUID>()
+            var pages: [AIPlaces.Page] = []
+            for link in links where link.note == id && seen.insert(link.page).inserted {
+                if let number = numbers[link.page] { pages.append(AIPlaces.Page(link: link, number: number)) }
+            }
+            places.add(id, title: note.title, folders: (folder ?? "").split(separator: "/").map(String.init), pages: pages)
+        }
+        return places
+    }
+
+    /// An answer to copy, with where its pages are after it.
+    static func wordsWithPlaces(_ text: String) async -> String {
+        let answer = await words(text), places = await places(AILibrary.pages(in: text))
+        return places.isEmpty ? answer : answer + "\n\n" + places.words
+    }
+
     // MARK: PDF
 
     struct Export {
