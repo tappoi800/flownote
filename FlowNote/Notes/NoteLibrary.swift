@@ -848,6 +848,9 @@ final class NoteLibrary {
 
     private var opening: [String: [(Result<NoteDocument, Error>) -> Void]] = [:]
 
+    /// The note at `url` is being read to be opened.
+    func isOpening(_ url: URL) -> Bool { opening[Self.key(url)] != nil }
+
     /// One more user of the note read in the background (the shared instance if it is open).
     private func register(_ prepared: NoteDocument.Opening) -> NoteDocument {
         let key = Self.key(prepared.url)
