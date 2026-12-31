@@ -26,6 +26,8 @@ extension Notification.Name {
     /// Posted before notes are saved right away (background, switching notes): editors hand
     /// their unfinished changes to their notes.
     static let flowNoteFlushEdits = Notification.Name("FlowNoteFlushEdits")
+    /// An open note (`object`) was deleted from outside, after `onDeletedOutside`.
+    static let flowNoteDeletedOutside = Notification.Name("FlowNoteDeletedOutside")
     /// How pages are laid out changed (equal widths, the gap between pages): editors lay out again.
     static let flowNotePageLayoutChanged = Notification.Name("FlowNotePageLayoutChanged")
 }
@@ -1735,6 +1737,7 @@ extension NoteDocument: NSFilePresenter {
             guard self.hasUnsavedChanges, !self.policy.readOnly, !self.isDeleted else {
                 self.isDeleted = true
                 self.onDeletedOutside?()
+                NotificationCenter.default.post(name: .flowNoteDeletedOutside, object: self)
                 return completionHandler(nil)
             }
             let source = self.url
@@ -1755,6 +1758,7 @@ extension NoteDocument: NSFilePresenter {
                     } else {
                         self.isDeleted = true
                         self.onDeletedOutside?()
+                        NotificationCenter.default.post(name: .flowNoteDeletedOutside, object: self)
                     }
                     completionHandler(nil)
                 }

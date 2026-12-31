@@ -837,14 +837,14 @@ final class MenuToolButton: UIButton {
 enum ChromeTool: String, CaseIterable {
     case pageList, search, readOnly
     case lasso, pen, eraser, textBox, image, laser, sticker, ruler
-    case addPage, export, more
+    case quickMemo, addPage, export, more
 
     enum Group { case left, middle, right }
 
     var group: Group {
         switch self {
         case .pageList, .search, .readOnly: return .left
-        case .addPage, .export, .more: return .right
+        case .quickMemo, .addPage, .export, .more: return .right
         default: return .middle
         }
     }
@@ -855,6 +855,7 @@ enum ChromeTool: String, CaseIterable {
         case .readOnly: return "readonly"
         case .textBox: return "textbox"
         case .addPage: return "addpage"
+        case .quickMemo: return "quickmemo"
         default: return rawValue
         }
     }
@@ -871,6 +872,7 @@ enum ChromeTool: String, CaseIterable {
         case .laser: return "レーザーポインター"
         case .sticker: return "シール"
         case .ruler: return "定規"
+        case .quickMemo: return "クイックメモ"
         case .addPage: return "ページを追加"
         case .export: return "書き出し"
         case .more: return "その他"
@@ -880,8 +882,8 @@ enum ChromeTool: String, CaseIterable {
     var isWritingTool: Bool { group == .middle && self != .ruler }
 }
 
-/// The tool bar, as Goodnotes: three groups. Left (page list, search, read only) and right (add
-/// page, export, more) at the edges; the writing tools in the middle, centred, with a line after
+/// The tool bar, as Goodnotes: three groups. Left (page list, search, read only) and right (quick
+/// memo, add page, export, more) at the edges; the writing tools in the middle, centred, with a line after
 /// the lasso.
 ///
 /// Selection: one writing tool (lasso ... sticker) is always selected; separately, one of the
@@ -889,7 +891,7 @@ enum ChromeTool: String, CaseIterable {
 /// ruler is shown or not, on its own. Read only hides the middle group (no writing) and turns off
 /// add page; it is undone by tapping it again.
 ///
-/// Narrow: add page goes first; then the middle group is cut from its right and scrolls sideways.
+/// Narrow: the quick memo goes first, then add page; then the middle group is cut from its right and scrolls sideways.
 final class ToolBarView: UIView {
     var onTap: ((ChromeTool, UIButton) -> Void)?
     private(set) var buttons: [ChromeTool: UIButton] = [:]
@@ -949,7 +951,9 @@ final class ToolBarView: UIView {
     }
 
     static let left: [ChromeTool] = [.pageList, .search, .readOnly]
-    static let right: [ChromeTool] = [.addPage, .export, .more]
+    static let right: [ChromeTool] = [.quickMemo, .addPage, .export, .more]
+    /// Off on the quick memo's own screen (and on a phone, which only shows notes).
+    var showsQuickMemo = !CloudStorage.viewingOnly { didSet { setNeedsLayout() } }
     static let middleTools: [ChromeTool] = [.lasso, .pen, .eraser, .textBox, .image, .laser, .sticker, .ruler]
 
     init() {
@@ -1067,32 +1071,33 @@ final class ToolBarView: UIView {
         return (centres, line, last + ChromeStyle.sidePitch)  // half a slot (22) each side
     }
 
-    /// Where everything goes for a bar `width` wide (safe area `insets`): add page shown or not,
-    /// the middle group's frame and its content width.
-    static func layout(width: CGFloat, left inset: CGFloat, right insetR: CGFloat)
-        -> (showsAddPage: Bool, middleFrame: (x: CGFloat, width: CGFloat), contentWidth: CGFloat) {
+    /// Where everything goes for a bar `width` wide (safe area `insets`): how many of the right
+    /// tools show (from the right end), the middle group's frame and its content width.
+    static func layout(width: CGFloat, left inset: CGFloat, right insetR: CGFloat, showsQuickMemo: Bool = true)
+        -> (shown: Int, middleFrame: (x: CGFloat, width: CGFloat), contentWidth: CGFloat) {
         let m = middleLayout()
         let leftEnd = inset + ChromeStyle.sideEdge + CGFloat(left.count - 1) * ChromeStyle.sidePitch + ChromeStyle.sideEdge
         func rightStart(_ count: Int) -> CGFloat {
             width - insetR - (ChromeStyle.sideEdge + CGFloat(count - 1) * ChromeStyle.sidePitch + ChromeStyle.sideEdge)
         }
         let centred = (width - m.width) / 2
-        for (count, shows) in [(right.count, true), (right.count - 1, false)] {
+        // (Export and more always show.)
+        for count in stride(from: right.count - (showsQuickMemo ? 0 : 1), through: 2, by: -1) {
             let end = rightStart(count)
             if end - leftEnd >= m.width {
                 let x = min(max(centred, leftEnd), end - m.width)
-                return (shows, (x, m.width), m.width)
+                return (count, (x, m.width), m.width)
             }
         }
-        let end = rightStart(right.count - 1)
-        return (false, (leftEnd, max(end - leftEnd, 0)), m.width)
+        let end = rightStart(2)
+        return (2, (leftEnd, max(end - leftEnd, 0)), m.width)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, cy = bounds.height / 2
         let insetL = safeAreaInsets.left, insetR = safeAreaInsets.right
-        let plan = Self.layout(width: w, left: insetL, right: insetR)
+        let plan = Self.layout(width: w, left: insetL, right: insetR, showsQuickMemo: showsQuickMemo)
         func place(_ tool: ChromeTool, x: CGFloat) {
             let s = ChromeStyle.selectedTool
             buttons[tool]?.frame = CGRect(x: x - 22, y: cy - 22, width: 44, height: 44)
@@ -1105,9 +1110,9 @@ final class ToolBarView: UIView {
         }
         for (i, tool) in Self.right.reversed().enumerated() {
             place(tool, x: w - insetR - ChromeStyle.sideEdge - CGFloat(i) * ChromeStyle.sidePitch)
+            buttons[tool]?.isHidden = i >= plan.shown
+            backgrounds[tool]?.isHidden = i >= plan.shown
         }
-        buttons[.addPage]?.isHidden = !plan.showsAddPage
-        backgrounds[.addPage]?.isHidden = !plan.showsAddPage
         middle.frame = CGRect(x: plan.middleFrame.x, y: 0, width: plan.middleFrame.width, height: bounds.height)
         middle.contentSize = CGSize(width: plan.contentWidth, height: bounds.height)
         let m = Self.middleLayout()

@@ -28,7 +28,9 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
             self?.navigationController?.pushViewController(AISettingsViewController(style: .insetGrouped), animated: true)
         })
         settings.accessibilityLabel = "AIに聞くの設定"
-        navigationItem.rightBarButtonItems = [new, settings]
+        var items: [UIBarButtonItem] = [new, settings]
+        if !CloudStorage.viewingOnly { items.append(.quickMemo(from: self)) }
+        navigationItem.rightBarButtonItems = items
         navigationItem.leftBarButtonItem = listButton()
 
         shade.backgroundColor = UIColor(white: 0, alpha: 0.25)

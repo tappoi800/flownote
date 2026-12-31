@@ -15,6 +15,12 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // (What was chosen on クイックメモ's own screen.)
+        tableView.reloadData()
+    }
+
     static let themeSection = 1
     static let aiSection = 2
     static let developerSection = 3
@@ -22,7 +28,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func numberOfSections(in tableView: UITableView) -> Int { showDeveloper ? 4 : 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return CloudStorage.viewingOnly ? 4 : 9
+        case 0: return CloudStorage.viewingOnly ? 4 : 10
         case Self.themeSection: return 2
         case Self.aiSection: return 1
         default: return 3
@@ -106,6 +112,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 RootViewController.fadesOnOpen = (action.sender as? UISwitch)?.isOn ?? true
             }, for: .valueChanged)
             cell.accessoryView = toggle
+        } else if indexPath.section == 0, indexPath.row == 9 {
+            content.text = "クイックメモ"
+            content.secondaryText = QuickMemo.mode == .new ? "\(QuickMemo.mode.title)・続きは\(QuickMemo.span.title)" : QuickMemo.mode.title
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings.quickMemo"
         } else if indexPath.section == Self.aiSection {
             content.text = "AIに聞く"
             content.secondaryText = "API キー、モデル、使った金額、記録"
@@ -159,6 +170,10 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         }
         if indexPath.section == 0, indexPath.row == 6 {
             navigationController?.pushViewController(TemplatesViewController(library: .covers, title: "表紙"), animated: true)
+            return
+        }
+        if indexPath.section == 0, indexPath.row == 9 {
+            navigationController?.pushViewController(QuickMemoSettingsViewController(style: .insetGrouped), animated: true)
             return
         }
         if indexPath.section == 0 {

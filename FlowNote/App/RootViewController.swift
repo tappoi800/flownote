@@ -33,10 +33,10 @@ final class RootViewController: UIViewController {
         var selected: Int?
     }
 
-    private let sessionID: String
+    let sessionID: String
     /// The first window of this app run: if iPadOS forgot its window (the app was closed from
     /// the app switcher), it gets the tabs any window remembered last.
-    private let firstWindow: Bool
+    let firstWindow: Bool
     private static var windowsMade = 0
     private let sessions = TabSessionStore(defaults: .standard)
     private var tabs: [Tab] = []
@@ -90,14 +90,15 @@ final class RootViewController: UIViewController {
     /// starts at the window's top; a note is shown under them.
     private var contentUnderStrip: NSLayoutConstraint?
     private var contentAtTop: NSLayoutConstraint?
-    private var showsHome: Bool { selected == nil && waiting == nil }
+    var showsHome: Bool { selected == nil && waiting == nil }
     /// The home screen (CI runs in other files).
     var homeScreen: LibraryViewController { library }
     /// The note shown (CI).
     var shownEditor: InkNoteViewController? { editor }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        usesTabStrip && !statusBarStaysDark && (!showsHome || statusBarStaysLight) ? .lightContent : .default
+        if quickMemo != nil { return .lightContent }
+        return usesTabStrip && !statusBarStaysDark && (!showsHome || statusBarStaysLight) ? .lightContent : .default
     }
     /// Opening a note from the home screen with a fade: the status bar stays dark (over the
     /// home screen, fading) until the note screen is half there.
@@ -117,12 +118,18 @@ final class RootViewController: UIViewController {
     private var statusBarStaysLight = false {
         didSet { if statusBarStaysLight != oldValue { setNeedsStatusBarAppearanceUpdate() } }
     }
-    private let isDemo: Bool
+    let isDemo: Bool
     /// The remembered tabs are being read back (or not yet): nothing is remembered meanwhile,
     /// so the library shown first never replaces them.
-    private var restoringSession = false
+    private(set) var restoringSession = false
     private var libraryObserver: NSObjectProtocol?
     private var checkObserver: NSObjectProtocol?
+
+    /// クイックメモ, over everything on the window while it is open (`RootQuickMemo.swift`).
+    var quickMemo: QuickMemoViewController?
+    /// Opened again at launch: what was under it, until the tabs are back.
+    var restoredOrigin: QuickMemo.Origin?
+    let quickMemoBand = QuickMemoBand()
 
     init(sessionID: String) {
         self.sessionID = sessionID
@@ -244,6 +251,7 @@ final class RootViewController: UIViewController {
             restoringSession = true
             NoteLibrary.shared.awaitsPlace = CloudStorage.shared.location == nil
             showRemembered()
+            showRememberedQuickMemo()
             CloudStorage.shared.prepare { [weak self] _ in
                 guard let self else { return }
                 self.restoreSession()
@@ -292,6 +300,10 @@ final class RootViewController: UIViewController {
         }
         libraryObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
             self?.followLibrary()
+            self?.leaveDeletedQuickMemo()
+        }
+        _ = NotificationCenter.default.addObserver(forName: .flowNoteDeletedOutside, object: nil, queue: .main) { [weak self] _ in
+            self?.leaveDeletedQuickMemo()
         }
         checkObserver = NotificationCenter.default.addObserver(forName: .flowNoteLibraryChecked, object: nil, queue: .main) { [weak self] _ in
             self?.followLibrary()
@@ -306,6 +318,12 @@ final class RootViewController: UIViewController {
     /// at once (no fade), from the home screen too. A new tab starts where the note was last
     /// looked at (`NotePlaces`); `resumes` false: at the top (the page to show is known).
     func openNote(at url: URL, newTab: Bool = false, fades: Bool = true, resumes: Bool = true, opened: (() -> Void)? = nil) {
+        // (Something else is shown: the quick memo is closed first.)
+        if quickMemo != nil {
+            return closeQuickMemo(then: { [weak self] in
+                self?.openNote(at: url, newTab: newTab, fades: fades, resumes: resumes, opened: opened)
+            })
+        }
         if selected == nil, fades { openPressedAt = CACurrentMediaTime() }
         showLoading(true)
         NoteLibrary.shared.open(url) { [weak self] result in
@@ -342,7 +360,7 @@ final class RootViewController: UIViewController {
     }
 
     /// Opens a note at a page: there from its first frame.
-    private func openNote(at url: URL, page: Int) {
+    func openNote(at url: URL, page: Int) {
         openNote(at: url, resumes: false) { [weak self] in
             let editor = self?.editor
             editor?.whenReady { [weak editor] in editor?.showPage(page) }
@@ -356,15 +374,24 @@ final class RootViewController: UIViewController {
 
     /// How far from the bottom the bands are: over the home screen's bottom bar when it shows.
     var aiBandInset: CGFloat {
+        if quickMemo != nil { return view.safeAreaInsets.bottom + 14 }
         let bar = showsHome && traitCollection.horizontalSizeClass == .compact
         // (「AIに聞く」: over the field to ask in, too.)
         let field: CGFloat = showsHome && library.page == .ai ? 62 : 0
         return field + (bar ? HomeBottomBar.gap + HomeBottomBar.height + 10 : view.safeAreaInsets.bottom + 14)
     }
 
+    /// The room the bands take at the bottom now.
+    var aiBandsHeight: CGFloat { aiBands.isHidden ? 0 : aiBands.bounds.height + 8 }
+
+    func placeBands() {
+        aiBands.refresh()
+        quickMemoBand.place()
+    }
+
     /// A conversation: on the home screen its page, over a note as a sheet (the note stays).
     func showAIChat(_ chat: UUID) {
-        if showsHome { return library.showAIChat(chat) }
+        if showsHome, quickMemo == nil { return library.showAIChat(chat) }
         let screen = AIChatViewController(chat: chat)
         screen.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak screen] _ in
             screen?.dismiss(animated: true)
@@ -420,7 +447,7 @@ final class RootViewController: UIViewController {
 
     /// Where a new tab of the note starts (nil: at the top): the last place, of the windows
     /// showing it now too.
-    private func lastPlace(of note: UUID) -> NoteViewState? {
+    func lastPlace(of note: UUID) -> NoteViewState? {
         guard !isDemo else { return nil }
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for case let root as RootViewController in scene.windows.map(\.rootViewController) where root.shownNoteID == note {
@@ -428,6 +455,20 @@ final class RootViewController: UIViewController {
             }
         }
         return NotePlaces.shared.place(of: note)
+    }
+
+    /// The note of the tab shown (or on its way).
+    var currentNoteID: UUID? {
+        (selected ?? waitingIndex).flatMap { tabs.indices.contains($0) ? tabs[$0].noteID : nil }
+    }
+
+    func finishFade() { fade?.finish() }
+
+    func closeTabs(of id: UUID) {
+        for _ in tabs {
+            guard let index = tabs.firstIndex(where: { $0.noteID == id }) else { return }
+            closeTab(index)
+        }
     }
 
     private var shownNoteID: UUID? {
@@ -442,6 +483,7 @@ final class RootViewController: UIViewController {
 
     /// The window goes to the background.
     func keepPlace() {
+        keepQuickMemoPlace()
         rememberPlace(seen: seenAt)
         NotePlaces.shared.save()
     }
@@ -529,7 +571,7 @@ final class RootViewController: UIViewController {
 
     /// Where files shared to this window go first: the folder this window's home screen has
     /// open; Documents when a note is open or the home screen shows 書類 / よく使う項目 itself.
-    var shareStart: ShareDestination { .folder(showsHome ? library.openFolder : "") }
+    var shareStart: ShareDestination { .folder(showsHome && quickMemo == nil ? library.openFolder : "") }
 
     /// CI: the folder `-FlowNoteCIOpenFolders` gave this window, opened once the remembered
     /// tabs are back.
@@ -576,7 +618,8 @@ final class RootViewController: UIViewController {
     func showShareSheet(_ files: SharedFiles, skipped: [String] = []) {
         let start = shareStart
         CIWindows.shareStart = start
-        let sheet = ShareImportViewController(files: files, editor: showsHome ? nil : editor, destination: start) { [weak self] open, report in
+        let writing = quickMemo != nil ? quickMemo?.editor : showsHome ? nil : editor
+        let sheet = ShareImportViewController(files: files, editor: writing, destination: start) { [weak self] open, report in
             guard let self else { return }
             if let open {
                 let (url, page) = open
@@ -593,7 +636,7 @@ final class RootViewController: UIViewController {
         }
     }
 
-    private func showMessage(_ title: String, _ text: String) {
+    func showMessage(_ title: String, _ text: String) {
         var top: UIViewController = self
         while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
         let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
@@ -613,7 +656,7 @@ final class RootViewController: UIViewController {
 
     /// A spinner while something is read or written in the background (shown only if it takes
     /// a moment; the screen keeps working meanwhile).
-    private func showLoading(_ on: Bool, after wait: Double = 0.2) {
+    func showLoading(_ on: Bool, after wait: Double = 0.2) {
         loadingCount = max(loadingCount + (on ? 1 : -1), 0)
         if loadingCount == 0 {
             spinner.stopAnimating()
@@ -789,13 +832,14 @@ final class RootViewController: UIViewController {
     }
 
     /// Any change of tab but the fade to the home screen: at once.
-    private func select(_ index: Int?) {
+    func select(_ index: Int?) {
         selectTab(index, leaving: nil)
     }
 
     /// `leaving`: going home, the note screen fading out over it (`ContentFade`, already running).
     private func selectTab(_ index: Int?, leaving: ContentFade?) {
         UserActivity.shared.moved()
+        quickMemoBand.hide()
         tabChanges += 1
         editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).
@@ -841,36 +885,8 @@ final class RootViewController: UIViewController {
                 self.seenAt = Date()
                 self.saveSession()
             }
-            editor.onShowPageList = { [weak self, weak editor] in
-                guard let self, let editor else { return }
-                editor.flushEdits()
-                let list = PageListViewController(note: editor.note, current: editor.currentPageIndex) { [weak editor] page in
-                    editor?.showPage(page)
-                }
-                // Pages moved to another note or a folder: there (this tab stays).
-                list.onMoved = { [weak self] target, url, first in
-                    self?.dismiss(animated: true) { self?.showMoved(target, url: url, page: first) }
-                }
-                let nav = ClosingNavigationController(rootViewController: list)
-                nav.setNavigationBarHidden(true, animated: false)
-                nav.modalPresentationStyle = .custom
-                nav.transitioningDelegate = PagePanelTransition.shared
-                nav.onClose = { [weak editor] in editor?.sideMenuClosed(.pageList) }
-                self.present(nav, animated: true)
-            }
-            editor.onNoteLink = { [weak self] link in self?.showLinkedNote(link) }
-            editor.onInsertPDF = { [weak self, weak editor] index in
-                guard let self, let editor else { return }
-                self.pickPDF(into: editor, at: index)
-            }
-            editor.onSearch = { [weak self, weak editor] in
-                guard let self, let editor else { return }
-                let search = SearchViewController(scope: .note(editor.note))
-                search.onSelectHit = { [weak editor] hits, index in editor?.showSearchHits(hits, current: index) }
-                let nav = ClosingNavigationController(rootViewController: search)
-                nav.onClose = { [weak editor] in editor?.sideMenuClosed(.search) }
-                self.present(nav, animated: true)
-            }
+            wire(editor)
+            editor.isCovered = quickMemo != nil
             note.onDeletedOutside = { [weak self, weak note] in
                 guard let self, let note else { return }
                 while let index = self.tabNotes.firstIndex(where: { $0 === note }) { self.closeTab(index) }
@@ -938,6 +954,42 @@ final class RootViewController: UIViewController {
         if let homePicture, let editor {
             fadeIn(editor, under: homePicture, pressed: pressed ?? CACurrentMediaTime())
         }
+    }
+
+    /// What an editor asks of its window: the page list, links, a PDF to insert, the search, the
+    /// quick memo (a tab's, and the quick memo's own).
+    func wire(_ editor: InkNoteViewController) {
+        editor.onShowPageList = { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            editor.flushEdits()
+            let list = PageListViewController(note: editor.note, current: editor.currentPageIndex) { [weak editor] page in
+                editor?.showPage(page)
+            }
+            // Pages moved to another note or a folder: there (this tab stays).
+            list.onMoved = { [weak self] target, url, first in
+                self?.dismiss(animated: true) { self?.showMoved(target, url: url, page: first) }
+            }
+            let nav = ClosingNavigationController(rootViewController: list)
+            nav.setNavigationBarHidden(true, animated: false)
+            nav.modalPresentationStyle = .custom
+            nav.transitioningDelegate = PagePanelTransition.shared
+            nav.onClose = { [weak editor] in editor?.sideMenuClosed(.pageList) }
+            self.present(nav, animated: true)
+        }
+        editor.onNoteLink = { [weak self] link in self?.showLinkedNote(link) }
+        editor.onInsertPDF = { [weak self, weak editor] index in
+            guard let self, let editor else { return }
+            self.pickPDF(into: editor, at: index)
+        }
+        editor.onSearch = { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            let search = SearchViewController(scope: .note(editor.note))
+            search.onSelectHit = { [weak editor] hits, index in editor?.showSearchHits(hits, current: index) }
+            let nav = ClosingNavigationController(rootViewController: search)
+            nav.onClose = { [weak editor] in editor?.sideMenuClosed(.search) }
+            self.present(nav, animated: true)
+        }
+        editor.onQuickMemo = { [weak self] in self?.openQuickMemo() }
     }
 
     /// The note screen coming in under the home screen fading out (its opacity the going-home
@@ -1116,7 +1168,7 @@ final class RootViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        aiBands.refresh()
+        placeBands()
     }
 
     /// The band and the tabs only over a note; the home screen fills the window.
@@ -1198,6 +1250,7 @@ final class RootViewController: UIViewController {
     // MARK: - Remembering tabs
 
     func saveSession() {
+        rememberQuickMemo()
         guard !isDemo, !restoringSession else { return }
         if let editor, let i = selected, i < tabs.count { tabs[i].state = editor.currentViewState() }
         for (i, note) in tabNotes.enumerated() {
@@ -1250,6 +1303,7 @@ final class RootViewController: UIViewController {
         let done = { [weak self] in
             guard let self else { return }
             self.restoringSession = false
+            self.restoreUnderQuickMemo()
             CIWindows.restoreState = "done"
             self.followLibrary()
             self.saveSession()
@@ -1257,6 +1311,7 @@ final class RootViewController: UIViewController {
             // The first screen is there: the work that can wait may begin (once nothing is touched).
             BackgroundWork.shared.screenShown()
         }
+        loadQuickMemo()
         guard let index = waitingIndex else { return done() }
         CIWindows.restoreState = "0/\(tabs.count)"
         openThenSelect(index, then: done)
@@ -1585,6 +1640,9 @@ extension RootViewController: LibraryViewControllerDelegate {
         case .note:
             openNote(at: url, page: page)
         case .folder(let path):
+            if quickMemo != nil {
+                return closeQuickMemo(then: { [weak self] in self?.showMoved(target, url: url, page: page) })
+            }
             select(nil)
             library.showFolder(path, animated: true)
         }

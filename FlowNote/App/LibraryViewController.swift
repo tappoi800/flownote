@@ -215,6 +215,26 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
         lists[page]?.showLibrary()
     }
 
+    /// How far the list on screen is scrolled.
+    var scrolled: Double { (stacks[page]?.topViewController as? DocumentListViewController)?.scrolled ?? 0 }
+
+    /// The home screen as it was when the app ended: a page, the folder open on it (the page's own
+    /// list when it is gone) and how far that was scrolled.
+    func restore(_ page: HomePage, folder: String, scrolled: Double) {
+        loadViewIfNeeded()
+        if page == .documents { showFolder("") } else { select(page) }
+        if !folder.isEmpty {
+            guard NoteLibrary.shared.folder(folder) != nil else { return }
+            if page == .documents {
+                showFolder(folder)
+            } else {
+                stacks[page]?.pushViewController(DocumentListViewController(page: page, library: self, folder: folder), animated: false)
+            }
+        }
+        view.layoutIfNeeded()
+        (stacks[page]?.topViewController as? DocumentListViewController)?.scroll(to: scrolled)
+    }
+
     /// 「AIに聞く」 with a conversation open (nil: a new one).
     func showAIChat(_ chat: UUID?) {
         loadViewIfNeeded()

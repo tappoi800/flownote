@@ -133,6 +133,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
     var onShowPageList: (() -> Void)?
     var onInsertPDF: ((Int) -> Void)?
     var onSearch: (() -> Void)?
+    /// The tool bar's クイックメモ.
+    var onQuickMemo: (() -> Void)?
     /// A finger on a link to a note (it is there: not in the trash, not gone).
     var onNoteLink: ((NoteLink) -> Void)?
     /// Only reading (the link viewer).
@@ -962,6 +964,8 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
             showDetailMenu()
         case .search:
             toggleSearchPanel()
+        case .quickMemo:
+            onQuickMemo?()
         case .pageList, .export, .addPage:
             // One of the left / right tools is selected (the writing tool stays) while its menu
             // or screen is open (the existing screens for now): `sideMenuClosed` takes it off.
@@ -1486,23 +1490,50 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         scrollView.addSubview(textSelection)
 
         setUpControls()
-        let pencil = UIPencilInteraction()
-        pencil.delegate = self
-        view.addInteraction(pencil)
+        pencilTaps.delegate = self
+        view.addInteraction(pencilTaps)
+    }
+
+    private let pencilTaps = UIPencilInteraction()
+
+    /// The quick memo's screen lies over this one, which stays as it is under it: what is typed
+    /// or selected goes into the note, nothing is drawn and the Pencil's taps are not for it.
+    var isCovered = false {
+        didSet {
+            guard isCovered != oldValue else { return }
+            pencilTaps.isEnabled = !isCovered
+            guard isViewLoaded, view.window != nil else { return }
+            if isCovered {
+                finishForClosing()
+                stopDrawing()
+            } else {
+                startDrawing()
+            }
+        }
+    }
+
+    private func startDrawing() {
+        FrameLog.shared.startIfEnabled()
+        renderer.setRunning(true)
+        startDisplayLink()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        FrameLog.shared.startIfEnabled()
-        renderer.setRunning(true)
-        startDisplayLink()
+        guard !isCovered else { return }
+        startDrawing()
         if UserDefaults.standard.bool(forKey: "FlowNoteTextSelectProbe") { TextSelectProbe.shared.start(self) }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopDrawing()
+    }
+
+    private func stopDrawing() {
         hidePageNumber()
-        FrameLog.shared.stop()
+        // (Covered: the log is the screen's over it.)
+        if displayLink != nil { FrameLog.shared.stop() }
         if selection != nil { commitSelection() }
         syncToNote()
         onViewStateChange?(currentViewState())

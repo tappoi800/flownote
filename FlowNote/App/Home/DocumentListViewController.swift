@@ -268,6 +268,23 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
         collectionView.reconfigureItems(at: rows)
     }
 
+    /// How far the list is scrolled, and back to there once its items are listed.
+    var scrolled: Double { isViewLoaded ? Double(collectionView.contentOffset.y) : 0 }
+
+    func scroll(to y: Double, tries: Int = 20) {
+        loadViewIfNeeded()
+        view.layoutIfNeeded()
+        collectionView.layoutIfNeeded()
+        let end = collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+        guard end >= CGFloat(y) - 1 || tries == 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.scroll(to: y, tries: tries - 1) }
+            return
+        }
+        settlesAtTop = false
+        let top = -collectionView.adjustedContentInset.top
+        collectionView.contentOffset.y = min(max(CGFloat(y), top), max(end, top))
+    }
+
     /// What the list shows (tests, CI).
     var titlesForTesting: [String] { items.map(\.title) }
 
@@ -625,7 +642,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             navigationItem.leftBarButtonItems = left + [settings, search]
         } else {
             navigationItem.leftBarButtonItems = left
-            navigationItem.rightBarButtonItems = [settings, search]
+            navigationItem.rightBarButtonItems = [settings, search, .quickMemo(from: self)]
         }
     }
 
