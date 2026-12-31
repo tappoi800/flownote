@@ -272,9 +272,13 @@ final class AIChatStore {
         let gone = known.subtracting(there).filter { !AIRunner.shared.isRunning($0) }
         if !gone.isEmpty {
             chats.removeAll { gone.contains($0.id) }
-            gone.forEach { dates[$0] = nil }
+            gone.forEach {
+                dates[$0] = nil
+                AIKeptStore.remove($0)
+            }
             different = true
         }
+        if !isLoaded, !there.isEmpty { AIKeptStore.keep(only: there.union(chats.map(\.id))) }
         isLoaded = true
         reading = false
         let waiting = waiters
@@ -351,6 +355,7 @@ final class AIChatStore {
         chats.removeAll { $0.id == id }
         dates[id] = nil
         tell()
+        AIKeptStore.remove(id)
         guard let folder = AIFolder.chats else { return }
         AIFolder.queue.async { AIFolder.remove(folder.appendingPathComponent("\(id.uuidString).json")) }
     }
