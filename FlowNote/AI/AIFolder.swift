@@ -333,9 +333,10 @@ final class AIChatStore {
 
     /// The AI's name for a chat still called `before`: its date and place in the list stay. In
     /// the file only the name is changed (another device may have written more in it).
-    func give(_ id: UUID, title: String, inPlaceOf before: String) {
+    @discardableResult
+    func give(_ id: UUID, title: String, inPlaceOf before: String) -> Bool {
         guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].titled != true, chats[index].title == before,
-              let folder = AIFolder.chats else { return }
+              let folder = AIFolder.chats else { return false }
         chats[index].title = title
         chats[index].titled = true
         tell()
@@ -347,6 +348,7 @@ final class AIChatStore {
             chat.titled = true
             guard let new = try? Self.encoder().encode(chat), (try? AIFolder.write(new, to: url)) != nil else { return }
         }
+        return true
     }
 
     func delete(_ id: UUID) {

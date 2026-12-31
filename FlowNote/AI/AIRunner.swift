@@ -81,6 +81,8 @@ final class AIRunner {
         store.save(asked)
         if from != nil { AIKeptStore.trim(to: asked) }
         start(asked.id, window: window, again: false)
+        // Its first question: its name is asked for meanwhile.
+        if asked.messages.count == 1 { AITitles.shared.lookEarly(asked.id) }
         return asked.id
     }
 
