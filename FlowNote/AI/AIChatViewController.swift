@@ -38,6 +38,11 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
     private var drawn = Set<UUID>()
     private var toDraw: [(message: UUID, links: [AIPageLink])] = []
     private var drawing: (message: UUID, task: Task<Void, Never>)?
+    /// The answers whose 「場所」 was looked for since the conversation was opened.
+    private var placed = Set<UUID>()
+    private var placing: Task<Void, Never>?
+    /// Looked for before the library was read: once more when it is.
+    private var placedEarly = false
     private var fieldHeight: NSLayoutConstraint?
     private var observers: [NSObjectProtocol] = []
     private var isShown = false
@@ -74,6 +79,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
             self.drawing = nil
             self.toDraw = []
             self.drawn = []
+            self.forgetPlaces()
             self.refresh()
         }
         down.addAction(UIAction { [weak self] _ in self?.page.scrollToEnd() }, for: .touchUpInside)
@@ -193,6 +199,11 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         for name in [AIRunner.changed, AIChatStore.changed] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
         }
+        observers.append(center.addObserver(forName: .flowNoteLibraryChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.placedEarly, NoteLibrary.shared.isFresh else { return }
+            self.forgetPlaces()
+            self.refresh()
+        })
         observers.append(center.addObserver(forName: AIRunner.redoFailed, object: nil, queue: .main) { [weak self] told in
             guard let self, self.isShown, let chat = told.userInfo?["chat"] as? UUID, chat == self.chat else { return }
             let why = told.userInfo?["why"] as? String ?? ""
@@ -205,6 +216,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         isShown = true
         hasKey = AIKey.isSet
         toEnd = true
+        forgetPlaces()
         Self.last = chat
         AIRunner.shared.watch(chat, by: self)
         AIChatStore.shared.load { [weak self] in self?.refresh() }
@@ -216,6 +228,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isShown = false
+        forgetPlaces()
         AIRunner.shared.watch(nil, by: self)
         // (The pictures not drawn yet: when it is back.)
         if let now = drawing {
@@ -264,6 +277,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         toEnd = false
         showSend(working)
         askForPictures(messages)
+        askForPlaces(messages)
     }
 
     private func showDown(_ shows: Bool) {
@@ -276,6 +290,37 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
             guard let self else { return }
             self.down.isHidden = self.down.alpha == 0
         }
+    }
+
+    // MARK: 「場所」
+
+    /// Where the answers' pages are, the last answers first, off the main thread: put under each
+    /// when it is known.
+    private func askForPlaces(_ messages: [AIMessage]) {
+        var asked: [(message: UUID, links: [AIPageLink])] = []
+        for message in messages.reversed() where message.role == .assistant && message.error == nil && placed.insert(message.id).inserted {
+            let links = AILibrary.pages(in: message.text)
+            if !links.isEmpty { asked.append((message.id, links)) }
+        }
+        guard !asked.isEmpty else { return }
+        if !NoteLibrary.shared.isFresh { placedEarly = true }
+        let list = asked, before = placing
+        placing = Task.detached(priority: .utility) { [weak self] in
+            await before?.value
+            for item in list {
+                if Task.isCancelled { return }
+                let places = await AIAnswerPages.places(item.links)
+                if Task.isCancelled { return }
+                await MainActor.run { self?.page.show(places, of: item.message) }
+            }
+        }
+    }
+
+    private func forgetPlaces() {
+        placing?.cancel()
+        placing = nil
+        placed = []
+        placedEarly = false
     }
 
     // MARK: The pages' small pictures
@@ -318,7 +363,7 @@ final class AIChatViewController: UIViewController, UITextViewDelegate {
         switch tool {
         case .copy:
             let text = message.text
-            Task { UIPasteboard.general.string = await AIAnswerPages.words(text) }
+            Task { UIPasteboard.general.string = await AIAnswerPages.wordsWithPlaces(text) }
         case .export:
             let links = AILibrary.pages(in: message.text)
             choose([("載っているページだけ", { [weak self] in self?.exportPages(links, name: kept.title) }),

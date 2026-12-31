@@ -260,6 +260,63 @@ const AIChat = (() => {
     return row;
   }
 
+  // Where the pages an answer names are, by the answer's id (the app's own, not the AI's words):
+  // { line: [node…] } (one note) or { tree: [node…] }; a node: { name, pages (a note's), inside }.
+  const found = {};
+
+  function element(tag, name, text) {
+    const made = document.createElement(tag);
+    if (name) made.className = name;
+    if (text !== undefined) made.textContent = text;
+    return made;
+  }
+
+  // A folder's or a note's name, a note's pages after it.
+  function named(node) {
+    const words = element("span", "named");
+    words.append(element("i", node.pages ? "note" : "folder"), node.name);
+    (node.pages || []).forEach((p, n) => {
+      words.append(n ? "・" : "　");
+      const link = element("a", "", p.number);
+      link.setAttribute("role", "link");
+      link.addEventListener("click", () => tell({ kind: "page", note: p.note, page: p.page }));
+      words.append(link);
+    });
+    return words;
+  }
+
+  function branch(nodes) {
+    const list = element("ul");
+    for (const node of nodes) {
+      const item = element("li");
+      item.append(named(node));
+      if (node.inside) item.append(branch(node.inside));
+      list.append(item);
+    }
+    return list;
+  }
+
+  const depth = (nodes) => 1 + Math.max(0, ...nodes.map((node) => (node.inside ? depth(node.inside) : 0)));
+
+  function whereabouts(id) {
+    const box = element("div", "places"), all = found[id];
+    box.append(element("div", "title", "場所"));
+    if (all.line) {
+      const line = element("div", "line");
+      all.line.forEach((node, n) => {
+        if (n) line.append(" › ");
+        line.append(named(node));
+      });
+      box.append(line);
+    } else {
+      const tree = branch(all.tree);
+      // (Many folders deep: narrower steps, so there is room for the names.)
+      tree.style.setProperty("--step", `min(20px, ${40 / depth(all.tree)}vw)`);
+      box.append(tree);
+    }
+    return box;
+  }
+
   const TOOLS = { copy: "コピー", export: "書き出す", redo: "もう一度答える" };
 
   function tools(m) {
@@ -316,6 +373,7 @@ const AIChat = (() => {
       box.appendChild(words);
     }
     if (m.id && pictures[m.id]) box.appendChild(strip(m.id));
+    if (m.id && found[m.id]) box.appendChild(whereabouts(m.id));
     if (m.tools && m.tools.length) box.appendChild(tools(m));
     for (const kind of ["error", "status", "foot"]) {
       if (!m[kind]) continue;
@@ -330,7 +388,7 @@ const AIChat = (() => {
       again.addEventListener("click", () => tell({ kind: "retry" }));
       box.appendChild(again);
     }
-    for (const link of box.querySelectorAll("a[data-note]")) {
+    for (const link of box.querySelectorAll(".words a[data-note]")) {
       link.addEventListener("click", () => tell({ kind: "page", note: link.dataset.note, page: link.dataset.page }));
     }
     return box;
@@ -361,6 +419,8 @@ const AIChat = (() => {
   }
 
   let shown = [], messagesNow = [];
+  // Just opened (or asked), nothing touched yet: what comes late does not take it off the bottom.
+  let opening = 0;
 
   const isAtEnd = () => {
     const page = document.scrollingElement;
@@ -372,6 +432,7 @@ const AIChat = (() => {
   function show(messages, end) {
     const list = document.getElementById("list");
     const atEnd = end || isAtEnd();
+    if (end) opening = Date.now();
     messagesNow = messages;
     messages.forEach((m, i) => {
       const key = JSON.stringify(m);
@@ -408,6 +469,23 @@ const AIChat = (() => {
     if (atEnd) toEnd();
   }
 
+  // Where an answer's pages are is known (null: nowhere any more): under its words and pictures.
+  // What is being read stays where it is on the screen.
+  function places(id, all) {
+    if (JSON.stringify(found[id] || null) === JSON.stringify(all)) return;
+    if (all) found[id] = all; else delete found[id];
+    const at = messagesNow.findIndex((m) => m.id === id);
+    const box = at < 0 ? null : document.getElementById("list").children[at];
+    if (!box) return;
+    const page = document.scrollingElement, stays = Date.now() - opening < 700 && isAtEnd();
+    const old = box.querySelector(".places"), before = box.querySelector(".pictures") || box.querySelector(".words");
+    const top = old ? old.getBoundingClientRect().top : before ? before.getBoundingClientRect().bottom : 0;
+    const height = page.scrollHeight, y = page.scrollTop;
+    if (old) old.remove();
+    if (all) { if (before) before.after(whereabouts(id)); else box.prepend(whereabouts(id)); }
+    if (stays) toEnd(); else if (top < 0) window.scrollTo(0, y + page.scrollHeight - height);
+  }
+
   // The buttons' icons: { name: data address }.
   function icons(all) {
     for (const [name, address] of Object.entries(all)) {
@@ -418,11 +496,13 @@ const AIChat = (() => {
   if (typeof window !== "undefined") {
     const again = () => fit(document.getElementById("list"));
     window.addEventListener("resize", again);
+    window.addEventListener("pointerdown", () => { opening = 0; }, true);
+    window.addEventListener("wheel", () => { opening = 0; }, { passive: true });
     // (The formulas' own letters come a moment after the first formula.)
     document.fonts?.addEventListener("loadingdone", again);
   }
 
-  return { show, render, picture, icons };
+  return { show, render, picture, places, icons };
 })();
 
 if (typeof module !== "undefined") module.exports = AIChat;

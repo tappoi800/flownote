@@ -164,6 +164,12 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
         web.evaluateJavaScript("AIChat.picture(\"\(message.uuidString)\", \(index), \(json)); null", completionHandler: nil)
     }
 
+    /// 「場所」 under an answer (nothing in it: none).
+    func show(_ places: AIPlaces, of message: UUID) {
+        guard isReady, let json = places.isEmpty ? "null" : Self.json(places.json) else { return }
+        web.evaluateJavaScript("AIChat.places(\"\(message.uuidString)\", \(json)); null", completionHandler: nil)
+    }
+
     private static func json(_ object: Any) -> String? {
         (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) }
     }
@@ -173,6 +179,7 @@ final class AIChatWebView: UIView, WKNavigationDelegate {
         let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
         let icons: [(String, UIImage?)] = [
             ("copy", Theme.shared.icon("page-copy")), ("export", Theme.shared.icon("export-all")),
+            ("folder", UIImage(systemName: "folder", withConfiguration: config)), ("note", UIImage(systemName: "doc.text", withConfiguration: config)),
             ("redo", Theme.shared.icon("history-redo")), ("done", UIImage(systemName: "checkmark", withConfiguration: config)),
         ]
         var all: [String: String] = [:]
