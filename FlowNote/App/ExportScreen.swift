@@ -111,13 +111,18 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     static var grey: UIColor { ThemeColor.color("panel.grey", ThemeColor.hex(0x8C8279)) }
 
     /// What is exported: an open note (all or some pages), a whole note from the home screen, or
-    /// folders and several items from it (one zip: `FolderArchive`).
+    /// folders and several items from it (one zip: `FolderArchive`; notes alone: a file each, or
+    /// one zip).
     private enum Target {
         case note(NoteDocument)
         case entry(NoteLibrary.Entry)
         case zip([HomeItem], FolderArchive.Layout)
     }
     private let target: Target
+    /// Several notes and no folder: 「ZIPにまとめる」 is offered with every format.
+    private let isSeveralNotes: Bool
+    /// They become a file each, named after themselves.
+    private var isEach: Bool { isSeveralNotes && !request.zip }
     private(set) var request: ExportRequest
     private let allPages: Bool
     private let closeButton = GlassButton(.close)
@@ -144,6 +149,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
 
     init(note: NoteDocument, pages: [Int]?) {
         target = .note(note)
+        isSeveralNotes = false
         let chosen = pages.map { Array(Set($0)).sorted() }
         allPages = chosen == nil || chosen?.count == note.pageCount
         request = ExportRequest(name: note.title, pages: allPages ? nil : chosen)
@@ -153,11 +159,12 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         preferredContentSize = panelSize
     }
 
-    /// The home screen's chosen items: one note, whole; else one zip of them (folders keep
-    /// their nesting; each note is named after itself in it), named after the one folder chosen,
-    /// else "書類".
+    /// The home screen's chosen items: one note, whole; several notes, a file each or (ZIPにまとめる)
+    /// one zip; with a folder among them always one zip (folders keep their nesting; each note is
+    /// named after itself in it), named after the one folder chosen, else "書類".
     init(items: [HomeItem]) {
         allPages = true
+        isSeveralNotes = items.count > 1 && !items.contains(where: \.isFolder)
         if items.count == 1, case .note(let entry) = items[0] {
             target = .entry(entry)
             request = ExportRequest(name: entry.title, pages: nil)
@@ -191,23 +198,32 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
 
     /// As tall as the chosen format's options need.
     var panelSize: CGSize {
-        let rows = Self.optionTitles(request.format).count
+        let rows = options.count
         let fieldBottom = Self.fieldTop + Self.fieldHeight
         let height = rows == 0 ? fieldBottom + Self.bottom
             : fieldBottom + Self.optionsGap + CGFloat(rows) * Self.rowHeight + Self.bottom
         return CGSize(width: Self.width, height: height)
     }
 
-    static func optionTitles(_ format: ExportRequest.Format) -> [String] {
-        switch format {
-        case .pdf: return ["元のPDFの大きさで書き出す", "手書きを含める"]
-        case .image: return ["ZIPにまとめる", "画質"]
-        case .flownote: return []
+    private enum Option: String {
+        case zip = "ZIPにまとめる"
+        case originalSize = "元のPDFの大きさで書き出す"
+        case includeInk = "手書きを含める"
+        case quality = "画質"
+    }
+
+    /// The chosen format's options, from the top.
+    private var options: [Option] {
+        let first: [Option] = isSeveralNotes || request.format == .image ? [.zip] : []
+        switch request.format {
+        case .pdf: return first + [.originalSize, .includeInk]
+        case .image: return first + [.quality]
+        case .flownote: return first
         }
     }
 
-    /// ✓ can be pressed: a file name, and nothing being made.
-    var canExport: Bool { !NoteExporter.fileName(nameField.text ?? request.name).isEmpty && !isWorking }
+    /// ✓ can be pressed: a file name (not needed for a file each), and nothing being made.
+    var canExport: Bool { (isEach || !NoteExporter.fileName(nameField.text ?? request.name).isEmpty) && !isWorking }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -233,7 +249,6 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
             heading.font = .systemFont(ofSize: 15, weight: .semibold)
             heading.textColor = Self.grey
         }
-        nameField.text = request.name
         nameField.font = .systemFont(ofSize: 17)
         nameField.backgroundColor = .white
         nameField.layer.cornerRadius = Self.fieldHeight / 2
@@ -258,7 +273,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         working.onStop = { [weak self] in self?.stop() }
         view.addSubview(working)
         buildOptions()
-        updateDone()
+        showName()
     }
 
     override func viewDidLayoutSubviews() {
@@ -311,19 +326,19 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     private func buildOptions() {
         optionRows.forEach { $0.removeFromSuperview() }
         optionRows = []
-        let titles = Self.optionTitles(request.format)
-        optionsHeading.isHidden = titles.isEmpty
-        optionsCard.isHidden = titles.isEmpty
-        for (i, title) in titles.enumerated() {
+        let options = self.options
+        optionsHeading.isHidden = options.isEmpty
+        optionsCard.isHidden = options.isEmpty
+        for (i, option) in options.enumerated() {
             let row = UIView()
             let label = UILabel()
-            label.text = title
+            label.text = option.rawValue
             label.font = .systemFont(ofSize: 17)
             label.tag = 1
             row.addSubview(label)
             let control: UIControl
-            switch (request.format, i) {
-            case (.image, 1):
+            switch option {
+            case .quality:
                 let quality = UISegmentedControl(items: ["標準", "高画質"])
                 quality.selectedSegmentIndex = request.highQuality ? 1 : 0
                 quality.accessibilityIdentifier = "export.quality"
@@ -333,13 +348,13 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
                 control = quality
             default:
                 let toggle = UISwitch()
-                switch (request.format, i) {
-                case (.pdf, 0):
+                switch option {
+                case .originalSize:
                     toggle.isOn = request.originalSize
                     toggle.accessibilityIdentifier = "export.originalSize"
                     toggle.addAction(UIAction { [weak self, weak toggle] _ in self?.request.originalSize = toggle?.isOn ?? false },
                                      for: .valueChanged)
-                case (.pdf, _):
+                case .includeInk:
                     toggle.isOn = request.includeInk
                     toggle.accessibilityIdentifier = "export.includeInk"
                     toggle.addAction(UIAction { [weak self, weak toggle] _ in self?.request.includeInk = toggle?.isOn ?? true },
@@ -347,8 +362,10 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
                 default:
                     toggle.isOn = request.zip
                     toggle.accessibilityIdentifier = "export.zip"
-                    toggle.addAction(UIAction { [weak self, weak toggle] _ in self?.request.zip = toggle?.isOn ?? false },
-                                     for: .valueChanged)
+                    toggle.addAction(UIAction { [weak self, weak toggle] _ in
+                        self?.request.zip = toggle?.isOn ?? false
+                        self?.showName()
+                    }, for: .valueChanged)
                 }
                 control = toggle
             }
@@ -379,6 +396,15 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     }
 
     // MARK: File name
+
+    /// The name as it is to be; for a file each, only what they will be called.
+    private func showName() {
+        if isEach { nameField.resignFirstResponder() }
+        nameField.isEnabled = !isEach
+        nameField.text = isEach ? nil : request.name
+        nameField.placeholder = isEach ? "それぞれのノートの名前になります" : nil
+        updateDone()
+    }
 
     private func nameChanged() {
         request.name = nameField.text ?? ""
@@ -444,7 +470,7 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
     func export() {
         guard canExport else { return }
         nameField.resignFirstResponder()
-        request.name = nameField.text ?? request.name
+        if !isEach { request.name = nameField.text ?? request.name }
         // The files last shared are not needed any more.
         if let last = job { DispatchQueue.global(qos: .utility).async { last.cleanUp() } }
         let job = ExportJob()
@@ -460,7 +486,12 @@ final class ExportViewController: UIViewController, SizedPanel, UITextFieldDeleg
         switch target {
         case .note(let note): NoteExporter.make(request, note: note, job: job, done: done)
         case .entry(let entry): NoteExporter.make(request, entry: entry, job: job, done: done)
-        case .zip(_, let layout): NoteExporter.makeZip(request, layout: layout, job: job, done: done)
+        case .zip(_, let layout) where isEach: NoteExporter.makeEach(request, layout: layout, job: job, done: done)
+        case .zip(_, let layout):
+            var asked = request
+            // (One zip of them all: not one a note in it as well.)
+            if isSeveralNotes { asked.zip = false }
+            NoteExporter.makeZip(asked, layout: layout, job: job, done: done)
         }
     }
 

@@ -280,6 +280,8 @@ final class NoteDocument: NSObject {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var hasUnsavedChanges: Bool { !dirty.isEmpty || tocDirty || saveInFlight }
+    /// The pages whose strokes are not in their files yet.
+    var unsavedPages: Set<UUID> { dirty }
     /// A save is being written.
     var isSaving: Bool { saveInFlight }
     /// A save is being written, and something was changed since that needs another one.

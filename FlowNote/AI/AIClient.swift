@@ -10,6 +10,14 @@ enum AIError: LocalizedError, Equatable {
     case refused, tooLong, contextFull, noAnswer, badShape
     case stopped(String?)
 
+    /// The API would not take the request as it was.
+    var isRefusedRequest: Bool {
+        switch self {
+        case .server(400, _), .tooLarge: return true
+        default: return false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .noKey: return "設定で API キーを入れてください"

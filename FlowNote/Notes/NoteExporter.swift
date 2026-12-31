@@ -15,7 +15,7 @@ struct ExportRequest: Equatable {
     var originalSize = false
     /// PDF: the handwriting and the pictures pasted over the pages (off: the paper only).
     var includeInk = true
-    /// Images: all of them in one zip file.
+    /// Images: all of them in one zip file. Several notes: one zip of them all.
     var zip = false
     /// Images: about 3000 pixels wide (off: about 1500).
     var highQuality = false
@@ -60,7 +60,12 @@ enum NoteExporter {
         let notes = job.folder.appendingPathComponent("notes")
         var files: [(path: String, url: URL)] = []
         var used = Set<String>()
-        func pack() {
+        makeNotes(request, layout: layout, library: library, job: job, done: done, place: { index, entry in
+            (entry.title, notes.appendingPathComponent("\(index)"))
+        }, made: { index, made in
+            let item = layout.jobs[index]
+            files += FolderArchive.paths(for: made, title: item.entry.title, directory: item.directory, used: &used)
+        }, then: {
             job.beginPacking()
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { () throws -> [URL] in
@@ -75,19 +80,47 @@ enum NoteExporter {
                 }
                 DispatchQueue.main.async { end(result, job, done) }
             }
-        }
+        })
+    }
+
+    /// Several notes, each its own file (images: a file a page), side by side in the job's folder
+    /// and named after the note: "名前", "名前 (2)" … A note that fails stops the export, as above.
+    static func makeEach(_ request: ExportRequest, layout: FolderArchive.Layout, library: NoteLibrary = .shared,
+                         job: ExportJob = ExportJob(), done: @escaping Done) {
+        job.plan(pages: layout.jobs.map(\.entry.pageCount), packing: 0)
+        var request = request
+        request.zip = false
+        var files: [URL] = []
+        var used = Set<String>()
+        makeNotes(request, layout: layout, library: library, job: job, done: done, place: { _, entry in
+            let name = fileName(entry.title).precomposedStringWithCanonicalMapping, stem = name.isEmpty ? "ノート" : name
+            var free = stem, n = 2
+            while !used.insert(free.lowercased()).inserted {
+                free = "\(stem) (\(n))"
+                n += 1
+            }
+            return (free, job.folder)
+        }, made: { _, made in files += made }, then: { end(.success(files), job, done) })
+    }
+
+    /// The notes one after another: `place` says each one's file name and folder, `made` gets its
+    /// files, `then` comes after the last. All on the main thread.
+    private static func makeNotes(_ request: ExportRequest, layout: FolderArchive.Layout, library: NoteLibrary, job: ExportJob,
+                                  done: @escaping Done, place: @escaping (Int, NoteLibrary.Entry) -> (name: String, folder: URL),
+                                  made: @escaping (Int, [URL]) -> Void, then: @escaping () -> Void) {
         func next(_ index: Int) {
-            guard index < layout.jobs.count else { return pack() }
-            let item = layout.jobs[index]
-            job.begin(index, title: item.entry.title)
+            guard index < layout.jobs.count else { return then() }
+            let entry = layout.jobs[index].entry
+            job.begin(index, title: entry.title)
+            let (name, folder) = place(index, entry)
             var named = request
-            named.name = item.entry.title
-            one(named, entry: item.entry, library: library, into: notes.appendingPathComponent("\(index)"), job: job) { result in
+            named.name = name
+            one(named, entry: entry, library: library, into: folder, job: job) { result in
                 switch result {
                 case .failure(let error):
-                    end(.failure(job.isCancelled ? error : NoteFileError.io("\(item.entry.title): \(ExportJob.plain(error).localizedDescription)")), job, done)
-                case .success(let made):
-                    files += FolderArchive.paths(for: made, title: item.entry.title, directory: item.directory, used: &used)
+                    end(.failure(job.isCancelled ? error : NoteFileError.io("\(entry.title): \(ExportJob.plain(error).localizedDescription)")), job, done)
+                case .success(let files):
+                    made(index, files)
                     next(index + 1)
                 }
             }

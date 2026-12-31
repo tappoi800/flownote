@@ -79,6 +79,7 @@ final class AIRunner {
         }
         asked.messages.append(AIMessage(role: .user, text: question))
         store.save(asked)
+        if from != nil { AIKeptStore.trim(to: asked) }
         start(asked.id, window: window, again: false)
         return asked.id
     }
@@ -156,6 +157,11 @@ final class AIRunner {
                                 model: answer.model.rawValue, error: error)
         chat.messages.append(message)
         AIChatStore.shared.save(chat)
+        // (Only a question with its answer: a tool call never stays without its result.)
+        if error == nil, var kept = answer.kept {
+            kept.answered(by: message.id)
+            AIKeptStore.save(kept, for: chat.id)
+        }
         if error == nil { AITitles.shared.look(chat.id) }
         run.state = error.map { AIRun.State.failed($0) } ?? .ended(found: Self.found(answer.text))
         run.text = ""
@@ -246,6 +252,8 @@ final class AIRunner {
         var error: AIError?
         var cost: Double = 0
         var model: AIModel
+        /// The conversation as it was sent, with this answer.
+        var kept: AIKept?
         /// The line broke (not the API's word).
         var isBroken: Bool {
             switch error {
@@ -263,7 +271,9 @@ final class AIRunner {
         LibraryText.shared.asked(true)
         defer { LibraryText.shared.asked(false) }
         do {
-            answer.text = try await look(chat, model: model, entry: &entry, partial: &answer.text, told: told)
+            let found = try await look(chat, model: model, entry: &entry, partial: &answer.text, told: told)
+            answer.text = found.text
+            answer.kept = found.kept
         } catch let error as AIError {
             answer.error = error
         } catch is CancellationError {
@@ -285,25 +295,46 @@ final class AIRunner {
     }
 
     private static func look(_ chat: AIChat, model: AIModel, entry: inout AILog.Entry, partial: inout String,
-                             told: @escaping (String?, String?) -> Void) async throws -> String {
+                             told: @escaping (String?, String?) -> Void) async throws -> (text: String, kept: AIKept) {
         guard let key = AIKey.load() else { throw AIError.noKey }
         await AIFolder.prepared()
         AIMemoWords.shared.update()
-        let library = await AILibrary.now()
-        // Only the words of this chat: no tool results, pictures or thinking of earlier questions.
-        var messages: [[String: Any]] = []
-        for message in chat.messages where !message.text.isEmpty {
-            let text = message.role == .user ? message.text : library.numbered(message.text)
-            messages.append(["role": message.role.rawValue, "content": [["type": "text", "text": text]]])
+        let saved = await AIKeptStore.load(chat.id)?.matching(chat)
+        do {
+            return try await look(chat, saved, key: key, model: model, entry: &entry, partial: &partial, told: told)
+        } catch let error as AIError where saved?.hasWhole == true && error.isRefusedRequest {
+            // The API did not take what was kept: once more, with the words alone.
+            try Task.checkCancellation()
+            partial = ""
+            told("考えています…", "")
+            return try await look(chat, nil, key: key, model: model, entry: &entry, partial: &partial, told: told)
         }
-        let system = AITools.system(library)
+    }
+
+    /// `saved`: the conversation as it was sent before (nil: from its words).
+    private static func look(_ chat: AIChat, _ saved: AIKept?, key: String, model: AIModel, entry: inout AILog.Entry, partial: inout String,
+                             told: @escaping (String?, String?) -> Void) async throws -> (text: String, kept: AIKept) {
+        guard let question = chat.messages.last, question.role == .user else { throw AIError.noAnswer }
+        let library = await AILibrary.now(known: saved?.known, seen: saved?.seen ?? [])
+        var kept = saved ?? AIKept(system: AITools.system(library), tools: AITools.definitions, notes: library.known)
+        kept.addWords(of: chat, text: library.numbered)
+        var facts = AIKept.Facts(question: question.id, isWhole: true)
+        facts.changes = library.changes
+        var words: [[String: Any]] = [["type": "text", "text": question.text]]
+        if !library.news.isEmpty {
+            words.insert(["type": "text", "text": "（アプリからの知らせ。前の質問のあとで、ノートが次のように変わりました）\n" + library.news], at: 0)
+        }
+        // This question's messages; those before are in `kept`.
+        var messages: [[String: Any]] = [["role": "user", "content": words]]
         var round = 0
         while true {
             try Task.checkCancellation()
+            // (Room for a few pages at the start: better then than in the middle of the question.)
+            kept.fit(model, asked: &messages, more: round == 0 ? 12_000 : 0)
             // (cache_control here: what was sent in the rounds before is read from the cache too.)
             let body: [String: Any] = [
-                "model": model.rawValue, "max_tokens": 32000, "system": system, "tools": AITools.definitions,
-                "messages": messages, "output_config": ["effort": "medium"], "cache_control": ["type": "ephemeral"],
+                "model": model.rawValue, "max_tokens": 32000, "system": kept.system, "tools": kept.tools,
+                "messages": kept.messages + messages, "output_config": ["effort": "medium"], "cache_control": ["type": "ephemeral"],
             ]
             let book = Notebook()
             var sent: Result<AIReply, Error> = .failure(AIError.noAnswer)
@@ -325,6 +356,7 @@ final class AIRunner {
             }
             entry.rounds += book.rounds
             let reply = try sent.get()
+            kept.counted(reply.usage.allInput, with: messages)
 
             switch reply.stopReason {
             case "tool_use":
@@ -332,7 +364,10 @@ final class AIRunner {
             case "end_turn", "stop_sequence":
                 let text = library.linked(reply.text).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { throw AIError.noAnswer }
-                return text
+                messages.append(["role": "assistant", "content": reply.content])
+                facts.seen = library.seen
+                kept.add(facts, messages)
+                return (text, kept)
             case "max_tokens":
                 partial = library.linked(reply.text)
                 throw AIError.tooLong
@@ -368,6 +403,11 @@ final class AIRunner {
                 entry.tools.append(AILog.Tool(name: name, input: written, seconds: Date().timeIntervalSince(start),
                                               result: outcome.summary, failed: outcome.failed))
                 entry.pages += outcome.pages
+                for page in outcome.pages where !facts.viewed.contains(page) { facts.viewed.append(page) }
+                if name == "search_notes" {
+                    let asked = input["queries"] as? [String] ?? (input["queries"] as? String).map { [$0] } ?? []
+                    for word in asked where !facts.searched.contains(word) { facts.searched.append(word) }
+                }
             }
             if round >= AITools.mostRounds { results.append(["type": "text", "text": AITools.lastRound]) }
             messages.append(["role": "user", "content": results])
