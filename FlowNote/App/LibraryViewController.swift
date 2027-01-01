@@ -32,12 +32,34 @@ final class LibraryViewController: UIViewController, UIDocumentPickerDelegate, P
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
+    /// The window has a tab to go back to.
+    var hasTabs = false {
+        didSet {
+            guard hasTabs != oldValue else { return }
+            backToNoteItems.allObjects.forEach { $0.isEnabled = hasTabs }
+        }
+    }
+    private let backToNoteItems = NSHashTable<UIBarButtonItem>.weakObjects()
+
+    /// 「ノートに戻る」: the tab looked at last in this window (pale, and not to be pressed, without one).
+    func backToNoteItem() -> UIBarButtonItem {
+        let item = UIBarButtonItem(image: HomeIcon.image("home-tabs"), primaryAction: UIAction { [weak self] _ in
+            (self?.view.window?.rootViewController as? RootViewController)?.goBackToNote()
+        })
+        item.accessibilityLabel = "ノートに戻る"
+        item.accessibilityIdentifier = "home.backToNote"
+        item.isEnabled = hasTabs
+        backToNoteItems.add(item)
+        return item
+    }
+
     /// The sidebar shows when the window is wide (regular width); else the bottom bar.
     private var showsSidebar: Bool { traitCollection.horizontalSizeClass != .compact }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        ai.home = self
         for page in HomePage.allCases {
             // (Not a list of notes: its own screen.)
             if page == .ai {

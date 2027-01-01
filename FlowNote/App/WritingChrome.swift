@@ -952,7 +952,7 @@ final class ToolBarView: UIView {
 
     static let left: [ChromeTool] = [.pageList, .search, .readOnly]
     static let right: [ChromeTool] = [.quickMemo, .addPage, .export, .more]
-    /// Off on the quick memo's own screen (and on a phone, which only shows notes).
+    /// Off on a phone, which only shows notes.
     var showsQuickMemo = !CloudStorage.viewingOnly { didSet { setNeedsLayout() } }
     static let middleTools: [ChromeTool] = [.lasso, .pen, .eraser, .textBox, .image, .laser, .sticker, .ruler]
 

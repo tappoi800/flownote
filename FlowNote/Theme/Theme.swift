@@ -395,6 +395,7 @@ enum ThemeIcons {
         add("chrome-sticker", "ツールバー：シール", "face.smiling")
         add("chrome-ruler", "ツールバー：定規", "ruler")
         add("chrome-quickmemo", "ツールバー・ホーム：クイックメモ", "note.text")
+        add("home-tabs", "ホーム：ノートに戻る", "rectangle.stack")
         add("chrome-quickclose", "クイックメモ：閉じる", "xmark", 17, .medium)
         add("chrome-quicknew", "クイックメモ：新しいメモ", "square.and.pencil")
         add("chrome-addpage", "ツールバー：ページを追加", "doc.badge.plus")

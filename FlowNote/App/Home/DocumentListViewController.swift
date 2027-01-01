@@ -642,7 +642,7 @@ final class DocumentListViewController: UIViewController, UICollectionViewDataSo
             navigationItem.leftBarButtonItems = left + [settings, search]
         } else {
             navigationItem.leftBarButtonItems = left
-            navigationItem.rightBarButtonItems = [settings, search, .quickMemo(from: self)]
+            navigationItem.rightBarButtonItems = [settings, search, .quickMemo(from: self), library.backToNoteItem()]
         }
     }
 

@@ -43,6 +43,11 @@ final class NotePlaces {
         return locked { places[note.uuidString]?.state }
     }
 
+    func seen(_ note: UUID) -> Date? {
+        loaded.wait()
+        return locked { places[note.uuidString]?.seen }
+    }
+
     /// The note was looked at here, last at `seen`; another tab or window that showed it later stays.
     func set(_ state: NoteViewState, of note: UUID, seen: Date) {
         loaded.wait()

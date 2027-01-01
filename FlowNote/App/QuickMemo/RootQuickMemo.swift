@@ -1,5 +1,20 @@
 import UIKit
 
+/// A quick memo asked for, until it is shown: read or made, then drawn under what is on the window.
+final class QuickMemoOpening {
+    /// The note it was asked for from (nil: the home screen).
+    weak var over: InkNoteViewController?
+    let fromHome: Bool
+    let pressed = CACurrentMediaTime()
+    /// Under everything on the window, once its memo is there.
+    var screen: QuickMemoViewController?
+
+    init(over editor: InkNoteViewController?) {
+        over = editor
+        fromHome = editor == nil
+    }
+}
+
 /// The quick memo in a window: opened over whatever is on it (which stays as it is, alive, under
 /// it), closed back to that, and saved.
 extension RootViewController {
@@ -9,18 +24,105 @@ extension RootViewController {
 
     // MARK: Opening
 
+    /// What is on the window stays, and can be used, until the memo is drawn with all its bars; then
+    /// one takes the other's place at once (from the home screen: with a note's fade).
     func openQuickMemo() {
-        guard canShowQuickMemo, quickMemo == nil, !restoringSession, presentedViewController == nil,
+        guard canShowQuickMemo, quickMemo == nil, quickMemoOpening == nil, !restoringSession, presentedViewController == nil,
               CloudStorage.shared.location != nil, !NoteLibrary.shared.policy.readOnly, showsHome || shownEditor != nil else { return }
-        if let editor = shownEditor {
-            // A stroke being written, or still looked at for a scratch-out, ends first.
-            if editor.isWriting { return editor.whenPenUp { [weak self] in self?.openQuickMemo() } }
-            if editor.hasPendingLifts { return editor.whenLiftsDone { [weak self] in self?.openQuickMemo() } }
-        }
         finishFade()
+        quickMemoBand.hide()
+        if showsHome { view.endEditing(true) }
+        let opening = QuickMemoOpening(over: shownEditor)
+        quickMemoOpening = opening
+        let usual = QuickMemo.mode == .usual
+        showLoading(true, after: 0.5)
+        QuickMemo.begin(usual: usual, again: nil) { [weak self] result in
+            self?.showLoading(false)
+            guard let self, self.quickMemoOpening === opening else {
+                // (Something else was chosen meanwhile.)
+                if case .success(let note) = result { QuickMemo.letGo(note) }
+                return
+            }
+            switch result {
+            case .success(let note):
+                self.prepareQuickMemo(note, usual: usual, opening)
+            case .failure(let error):
+                self.quickMemoOpening = nil
+                self.showMessage("クイックメモを開けませんでした", error.localizedDescription)
+            }
+        }
+    }
+
+    /// The memo's whole screen under what is on the window, laid out and drawn there.
+    private func prepareQuickMemo(_ note: NoteDocument, usual: Bool, _ opening: QuickMemoOpening) {
+        let screen = quickMemoScreen(QuickMemo.Open(usual: usual, origin: QuickMemo.Origin(), memo: nil, began: nil))
+        opening.screen = screen
+        let editor = quickMemoEditor(note)
+        take(note, on: screen)
+        addChild(screen)
+        screen.view.frame = view.bounds
+        screen.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        screen.view.accessibilityElementsHidden = true
+        view.insertSubview(screen.view, at: 0)
+        screen.didMove(toParent: self)
+        screen.show(editor)
+        editor.hearsPencilTaps = false
+        if let over = shownEditor { editor.takeTools(of: over) }
+        UIView.performWithoutAnimation {
+            view.layoutIfNeeded()
+            editor.layOutBars()
+        }
+        editor.whenSharp(within: 1) { [weak self] in self?.switchToQuickMemo(opening) }
+    }
+
+    private func switchToQuickMemo(_ opening: QuickMemoOpening) {
+        guard quickMemoOpening === opening, let screen = opening.screen, let editor = screen.editor else { return }
+        let over = shownEditor
+        guard opening.fromHome ? showsHome : over != nil && over === opening.over,
+              presentedViewController == nil, !editor.note.isDeleted, view.window != nil else { return cancelQuickMemoOpening() }
+        if let over {
+            // A stroke being written, or still looked at for a scratch-out, ends first.
+            let again = { [weak self] () -> Void in self?.switchToQuickMemo(opening) }
+            if over.isWriting { return over.whenPenUp(again) }
+            if over.hasPendingLifts { return over.whenLiftsDone(again) }
+            editor.takeTools(of: over)
+            UIView.performWithoutAnimation { editor.layOutBars() }
+        }
+        let home = over == nil && Self.fadesOnOpen ? view.snapshotView(afterScreenUpdates: false) : nil
+        screen.record.origin = quickMemoOrigin()
+        quickMemoOpening = nil
+        quickMemo = screen
         view.endEditing(true)
-        showQuickMemo(QuickMemo.Open(usual: QuickMemo.mode == .usual, origin: quickMemoOrigin(), memo: nil, began: nil))
-        loadQuickMemo()
+        quickMemoBand.hide()
+        view.bringSubviewToFront(screen.view)
+        screen.view.accessibilityElementsHidden = false
+        screen.view.accessibilityViewIsModal = true
+        over?.isCovered = true
+        editor.hearsPencilTaps = true
+        editor.resumeFrameLog()
+        setNeedsStatusBarAppearanceUpdate()
+        placeBands()
+        rememberQuickMemo()
+        // (The fade starts where a note's does, its memo being drawn already.)
+        if let home { fadeIn(editor, under: home, pressed: max(opening.pressed, CACurrentMediaTime() - ContentFade.times[2])) }
+    }
+
+    /// Something else was chosen before the memo was there.
+    func cancelQuickMemoOpening() {
+        guard let opening = quickMemoOpening else { return }
+        quickMemoOpening = nil
+        // (Still being read or made: let go once it is there.)
+        guard let screen = opening.screen else { return }
+        takeOut(screen)
+        if let note = screen.note { QuickMemo.letGo(note) }
+    }
+
+    private func takeOut(_ screen: QuickMemoViewController) {
+        screen.willMove(toParent: nil)
+        screen.view.removeFromSuperview()
+        screen.removeFromParent()
+        // (Drawing under it again already: the log it stopped goes on.)
+        (quickMemo == nil ? shownEditor : nil)?.resumeFrameLog()
     }
 
     private func quickMemoOrigin() -> QuickMemo.Origin {
@@ -67,17 +169,24 @@ extension RootViewController {
         }
     }
 
-    private func showQuickMemo(_ record: QuickMemo.Open) {
-        quickMemoBand.hide()
+    private func quickMemoScreen(_ record: QuickMemo.Open) -> QuickMemoViewController {
         let screen = QuickMemoViewController(record: record)
         screen.onClose = { [weak self] in self?.closeQuickMemo(offersName: true) }
         screen.onNew = { [weak self] in self?.newQuickMemo() }
         screen.onSave = { [weak self] in self?.saveQuickMemo() }
+        return screen
+    }
+
+    /// At launch: its screen at once, the memo in it when it is read (`loadQuickMemo`).
+    private func showQuickMemo(_ record: QuickMemo.Open) {
+        quickMemoBand.hide()
+        let screen = quickMemoScreen(record)
         quickMemo = screen
         shownEditor?.isCovered = true
         addChild(screen)
         screen.view.frame = view.bounds
         screen.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        screen.view.accessibilityViewIsModal = true
         view.addSubview(screen.view)
         screen.didMove(toParent: self)
         setNeedsStatusBarAppearanceUpdate()
@@ -89,14 +198,17 @@ extension RootViewController {
         showLoading(true, after: 0.5)
         QuickMemo.begin(usual: screen.record.usual, again: screen.record.memo) { [weak self, weak screen] result in
             self?.showLoading(false)
-            guard let self, let screen, self.quickMemo === screen else {
+            guard let self, let screen, self.quickMemo === screen, !screen.isLeaving else {
                 // (Closed meanwhile.)
                 if case .success(let note) = result { QuickMemo.letGo(note) }
                 return
             }
             switch result {
             case .success(let note):
-                self.put(note, on: screen)
+                let editor = self.quickMemoEditor(note)
+                self.take(note, on: screen)
+                screen.show(editor)
+                self.rememberQuickMemo()
             case .failure(let error):
                 self.takeQuickMemoAway(goesBack: true)
                 self.showMessage("クイックメモを開けませんでした", error.localizedDescription)
@@ -104,7 +216,16 @@ extension RootViewController {
         }
     }
 
-    private func put(_ note: NoteDocument, on screen: QuickMemoViewController) {
+    /// The memo's editor: as a tab's, its クイックメモ button doing what × does.
+    private func quickMemoEditor(_ note: NoteDocument) -> InkNoteViewController {
+        let editor = InkNoteViewController(note: note, state: lastPlace(of: note.id))
+        wire(editor)
+        editor.onQuickMemo = { [weak self] in self?.closeQuickMemo(offersName: true) }
+        return editor
+    }
+
+    /// What is remembered of the screen's memo: it is `note` now.
+    private func take(_ note: NoteDocument, on screen: QuickMemoViewController) {
         var record = screen.record
         let isSame = record.memo?.id == note.id
         let kept = record.usual ? QuickMemo.usual : QuickMemo.last
@@ -115,12 +236,7 @@ extension RootViewController {
         if !isSame || kept?.id == note.id {
             if record.usual { QuickMemo.usual = memo } else { QuickMemo.last = memo }
         }
-        let editor = InkNoteViewController(note: note, state: lastPlace(of: note.id))
-        editor.toolBarView.showsQuickMemo = false
-        wire(editor)
         screen.record = record
-        screen.show(editor)
-        rememberQuickMemo()
     }
 
     /// The window's quick memo, for the next run (and the memo's place, which may be another now).
@@ -158,45 +274,125 @@ extension RootViewController {
     }
 
     /// The memo is saved and its screen goes: back to what is under it, or `then` (something else
-    /// is shown). `offersName`: closed with ×.
-    func closeQuickMemo(offersName: Bool = false, then: (() -> Void)? = nil) {
+    /// is shown). `offersName`: closed with ×. `atOnce`: without waiting for what is under it.
+    func closeQuickMemo(offersName: Bool = false, atOnce: Bool = false, then: (() -> Void)? = nil) {
         guard let screen = quickMemo else {
+            cancelQuickMemoOpening()
             then?()
             return
         }
         whenQuickMemoSettled(screen) { [weak self] in
             guard let self, self.quickMemo === screen else { return }
-            guard let note = screen.note else {
-                self.takeQuickMemoAway(goesBack: then == nil)
-                then?()
+            if screen.isLeaving {
+                if let then { screen.afterLeaving.append(then) }
                 return
             }
-            self.keepQuickMemoPlace()
-            self.rememberQuickMemo()
-            let record = screen.record
-            let offers = offersName && !record.usual && record.memo?.saved != true && !note.isDeleted
-                && note.toc.modified > (record.began ?? .distantPast) && !QuickMemo.isBlank(note)
-            note.save()
-            self.takeQuickMemoAway(goesBack: then == nil)
-            QuickMemo.letGo(note)
-            if offers, let memo = record.memo {
-                self.quickMemoBand.show(in: self) { [weak self] in self?.nameClosedMemo(memo, record.origin) }
+            let note = screen.note
+            var offered: QuickMemo.Memo?
+            if let note {
+                self.keepQuickMemoPlace()
+                self.rememberQuickMemo()
+                let record = screen.record
+                let offers = offersName && !record.usual && record.memo?.saved != true && !note.isDeleted
+                    && note.toc.modified > (record.began ?? .distantPast) && !QuickMemo.isBlank(note)
+                if offers { offered = record.memo }
+                note.save()
             }
-            then?()
+            let gone = { [weak self] () -> Void in
+                if let note { QuickMemo.letGo(note) }
+                if let self, let offered {
+                    self.quickMemoBand.show(in: self) { [weak self] in self?.nameClosedMemo(offered, screen.record.origin) }
+                }
+                then?()
+                let more = screen.afterLeaving
+                screen.afterLeaving = []
+                more.forEach { $0() }
+            }
+            if then != nil || atOnce || self.view.window?.windowScene?.activationState == .background {
+                self.takeQuickMemoAway(goesBack: then == nil)
+                return gone()
+            }
+            self.leaveQuickMemo(screen, gone)
         }
     }
 
-    private func takeQuickMemoAway(goesBack: Bool) {
+    /// Back to what is under it: the home screen with the fade of going home from a note, a note at
+    /// once, as soon as it is drawn there. `gone`: run once, when it has left.
+    private func leaveQuickMemo(_ screen: QuickMemoViewController, _ gone: @escaping () -> Void) {
+        screen.isLeaving = true
+        if showsHome { return fadeQuickMemoAway(screen, gone) }
+        let origin = screen.record.origin.note
+        guard let under = shownEditor, origin == nil || currentNoteID == origin else {
+            takeQuickMemoAway(goesBack: true)
+            return gone()
+        }
+        screen.editor?.hearsPencilTaps = false
+        uncover(under, from: screen)
+        under.whenSharp(within: 0.5) { [weak self] in
+            if let self, self.quickMemo === screen { self.takeQuickMemoAway(goesBack: true) }
+            gone()
+        }
+    }
+
+    /// The note under the memo is drawn again, with the tool chosen in the memo.
+    private func uncover(_ under: InkNoteViewController?, from screen: QuickMemoViewController) {
+        guard let under, under.isCovered else { return }
+        if let memo = screen.editor {
+            under.takeTools(of: memo)
+            UIView.performWithoutAnimation { under.layOutBars() }
+        }
+        under.isCovered = false
+    }
+
+    /// As `fadeToHome` does it for a note: the colour strip goes in the first frame; in the next, a
+    /// picture of the memo's screen is laid over it and fades; then the home screen is under that.
+    private func fadeQuickMemoAway(_ screen: QuickMemoViewController, _ gone: @escaping () -> Void) {
+        screen.editor?.showsColourStrip = false
+        screen.editor?.hidePageNumber()
+        DisplayLinkLoop { [weak self] done in
+            done = true
+            guard let self, self.quickMemo === screen else { return gone() }
+            guard self.showsHome, let picture = self.view.snapshotView(afterScreenUpdates: false) else {
+                self.takeQuickMemoAway(goesBack: true)
+                return gone()
+            }
+            self.finishFade()
+            let fade = ContentFade(picture, over: self.view, from: CACurrentMediaTime() - ContentFade.times[1])
+            self.fade = fade
+            DisplayLinkLoop { [weak self] done in
+                done = true
+                guard let self, self.quickMemo === screen, self.showsHome, fade.isRunning else {
+                    fade.finish()
+                    if let self, self.quickMemo === screen { self.takeQuickMemoAway(goesBack: true) }
+                    return gone()
+                }
+                self.homeScreen.holdsReload = true
+                self.homeScreen.hidesItems = true
+                self.takeQuickMemoAway(goesBack: true, under: fade)
+                fade.whenDone(gone)
+            }.start()
+        }.start()
+    }
+
+    /// `fade`: its picture is over the window; the screen itself goes once that is over (taking it
+    /// out holds up the screen for a moment).
+    private func takeQuickMemoAway(goesBack: Bool, under fade: ContentFade? = nil) {
         guard let screen = quickMemo else { return }
         quickMemo = nil
         QuickMemo.forget(window: sessionID)
         screen.view.endEditing(true)
-        screen.willMove(toParent: nil)
-        screen.view.removeFromSuperview()
-        screen.removeFromParent()
+        if let fade {
+            screen.view.accessibilityViewIsModal = false
+            screen.view.accessibilityElementsHidden = true
+            view.sendSubviewToBack(screen.view)
+            fade.whenDone { [weak self] in self?.takeOut(screen) }
+            homeComes(under: fade)
+        } else {
+            takeOut(screen)
+        }
         // The note it was opened over is gone: the home screen, not another tab.
         if goesBack, !restoringSession, let note = screen.record.origin.note, currentNoteID != note { select(nil) }
-        shownEditor?.isCovered = false
+        uncover(shownEditor, from: screen)
         if showsHome { homeScreen.reload() }
         setNeedsStatusBarAppearanceUpdate()
         placeBands()
@@ -204,7 +400,7 @@ extension RootViewController {
 
     /// The memo was deleted meanwhile (in another window, on another device, in the Files app).
     func leaveDeletedQuickMemo() {
-        guard let note = quickMemo?.note, note.isDeleted else { return }
+        guard let screen = quickMemo, !screen.isLeaving, let note = screen.note, note.isDeleted else { return }
         takeQuickMemoAway(goesBack: true)
         NoteLibrary.shared.close(note)
         showMessage("クイックメモを閉じました", "開いていたメモが削除されました。")
@@ -212,38 +408,72 @@ extension RootViewController {
 
     // MARK: A new memo
 
+    /// The blank memo is drawn under the one shown, then takes its place at once.
     private func newQuickMemo() {
-        guard let screen = quickMemo, !screen.record.usual, !screen.isBusy, screen.note != nil else { return }
+        guard let screen = quickMemo, !screen.record.usual, !screen.isBusy, !screen.isLeaving, screen.note != nil else { return }
         whenQuickMemoSettled(screen) { [weak self] in
-            guard let self, self.quickMemo === screen, !screen.isBusy, let note = screen.note, !QuickMemo.isBlank(note) else { return }
-            self.keepQuickMemoPlace()
-            note.save()
+            guard let self, self.quickMemo === screen, !screen.isBusy, !screen.isLeaving, let old = screen.editor,
+                  !QuickMemo.isBlank(old.note) else { return }
+            old.note.save()
             screen.isBusy = true
             self.showLoading(true, after: 0.5)
             QuickMemo.create(usual: false) { [weak self] result in
                 self?.showLoading(false)
-                guard let self, self.quickMemo === screen else {
+                guard let self, self.quickMemo === screen, !screen.isLeaving else {
                     if case .success(let new) = result { QuickMemo.letGo(new) }
                     return
                 }
                 switch result {
                 case .success(let new):
-                    self.put(new, on: screen)
-                    QuickMemo.letGo(note)
+                    let editor = self.quickMemoEditor(new)
+                    screen.prepare(editor)
+                    editor.takeTools(of: old)
+                    UIView.performWithoutAnimation {
+                        screen.view.layoutIfNeeded()
+                        editor.layOutBars()
+                    }
+                    editor.whenSharp(within: 1) { [weak self] in
+                        if let self { return self.switchMemo(on: screen, from: old, to: editor) }
+                        screen.drop(editor)
+                        QuickMemo.letGo(new)
+                    }
                 case .failure(let error):
+                    screen.isBusy = false
                     self.showMessage("新しいメモを作れませんでした", error.localizedDescription)
                 }
-                screen.isBusy = false
             }
         }
+    }
+
+    private func switchMemo(on screen: QuickMemoViewController, from old: InkNoteViewController, to new: InkNoteViewController) {
+        // (Closed meanwhile, or something was opened over the memo.)
+        guard quickMemo === screen, !screen.isLeaving, screen.editor === old, presentedViewController == nil, !new.note.isDeleted else {
+            screen.drop(new)
+            screen.isBusy = false
+            return QuickMemo.letGo(new.note)
+        }
+        let again = { [weak self] () -> Void in self?.switchMemo(on: screen, from: old, to: new) }
+        if old.isWriting { return old.whenPenUp(again) }
+        if old.hasPendingLifts { return old.whenLiftsDone(again) }
+        new.takeTools(of: old)
+        UIView.performWithoutAnimation { new.layOutBars() }
+        old.finishForClosing()
+        keepQuickMemoPlace()
+        rememberQuickMemo()
+        old.note.save()
+        take(new.note, on: screen)
+        screen.show(new)
+        screen.isBusy = false
+        rememberQuickMemo()
+        QuickMemo.letGo(old.note)
     }
 
     // MARK: 「保存」
 
     private func saveQuickMemo() {
-        guard let screen = quickMemo, !screen.record.usual, !screen.isBusy, screen.note != nil else { return }
+        guard let screen = quickMemo, !screen.record.usual, !screen.isBusy, !screen.isLeaving, screen.note != nil else { return }
         whenQuickMemoSettled(screen) { [weak self] in
-            guard let self, self.quickMemo === screen, let note = screen.note else { return }
+            guard let self, self.quickMemo === screen, !screen.isLeaving, let note = screen.note else { return }
             note.save()
             self.showSavePanel(note, screen.record.origin, finished: {})
         }
@@ -336,7 +566,7 @@ extension RootViewController {
             // Wherever else it is open, it closes first.
             for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
                 for case let root as RootViewController in scene.windows.map(\.rootViewController) {
-                    if root.quickMemo?.note?.id == id { root.closeQuickMemo() }
+                    if root.quickMemo?.note?.id == id { root.closeQuickMemo(atOnce: true) }
                     root.closeTabs(of: id)
                 }
             }

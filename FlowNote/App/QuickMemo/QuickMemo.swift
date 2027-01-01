@@ -55,6 +55,35 @@ enum QuickMemo {
         set { defaults.set(newValue.rawValue, forKey: spanKey) }
     }
 
+    // MARK: Its paper
+
+    private static let paperKey = "FlowNote.quickMemo.paper"
+
+    /// The paper of the memos made from now on (plain when the one chosen is gone).
+    static var paper: TemplateLibrary.Item {
+        get { paperID.flatMap(TemplateLibrary.shared.item) ?? TemplateLibrary.builtIn[0] }
+        set { defaults.set(newValue.id.uuidString, forKey: paperKey) }
+    }
+    private static var paperID: UUID? { defaults.string(forKey: paperKey).flatMap(UUID.init(uuidString:)) }
+
+    /// The paper as a new note uses it (nil: plain), once the user's own templates were read in.
+    private static func withPaper(_ body: @escaping (NoteTemplate?) -> Void) {
+        let library = TemplateLibrary.shared
+        func chosen() -> NoteTemplate? {
+            let item = paper
+            guard item.id != TemplateLibrary.builtIn[0].id, item.file == nil || library.pdfData(of: item) != nil else { return nil }
+            return library.noteTemplate(item)
+        }
+        guard let id = paperID, library.item(id) == nil, !library.isLoaded else { return body(chosen()) }
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: TemplateLibrary.changed, object: library, queue: .main) { _ in
+            guard library.isLoaded, let token = observer else { return }
+            observer = nil
+            NotificationCenter.default.removeObserver(token)
+            body(chosen())
+        }
+    }
+
     // MARK: What is remembered
 
     struct Memo: Codable, Equatable {
@@ -230,17 +259,21 @@ enum QuickMemo {
         return format.string(from: date)
     }
 
-    /// A new memo: one blank A4 page.
+    /// A new memo: one blank A4 page of the paper chosen in the settings.
     static func create(usual isUsual: Bool, done: @escaping (Result<NoteDocument, Error>) -> Void) {
+        withPaper { make(usual: isUsual, $0, done: done) }
+    }
+
+    private static func make(usual isUsual: Bool, _ paper: NoteTemplate?, done: @escaping (Result<NoteDocument, Error>) -> Void) {
         let library = NoteLibrary.shared
         sweep()
         library.changing({ () throws -> (url: URL, id: UUID) in
             let url: URL
             if isUsual {
-                url = try library.createBlank(title: name, announces: false)
+                url = try library.createBlank(title: name, template: paper, announces: false)
             } else {
                 if (try? library.existingDirectory(name)) == nil { try library.createFolder(named: name) }
-                url = try library.createBlank(title: title(at: Date()), in: name, announces: false)
+                url = try library.createBlank(title: title(at: Date()), template: paper, in: name, announces: false)
             }
             return (url, try NoteFileStore.readTOC(at: url).id)
         }, done: { result in
@@ -261,24 +294,30 @@ enum QuickMemo {
 
     // MARK: Empty memos
 
-    /// Nothing at all on the page (`strokes`: what is written on it; nil: not known).
+    /// Nothing at all on the page but its paper (`strokes`: what is written on it; nil: not known).
     private static func isBlank(_ page: NotePage, _ strokes: [PageStroke]?, in toc: NoteTOC) -> Bool {
         guard let strokes, strokes.isEmpty, page.overlay == nil, page.background.kind == .template,
               let template = toc.template(page.background.template) else { return false }
-        return template.attachment == nil
+        // (A PDF or a picture as the paper: one of the template collection.)
+        return template.attachment == nil || template.source != nil
+    }
+
+    /// The note has no PDF or picture but those its papers are made of.
+    private static func hasOnlyPapers(_ toc: NoteTOC) -> Bool {
+        toc.attachments.allSatisfy { kept in toc.templates.contains { $0.attachment == kept.id && $0.source != nil } }
     }
 
     /// Nothing is in the open note. What is not known counts as something.
     static func isBlank(_ note: NoteDocument) -> Bool {
         let toc = note.toc
-        return toc.attachments.isEmpty
+        return hasOnlyPapers(toc)
             && toc.pages.indices.allSatisfy { isBlank(toc.pages[$0], note.cachedInk($0), in: toc) }
             && toc.trash.allSatisfy { isBlank($0.page, $0.page.ink == nil ? [] : nil, in: toc) }
     }
 
     /// The same for a note on storage (in the background).
     private static func isBlank(at url: URL, _ toc: NoteTOC, policy: StoragePolicy) throws -> Bool {
-        guard toc.attachments.isEmpty else { return false }
+        guard hasOnlyPapers(toc) else { return false }
         return try toc.allPages.allSatisfy { page in
             let strokes = try page.ink.map { try NoteFileStore.readInk(at: url, file: $0, policy: policy) } ?? []
             return isBlank(page, strokes, in: toc)

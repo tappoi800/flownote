@@ -23,10 +23,12 @@ final class RootViewController: UIViewController {
         /// before 107 have neither: found by the id, as they were.)
         var place: String? = nil
         var title: String? = nil
+        /// When it was last looked at in this window (「ノートに戻る」).
+        var seen: Date? = nil
         /// This tab, wherever it is moved (not remembered).
         var key = UUID()
 
-        private enum CodingKeys: String, CodingKey { case noteID, state, place, title }
+        private enum CodingKeys: String, CodingKey { case noteID, state, place, title, seen }
     }
     private struct Session: Codable {
         var tabs: [Tab]
@@ -39,7 +41,9 @@ final class RootViewController: UIViewController {
     let firstWindow: Bool
     private static var windowsMade = 0
     private let sessions = TabSessionStore(defaults: .standard)
-    private var tabs: [Tab] = []
+    private var tabs: [Tab] = [] {
+        didSet { madeLibrary?.hasTabs = !tabs.isEmpty }
+    }
     /// The tabs' notes (nil: a tab of the last run not looked at yet; its note is opened when it is).
     private var tabNotes: [NoteDocument?] = []
     /// The tab whose note is being opened with nothing else to show (the start, the tab next to
@@ -68,11 +72,15 @@ final class RootViewController: UIViewController {
     private lazy var library: LibraryViewController = {
         let home = LibraryViewController()
         home.delegate = self
+        home.hasTabs = !self.tabs.isEmpty
+        self.madeLibrary = home
         return home
     }()
+    /// (`library` once it is made: it is not made only to be told of the tabs.)
+    private weak var madeLibrary: LibraryViewController?
     private var current: UIViewController?
     /// The note screen fading out over the home screen (`ContentFade`).
-    private var fade: ContentFade?
+    var fade: ContentFade?
     /// Counts the changes of tab: a fade to the home screen waiting a frame (for the colour
     /// strip to go) is dropped when another change came meanwhile.
     private var tabChanges = 0
@@ -97,7 +105,7 @@ final class RootViewController: UIViewController {
     var shownEditor: InkNoteViewController? { editor }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        if quickMemo != nil { return .lightContent }
+        if quickMemo != nil { return statusBarStaysDark ? .default : .lightContent }
         return usesTabStrip && !statusBarStaysDark && (!showsHome || statusBarStaysLight) ? .lightContent : .default
     }
     /// Opening a note from the home screen with a fade: the status bar stays dark (over the
@@ -127,6 +135,8 @@ final class RootViewController: UIViewController {
 
     /// クイックメモ, over everything on the window while it is open (`RootQuickMemo.swift`).
     var quickMemo: QuickMemoViewController?
+    /// It was asked for and is getting ready; what was on the window stays until it is.
+    var quickMemoOpening: QuickMemoOpening?
     /// Opened again at launch: what was under it, until the tabs are back.
     var restoredOrigin: QuickMemo.Origin?
     let quickMemoBand = QuickMemoBand()
@@ -318,6 +328,7 @@ final class RootViewController: UIViewController {
     /// at once (no fade), from the home screen too. A new tab starts where the note was last
     /// looked at (`NotePlaces`); `resumes` false: at the top (the page to show is known).
     func openNote(at url: URL, newTab: Bool = false, fades: Bool = true, resumes: Bool = true, opened: (() -> Void)? = nil) {
+        cancelQuickMemoOpening()
         // (Something else is shown: the quick memo is closed first.)
         if quickMemo != nil {
             return closeQuickMemo(then: { [weak self] in
@@ -780,6 +791,7 @@ final class RootViewController: UIViewController {
     private var closingLast: UUID?
 
     private func fadeToHome(closing key: UUID?) {
+        cancelQuickMemoOpening()
         tabChanges += 1
         let change = tabChanges
         editor?.showsColourStrip = false
@@ -840,6 +852,7 @@ final class RootViewController: UIViewController {
     private func selectTab(_ index: Int?, leaving: ContentFade?) {
         UserActivity.shared.moved()
         quickMemoBand.hide()
+        cancelQuickMemoOpening()
         tabChanges += 1
         editor?.showsColourStrip = true
         // A stroke being written ends first (it is never lost by switching tabs).
@@ -867,6 +880,7 @@ final class RootViewController: UIViewController {
             && view.window != nil && current === library ? view.snapshotView(afterScreenUpdates: false) : nil
         if let editor, let old = selected, old < tabs.count {
             tabs[old].state = editor.currentViewState()
+            tabs[old].seen = Date()
             rememberPlace(seen: Date())
             NotePlaces.shared.save()
             // Leaving a note: its changes are saved right away.
@@ -878,6 +892,7 @@ final class RootViewController: UIViewController {
         selected = index
         if let index {
             guard let note = tabNotes[index] else { return }
+            tabs[index].seen = Date()
             let editor = InkNoteViewController(note: note, state: tabs[index].state)
             editor.onViewStateChange = { [weak self, weak editor] state in
                 guard let self, let editor, let i = self.selected, self.editor === editor else { return }
@@ -930,18 +945,7 @@ final class RootViewController: UIViewController {
             library.reload()
             if let fade = leaving, fade.isRunning {
                 fade.whenDone { kept?() }
-                statusBarStaysLight = true
-                let half = max(fade.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
-                DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
-                    guard let self, let fade, self.fade === fade else { return }
-                    self.statusBarStaysLight = false
-                }
-                fade.whenDone { [weak self] in
-                    self?.statusBarStaysLight = false
-                    self?.library.hidesItems = false
-                    self?.library.holdsReload = false
-                }
-                self.fade = fade
+                homeComes(under: fade)
             }
         }
         // Notes not on screen keep no ink in memory.
@@ -954,6 +958,34 @@ final class RootViewController: UIViewController {
         if let homePicture, let editor {
             fadeIn(editor, under: homePicture, pressed: pressed ?? CACurrentMediaTime())
         }
+    }
+
+    /// The home screen is under `fade` now (its lists held until it is over): the status bar turns
+    /// dark halfway, the lists come at the end.
+    func homeComes(under fade: ContentFade) {
+        statusBarStaysLight = true
+        let half = max(fade.start + ContentFade.halfGone - CACurrentMediaTime(), 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + half) { [weak self, weak fade] in
+            guard let self, let fade, self.fade === fade else { return }
+            self.statusBarStaysLight = false
+        }
+        fade.whenDone { [weak self] in
+            self?.statusBarStaysLight = false
+            self?.library.hidesItems = false
+            self?.library.holdsReload = false
+        }
+        self.fade = fade
+    }
+
+    /// 「ノートに戻る」 on the home screen: the tab looked at last in this window, where it was,
+    /// coming in as a note tapped there does.
+    func goBackToNote() {
+        guard showsHome, quickMemo == nil, !restoringSession, presentedViewController == nil, !tabs.isEmpty else { return }
+        // (Tabs of earlier builds: when their notes were looked at.)
+        let seen = tabs.map { $0.seen ?? NotePlaces.shared.seen($0.noteID) ?? .distantPast }
+        guard let index = tabs.indices.max(by: { seen[$0] < seen[$1] }), !openingTabs.contains(tabs[index].key) else { return }
+        openPressedAt = CACurrentMediaTime()
+        select(index)
     }
 
     /// What an editor asks of its window: the page list, links, a PDF to insert, the search, the
@@ -994,7 +1026,7 @@ final class RootViewController: UIViewController {
 
     /// The note screen coming in under the home screen fading out (its opacity the going-home
     /// one turned round), all its bars in their places from the first frame; writing works all along.
-    private func fadeIn(_ editor: InkNoteViewController, under homePicture: UIView, pressed: CFTimeInterval) {
+    func fadeIn(_ editor: InkNoteViewController, under homePicture: UIView, pressed: CFTimeInterval) {
         UIView.performWithoutAnimation {
             view.layoutIfNeeded()
             editor.layOutBars()
@@ -1343,6 +1375,7 @@ final class RootViewController: UIViewController {
                 if self.tabNotes[i] == nil { self.tabNotes[i] = note } else { NoteLibrary.shared.close(note) }
                 if self.tabChanges == change { self.select(i) } else { self.refresh() }
             } else if self.tabNotes[i] == nil {
+                self.openPressedAt = nil
                 let waited = self.waiting == tab.key
                 if self.isThere(tab) {
                     // There, but it cannot be read now (only in iCloud, and offline, say): the tab stays.
