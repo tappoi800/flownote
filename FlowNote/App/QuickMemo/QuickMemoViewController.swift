@@ -8,13 +8,14 @@ final class QuickMemoViewController: UIViewController {
     var record: QuickMemo.Open
     private(set) var editor: InkNoteViewController?
     var note: NoteDocument? { editor?.note }
-    /// A new memo is being made: nothing is written in the old one meanwhile.
-    var isBusy = false {
-        didSet {
-            content.isUserInteractionEnabled = !isBusy
-            bar.isReady = editor != nil && !isBusy
-        }
-    }
+    /// A new memo is being made; the old one can be written in until it is there.
+    var isBusy = false
+    /// Saved and on its way out (what is under it is getting ready, or it is about to fade).
+    var isLeaving = false { didSet { content.isUserInteractionEnabled = !isLeaving } }
+    /// What to do once it is gone.
+    var afterLeaving: [() -> Void] = []
+    /// The next memo's editor, drawn under the one shown.
+    private var coming: InkNoteViewController?
 
     var onClose: (() -> Void)?
     var onNew: (() -> Void)?
@@ -39,7 +40,6 @@ final class QuickMemoViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGray5
-        view.accessibilityViewIsModal = true
         view.accessibilityIdentifier = "quickMemo"
         band.backgroundColor = ChromeStyle.band
         themeObserver = NotificationCenter.default.addObserver(forName: Theme.changed, object: nil, queue: .main) { [weak self] _ in
@@ -69,21 +69,45 @@ final class QuickMemoViewController: UIViewController {
         ])
     }
 
-    /// The memo to write in, in place of the one before.
-    func show(_ next: InkNoteViewController) {
+    /// An editor under the one shown, to be drawn there before it takes its place (`show`).
+    func prepare(_ next: InkNoteViewController) {
         loadViewIfNeeded()
-        if let old = editor {
-            old.willMove(toParent: nil)
-            old.view.removeFromSuperview()
-            old.removeFromParent()
-        }
-        editor = next
+        coming = next
         addChild(next)
         next.view.frame = content.bounds
         next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        content.addSubview(next.view)
+        content.insertSubview(next.view, at: 0)
         next.didMove(toParent: self)
-        bar.isReady = !isBusy
+        next.hearsPencilTaps = false
+        next.view.accessibilityElementsHidden = true
+    }
+
+    /// The editor prepared is not wanted after all.
+    func drop(_ next: InkNoteViewController) {
+        if coming === next { coming = nil }
+        take(away: next)
+    }
+
+    /// The memo to write in, in place of the one before.
+    func show(_ next: InkNoteViewController) {
+        if coming !== next { prepare(next) }
+        coming = nil
+        let old = editor
+        editor = next
+        content.bringSubviewToFront(next.view)
+        next.hearsPencilTaps = true
+        next.view.accessibilityElementsHidden = false
+        if let old {
+            take(away: old)
+            next.resumeFrameLog()
+        }
+        bar.isReady = true
+    }
+
+    private func take(away old: InkNoteViewController) {
+        old.willMove(toParent: nil)
+        old.view.removeFromSuperview()
+        old.removeFromParent()
     }
 }
 
@@ -305,56 +329,4 @@ private final class PencilWatch: UIGestureRecognizer {
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-}
-
-/// 設定 → クイックメモ.
-final class QuickMemoSettingsViewController: UITableViewController {
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = QuickMemo.name
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
-    }
-
-    override func numberOfSections(in tableView: UITableView) -> Int { QuickMemo.mode == .new ? 2 : 1 }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? QuickMemo.Mode.allCases.count : QuickMemo.Span.allCases.count
-    }
-
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "開き方" : "続きを開く時間"
-    }
-
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 0 ? nil : "最後に書いてからこの時間のうちは、同じメモの続きを開きます。"
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
-        var content = cell.defaultContentConfiguration()
-        let isOn: Bool
-        if indexPath.section == 0 {
-            let mode = QuickMemo.Mode.allCases[indexPath.row]
-            content.text = mode.title
-            isOn = mode == QuickMemo.mode
-            cell.accessibilityIdentifier = "quickMemo.mode.\(mode.rawValue)"
-        } else {
-            let span = QuickMemo.Span.allCases[indexPath.row]
-            content.text = span.title
-            isOn = span == QuickMemo.span
-            cell.accessibilityIdentifier = "quickMemo.span.\(span.rawValue)"
-        }
-        cell.contentConfiguration = content
-        cell.accessoryType = isOn ? .checkmark : .none
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if indexPath.section == 0 {
-            QuickMemo.mode = QuickMemo.Mode.allCases[indexPath.row]
-        } else {
-            QuickMemo.span = QuickMemo.Span.allCases[indexPath.row]
-        }
-        tableView.reloadData()
-    }
 }

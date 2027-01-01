@@ -645,6 +645,23 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         renderer.afterSharpFrame(done)
     }
 
+    /// Runs `done` once the visible pages are on screen, sharp (also while another screen lies over
+    /// this one), or after `seconds` whatever happens.
+    func whenSharp(within seconds: TimeInterval, _ done: @escaping () -> Void) {
+        var waits: (() -> Void)? = done
+        let once: () -> Void = {
+            let run = waits
+            waits = nil
+            run?()
+        }
+        let before = onSharpFrame
+        onSharpFrame = {
+            before?()
+            once()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: once)
+    }
+
     /// Every display frame while the picture shows: once the visible ink is loaded, ask for a
     /// sharp frame; scrolled or zoomed meanwhile, the picture goes at once.
     private func checkPicture() {
@@ -904,12 +921,30 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
         updateChrome()
     }
 
+    /// Nothing of a switch of tool is animated (`takeTools`).
+    private var switchesAtOnce = false
+
+    /// The tool chosen on `other` (the screen this one takes the place of, or comes back from), at
+    /// once: the bars look the same before and after. (Widths and colours are the same everywhere.)
+    func takeTools(of other: InkNoteViewController) {
+        guard usesChrome, other.usesChrome else { return }
+        loadViewIfNeeded()
+        switchesAtOnce = true
+        defer { switchesAtOnce = false }
+        if tool != other.tool { setTool(other.tool) }
+        if chromeWritingTool != other.chromeWritingTool {
+            chromeWritingTool = other.chromeWritingTool
+            updateChrome()
+        }
+        if toolBarView.rulerShown != other.toolBarView.rulerShown { toolBarView.rulerShown = other.toolBarView.rulerShown }
+    }
+
     /// The tool bar's selection and the sub bar's contents for the current tool.
     private func updateChrome() {
         guard usesChrome, let subBarView else { return }
         // A different writing tool: the switch is animated (as Goodnotes); the tool itself is
         // in use at once (the Pencil writes with it during the animation).
-        let animated = toolBarView.writingTool != chromeWritingTool
+        let animated = !switchesAtOnce && toolBarView.writingTool != chromeWritingTool
         toolBarView.setWritingTool(chromeWritingTool, animated: animated)
         if readingMode {
             subBarView.setItems(SubBarItems.note("読む専用モード（書けません）"), animated: animated)
@@ -1496,12 +1531,17 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
 
     private let pencilTaps = UIPencilInteraction()
 
+    /// Off while this screen is only getting ready under another one.
+    var hearsPencilTaps = true {
+        didSet { pencilTaps.isEnabled = hearsPencilTaps && !isCovered }
+    }
+
     /// The quick memo's screen lies over this one, which stays as it is under it: what is typed
     /// or selected goes into the note, nothing is drawn and the Pencil's taps are not for it.
     var isCovered = false {
         didSet {
             guard isCovered != oldValue else { return }
-            pencilTaps.isEnabled = !isCovered
+            pencilTaps.isEnabled = hearsPencilTaps && !isCovered
             guard isViewLoaded, view.window != nil else { return }
             if isCovered {
                 finishForClosing()
@@ -1510,6 +1550,11 @@ final class InkNoteViewController: UIViewController, UIScrollViewDelegate, UIPen
                 startDrawing()
             }
         }
+    }
+
+    /// (The log goes on with this screen, when one under or over it stopped it.)
+    func resumeFrameLog() {
+        if displayLink != nil { FrameLog.shared.startIfEnabled() }
     }
 
     private func startDrawing() {

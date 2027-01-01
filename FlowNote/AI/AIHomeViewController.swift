@@ -3,6 +3,7 @@ import UIKit
 /// The home screen's 「AIに聞く」: the conversation, as wide as the page; ☰ brings the list of all
 /// of them over it (and over the bar) from the left.
 final class AIHomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    weak var home: LibraryViewController?
     private var detail: AIChatViewController?
     private let shade = UIControl()
     private let drawer = UIView()
@@ -29,7 +30,10 @@ final class AIHomeViewController: UIViewController, UITableViewDataSource, UITab
         })
         settings.accessibilityLabel = "AIに聞くの設定"
         var items: [UIBarButtonItem] = [new, settings]
-        if !CloudStorage.viewingOnly { items.append(.quickMemo(from: self)) }
+        if !CloudStorage.viewingOnly {
+            items.append(.quickMemo(from: self))
+            if let back = home?.backToNoteItem() { items.append(back) }
+        }
         navigationItem.rightBarButtonItems = items
         navigationItem.leftBarButtonItem = listButton()
 
